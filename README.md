@@ -1,1 +1,1 @@
-Trainstation is a highly performant training framework!
+Trainstation is a highly performant model training framework! 
