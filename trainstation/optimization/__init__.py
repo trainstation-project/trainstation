@@ -1,2 +1,2 @@
 from trainstation.optimization.lr_scheduler import LRSchedulerContainer
-from trainstation.optimization.optimizer import OptimizerContainer
+from trainstation.optimization.optimizer import OptimizerContainer, get_optimizer_container
