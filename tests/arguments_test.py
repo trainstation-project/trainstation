@@ -357,7 +357,6 @@ def test_distributed_args_normalizes_communication_dtype() -> None:
     "kwargs, match",
     [
         ({"sequence_parallel": True}, "tensor parallel needs to be enabled for sequence parallel"),
-        ({"tensor_parallel_world_size": 2, "fsdp_algorithm": 1}, "FSDP-2/3 is required for using tensor parallel"),
         (
             {"tensor_parallel_world_size": 2, "use_async_tensor_parallel": True},
             "sequence parallel should be enabled for using async-TP",
@@ -368,7 +367,7 @@ def test_distributed_args_normalizes_communication_dtype() -> None:
         ),
         ({"num_pipeline_stages": 2}, "pipeline_parallel_schedule cannot be None"),
     ],
-    ids=["sp-without-tp", "tp-with-fsdp1", "async-tp-without-sp", "uneven-pipeline-stages", "pp-without-schedule"],
+    ids=["sp-without-tp", "async-tp-without-sp", "uneven-pipeline-stages", "pp-without-schedule"],
 )
 def test_distributed_args_validation(kwargs: dict, match: str) -> None:
     with _raises(match):

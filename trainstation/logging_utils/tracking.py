@@ -118,20 +118,13 @@ class ExperimentsTracker:
         return state_dict
 
 
-def _maybe_gather_norm(tensor: torch.Tensor) -> float:
-    norm = tensor.norm()
-    if isinstance(norm, DTensor):
-        norm = norm.full_tensor()
-    return norm
-
-
 @torch.no_grad()
-def get_statistics_from_tensors(tensors: Iterable[tuple[str, torch.Tensor]], prefix: str) -> MetricsTrackingDict:
+def get_statistics_from_tensors(tensors: Iterable[tuple[str, DTensor]], prefix: str) -> MetricsTrackingDict:
     total_norm = 0
     metrics_tracker = MetricsTrackingDict({})
 
     for name, tensor in tensors:
-        norm = 0 if tensor is None else _maybe_gather_norm(tensor)
+        norm = 0 if tensor is None else tensor.norm().full_tensor()
         metrics_tracker[f"{prefix}-norm/{name}"] = norm
         total_norm += norm**2
 
