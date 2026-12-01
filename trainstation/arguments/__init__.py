@@ -217,8 +217,6 @@ class OptimizerArgs(BaseArgs):
     def _resolve_param_groups_path(cls, value: Any) -> Any:
         return load_yaml(value) if isinstance(value, str) else value
 
-    # backward hooked optimizer
-    use_optimizer_with_backward_hook: bool = False
     # class args for optimizer
     class_args: dict = {
         "lr": 1e-5,
@@ -388,8 +386,8 @@ class TrainingArgs(BaseArgs):
     tokenizer_args: TokenizerArgs = TokenizerArgs()
     # model related arguments
     model_args: ModelArgs = None
-    # optimizer related arguments
-    optimizer_args: OptimizerArgs = None
+    # optimizer related arguments, multiple optimizers claim parameters (in order) through their param_groups
+    optimizer_args: list[OptimizerArgs] = None
     # lr_scheduler related arguments
     lr_scheduler_args: LRSchedulerArgs = LRSchedulerArgs()
     # list of datasets to use
@@ -409,6 +407,11 @@ class TrainingArgs(BaseArgs):
     # kernel args
     kernel_args: KernelArgs = KernelArgs()
 
+    @field_validator("optimizer_args", mode="before")
+    @classmethod
+    def _wrap_single_optimizer_args(cls, value: Any) -> Any:
+        return [value] if isinstance(value, (dict, OptimizerArgs)) else value
+
     def model_post_init(self, __context: Any) -> None:
         _check_not_None(
             [
@@ -422,17 +425,11 @@ class TrainingArgs(BaseArgs):
         # datasets
         assert len(self.datasets) != 0, "datasets cannot be an empty list"
 
+        # optimizers
+        assert len(self.optimizer_args) != 0, "optimizer_args cannot be an empty list"
+
         if self.distributed_args.num_pipeline_stages > 1 and self.training_parameters.eval_during_training:
             raise NotImplementedError("evaluation is not supported with pipeline parallel")
-
-        if self.optimizer_args.use_optimizer_with_backward_hook:
-            assert self.training_parameters.gradient_accumulation_steps == 1
-            assert self.training_parameters.gradient_clipping is None
-
-            raise NotImplementedError(
-                "use_optimizer_with_backward_hook doesn't support saving or loading checkpoint, comment this "
-                "assertion out to play with this, this is purely experimental"
-            )
 
 
 class UnshardingArgs(BaseArgs):

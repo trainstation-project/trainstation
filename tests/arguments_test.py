@@ -64,7 +64,7 @@ def test_minimal_training_config() -> None:
     assert args.lr_scheduler_args.lr_decay_style == LRDecaySchedule.cosine
     assert args.mixed_precision_args.dtype == "fp32"
     assert args.distributed_args.stage == 3
-    assert args.optimizer_args.param_groups[0].patterns == ["*.bias"]
+    assert args.optimizer_args[0].param_groups[0].patterns == ["*.bias"]
 
 
 def test_to_dict_roundtrip() -> None:
@@ -123,14 +123,34 @@ def test_pipeline_parallel_rejects_eval_during_training() -> None:
     TrainingArgs(**config)
 
 
-def test_optimizer_with_backward_hook_is_unsupported() -> None:
-    config = _training_config()
-    config["optimizer_args"]["use_optimizer_with_backward_hook"] = True
-    config["training_parameters"].update(gradient_accumulation_steps=1, gradient_clipping=None)
+def test_single_optimizer_args_is_wrapped_in_a_list() -> None:
+    args = TrainingArgs(**_training_config())
 
-    with pytest.raises(
-        NotImplementedError, match="use_optimizer_with_backward_hook doesn't support saving or loading checkpoint"
-    ):
+    assert len(args.optimizer_args) == 1
+    assert args.optimizer_args[0].param_groups[0].patterns == ["*.bias"]
+
+
+def test_multiple_optimizers() -> None:
+    config = _training_config()
+    config["optimizer_args"] = [
+        {
+            "class_name": "TorchSGD",
+            "class_args": {"lr": 0.1},
+            "param_groups": [{"name": "w", "patterns": ["*.weight"]}],
+        },
+        {"class_name": "TorchAdamW", "param_groups": [{"name": "normal", "patterns": ["*"]}]},
+    ]
+    args = TrainingArgs(**config)
+
+    assert [optimizer_args.class_name for optimizer_args in args.optimizer_args] == ["TorchSGD", "TorchAdamW"]
+    assert args.optimizer_args[0].class_args == {"lr": 0.1}
+
+
+def test_optimizer_args_cannot_be_empty() -> None:
+    config = _training_config()
+    config["optimizer_args"] = []
+
+    with _raises("optimizer_args cannot be an empty list"):
         TrainingArgs(**config)
 
 
