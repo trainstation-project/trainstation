@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
 
-from trainstation.containers import LRSchedulerContainer, ModelContainer, OptimizerContainer
+from trainstation.containers import ModelContainer
+from trainstation.optimization import LRSchedulerContainer, OptimizerContainer
 
 
 def _models(n: int = 2) -> list[nn.Module]:

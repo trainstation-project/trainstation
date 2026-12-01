@@ -32,15 +32,3 @@ class ModelContainer(_Container):
     def eval(self) -> None:
         for model in self:
             model.eval()
-
-
-class LRSchedulerContainer(_Container):
-    def step(self) -> None:
-        for lr_scheduler in self:
-            lr_scheduler.step()
-
-
-class OptimizerContainer(LRSchedulerContainer):
-    def zero_grad(self) -> None:
-        for optimizer in self:
-            optimizer.zero_grad()

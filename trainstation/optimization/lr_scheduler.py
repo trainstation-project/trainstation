@@ -5,6 +5,8 @@ import math
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LambdaLR
 
+from trainstation.containers import _Container
+
 
 def _linear(m: float, c: float, x: float) -> float:
     return m * x + c
@@ -222,3 +224,9 @@ class PowerScheduler(_LRScheduler):
             return _linear(m=self._max_lr_during_warmup / self.lr_warmup_boundary, c=0, x=num_steps)
 
         return min(1, _power(a=self.a / self._optimizer_lr, b=self.b, x=num_steps * self.c))
+
+
+class LRSchedulerContainer(_Container):
+    def step(self) -> None:
+        for lr_scheduler in self:
+            lr_scheduler.step()
