@@ -3,7 +3,7 @@ from typing import Any
 
 from pydantic import field_validator
 
-from trainstation.math import divide_if_divisible
+from trainstation.arguments.base import BaseArgs
 from trainstation.enums import (
     ContextParallelLoadBalancerMethod,
     GradientCheckpointingMethod,
@@ -11,8 +11,8 @@ from trainstation.enums import (
     LRDecaySchedule,
 )
 from trainstation.logging_utils import set_logger
+from trainstation.math import divide_if_divisible
 from trainstation.utils import load_yaml, normalize_dtype_string
-from trainstation.arguments.base import BaseArgs
 
 
 def _check_not_None(object_name_list: list[tuple[Any, str]]) -> None:
