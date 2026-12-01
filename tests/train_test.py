@@ -157,7 +157,7 @@ def _training_config(tmp_path, **training_parameters) -> dict:
             "gradient_accumulation_steps": 2,
             **training_parameters,
         },
-        "logging_args": {"log_interval": 10},
+        "logging_args": {"log_interval": 10, "track_model_statistics": True},
     }
 
 

@@ -2,7 +2,6 @@ import logging
 import time
 
 import torch
-from torch.distributed.tensor import DTensor
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, get_args
@@ -29,10 +28,6 @@ from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import track_metrics
 
 
-def _to_tensor(x: torch.Tensor) -> torch.Tensor:
-    return x.full_tensor() if isinstance(x, DTensor) else x
-
-
 def train_step(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer,
@@ -48,9 +43,8 @@ def train_step(
     assert len(model_container) == 1
     model = model_container[0]
 
-    # FSDP-2 wrapped models can skip the gradient reduction on all but the last gradient accumulation step
-    is_fsdp = hasattr(model, "set_requires_gradient_sync")
-    if is_fsdp and not sync_every_gradient_accumulation_step:
+    # skip the gradient reduction on all but the last gradient accumulation step
+    if not sync_every_gradient_accumulation_step:
         model.set_requires_gradient_sync(False)
 
     train_metrics_tracker = MetricsTrackingDict({})
@@ -62,7 +56,7 @@ def train_step(
     lm_loss_multiplier = 1 / (micro_batch_size * sequence_length)
 
     for step in range(gradient_accumulation_steps):
-        if is_fsdp and step == gradient_accumulation_steps - 1:
+        if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
         loss_micro_step_dict = model(get_next_batch(train_dataloader), lm_loss_multiplier=lm_loss_multiplier)
@@ -84,8 +78,11 @@ def train_step(
             tensors=((name, tensor.grad) for name, tensor in model.named_parameters()), prefix="grad"
         )
 
+    # parameters are DTensors so the norm is a DTensor as well
     grad_norm = (
-        None if gradient_clipping is None else torch.nn.utils.clip_grad_norm_(model.parameters(), gradient_clipping)
+        None
+        if gradient_clipping is None
+        else torch.nn.utils.clip_grad_norm_(model.parameters(), gradient_clipping).full_tensor()
     )
 
     optimizer_container.step()
@@ -99,9 +96,6 @@ def train_step(
             if grad_norm is None
             else grad_norm
         )
-
-        for key in train_metrics_tracker:
-            train_metrics_tracker[key] = _to_tensor(train_metrics_tracker[key])
 
         train_metrics_tracker = train_metrics_tracker.all_reduce()
 
@@ -194,9 +188,6 @@ def evaluate(
             metrics_tracker = metrics_tracker + model(
                 get_next_batch(val_dataloader), lm_loss_multiplier=lm_loss_multiplier
             )
-
-        for key in metrics_tracker:
-            metrics_tracker[key] = _to_tensor(metrics_tracker[key])
 
         metrics_tracker = metrics_tracker.all_reduce()
         metrics_tracker["tokens"] = global_step_in_tokens

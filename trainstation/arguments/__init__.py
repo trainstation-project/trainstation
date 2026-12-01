@@ -302,8 +302,6 @@ class DistributedArgs(BaseArgs):
     context_parallel_load_balancing_method: ContextParallelLoadBalancerMethod | None = None
     # distributed timeout for NCCL in minutes
     timeout_minutes: int | None = None
-    # fsdp algorithm
-    fsdp_algorithm: int | None = 2
     # whether to sync every gradient accumulation step
     sync_every_gradient_accumulation_step: bool = False
     # total number of pipeline stages
@@ -320,9 +318,6 @@ class DistributedArgs(BaseArgs):
 
         if self.sequence_parallel:
             assert self.tensor_parallel_world_size > 1, "tensor parallel needs to be enabled for sequence parallel"
-
-        if self.tensor_parallel_world_size > 1:
-            assert self.fsdp_algorithm in [2, 3], "FSDP-2/3 is required for using tensor parallel"
 
         if self.use_async_tensor_parallel:
             assert self.sequence_parallel, "sequence parallel should be enabled for using async-TP"
