@@ -6,6 +6,7 @@ from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LambdaLR
 
 from trainstation.containers import _Container
+from trainstation.enums import LRDecaySchedule
 
 
 def _linear(m: float, c: float, x: float) -> float:
@@ -230,3 +231,49 @@ class LRSchedulerContainer(_Container):
     def step(self) -> None:
         for lr_scheduler in self:
             lr_scheduler.step()
+
+
+_LR_SCHEDULER_CLASSES = {
+    LRDecaySchedule.constant: ConstantScheduler,
+    LRDecaySchedule.linear: LinearScheduler,
+    LRDecaySchedule.exponential: ExponentialScheduler,
+    LRDecaySchedule.cosine: CosineScheduler,
+    LRDecaySchedule.power: PowerScheduler,
+}
+
+
+def get_scheduler_container(
+    optimizer_container: _Container,
+    num_warmup_steps: int,
+    num_constant_steps: int,
+    num_decay_steps: int,
+    num_training_steps: int,
+    lr_decay_style: LRDecaySchedule,
+    lr_decay_factor: float,
+    extra_lr_scheduler_args: dict,
+    last_epoch: int = -1,
+) -> LRSchedulerContainer:
+    """creates one lr scheduler per optimizer"""
+
+    if lr_decay_style not in _LR_SCHEDULER_CLASSES:
+        raise ValueError(f"invalid lr_decay_style ({lr_decay_style})")
+
+    return LRSchedulerContainer(
+        [
+            _LR_SCHEDULER_CLASSES[lr_decay_style](
+                optimizer,
+                num_warmup_steps=num_warmup_steps,
+                num_constant_steps=num_constant_steps,
+                num_decay_steps=num_decay_steps,
+                num_training_steps=num_training_steps,
+                lr_decay_factor=lr_decay_factor,
+                **extra_lr_scheduler_args,
+                last_epoch=last_epoch,
+            )
+            for optimizer in optimizer_container
+        ]
+    )
+
+
+def get_learning_rate(lr_scheduler_container: LRSchedulerContainer) -> float:
+    return lr_scheduler_container[0].get_last_lr()[0]
