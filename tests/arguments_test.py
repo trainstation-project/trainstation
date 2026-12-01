@@ -278,13 +278,24 @@ def test_optimizer_param_groups_are_required() -> None:
 
 def test_optimizer_param_groups_from_yaml_path(tmp_path) -> None:
     path = tmp_path / "param_groups.yml"
-    path.write_text("- name: no_weight_decay\n  patterns: ['*.bias', '*norm*']\n  params_group_kwargs:\n    weight_decay: 0\n")
+    path.write_text(
+        "- name: no_weight_decay\n  patterns: ['*.bias', '*norm*']\n  params_group_kwargs:\n    weight_decay: 0\n"
+    )
 
     args = OptimizerArgs(param_groups=str(path))
 
-    assert args.param_groups == OptimizerArgs(param_groups=[
-        {"name": "no_weight_decay", "patterns": ["*.bias", "*norm*"], "params_group_kwargs": {"weight_decay": 0}}
-    ]).param_groups
+    assert (
+        args.param_groups
+        == OptimizerArgs(
+            param_groups=[
+                {
+                    "name": "no_weight_decay",
+                    "patterns": ["*.bias", "*norm*"],
+                    "params_group_kwargs": {"weight_decay": 0},
+                }
+            ]
+        ).param_groups
+    )
 
 
 # MixedPrecisionArgs
@@ -430,7 +441,9 @@ def test_log_args(capsys: pytest.CaptureFixture) -> None:
 
 def test_get_args_loads_yaml_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "unshard.yml"
-    path.write_text("load_args:\n  load_path: checkpoints\nunsharded_path: unsharded\nlogging_args:\n  logging_level: DEBUG\n")
+    path.write_text(
+        "load_args:\n  load_path: checkpoints\nunsharded_path: unsharded\nlogging_args:\n  logging_level: DEBUG\n"
+    )
     monkeypatch.setattr(sys, "argv", ["prog", "--config", str(path)])
 
     args = get_args(UnshardingArgs)
