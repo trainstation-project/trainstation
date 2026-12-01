@@ -6,7 +6,7 @@ from typing import Any
 
 import torch
 
-from .packages import is_torch_neuronx_available
+from trainstation.packages import is_torch_neuronx_available
 
 
 class Accelerator(Enum):
