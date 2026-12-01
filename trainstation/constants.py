@@ -1,0 +1,7 @@
+PARAM_NORM = "param_norm"
+GRAD_NORM = "grad_norm"
+STEP = "step"
+THROUGHPUT = "throughput"
+TRAIN = "train"
+TOKENS = "tokens"
+LEARNING_RATE = "learning_rate"

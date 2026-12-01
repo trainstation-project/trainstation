@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import random
 from enum import Enum
 from functools import lru_cache
 from typing import Any
 
+import numpy as np
 import torch
+from torch.profiler import ProfilerActivity
 
 from trainstation.packages import is_torch_neuronx_available
 
@@ -80,3 +83,23 @@ class Accelerator(Enum):
             return torch.neuron.set_rng_state(state)
 
         raise ValueError(f"unexpected device ({accelerator})")
+
+    @staticmethod
+    def get_profiler_activity() -> ProfilerActivity:
+        accelerator = Accelerator.get_accelerator()
+
+        if accelerator == Accelerator.cpu:
+            return ProfilerActivity.CPU
+        elif accelerator == Accelerator.trainium:
+            return ProfilerActivity.PrivateUse1
+
+        return ProfilerActivity.CUDA
+
+    @staticmethod
+    def set_seed(seed: int) -> None:
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+
+        if Accelerator.get_accelerator() in [Accelerator.cuda, Accelerator.rocm]:
+            torch.cuda.manual_seed_all(seed)
