@@ -16,7 +16,11 @@ from trainstation.logging_utils import (
     get_statistics_from_tensors,
     log_rank_0,
 )
-from trainstation.loss import get_autoregressive_language_modeling_loss, get_input_ids_and_labels
+from trainstation.loss import (
+    get_autoregressive_language_modeling_loss,
+    get_global_num_tokens,
+    get_input_ids_and_labels,
+)
 from trainstation.models import get_model_container
 from trainstation.optimization import (
     LRSchedulerContainer,
@@ -26,7 +30,7 @@ from trainstation.optimization import (
     get_scheduler_container,
 )
 from trainstation.parallel import ProcessGroupManager
-from trainstation.train_utils import track_metrics
+from trainstation.train_utils import clip_grad_norm_, track_metrics
 
 
 def train_step(
@@ -36,9 +40,7 @@ def train_step(
     train_dataloader: ResumableDataLoader,
     gradient_clipping: float | None,
     sync_every_gradient_accumulation_step: bool,
-    micro_batch_size: int,
     gradient_accumulation_steps: int,
-    sequence_length: int,
     track_model_statistics: bool,
 ) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict]:
     assert len(model_container) == 1
@@ -54,16 +56,17 @@ def train_step(
 
     optimizer_container.zero_grad()
 
-    lm_loss_multiplier = 1 / (micro_batch_size * sequence_length)
+    # load every micro batch upfront to normalize the loss by the number of tokens in the whole step (across the
+    # gradient accumulation steps and the data parallel ranks), FSDP sums the gradients across the ranks
+    batches = [get_input_ids_and_labels(get_next_batch(train_dataloader)) for _ in range(gradient_accumulation_steps)]
+    lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
 
-    for step in range(gradient_accumulation_steps):
+    for step, (input_ids, labels) in enumerate(batches):
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        input_ids, labels = get_input_ids_and_labels(get_next_batch(train_dataloader))
         loss = get_autoregressive_language_modeling_loss(model(input_ids), labels, lm_loss_multiplier)
-
-        (loss / gradient_accumulation_steps).backward()
+        loss.backward()
 
         with torch.inference_mode():
             train_metrics_tracker = train_metrics_tracker + {"loss": loss.detach()}
@@ -77,26 +80,16 @@ def train_step(
             tensors=((name, tensor.grad) for name, tensor in model.named_parameters()), prefix="grad"
         )
 
-    # parameters are DTensors so the norm is a DTensor as well
-    grad_norm = (
-        None
-        if gradient_clipping is None
-        else torch.nn.utils.clip_grad_norm_(model.parameters(), gradient_clipping).full_tensor()
-    )
+    grad_norm = clip_grad_norm_(model_container, gradient_clipping)
 
     optimizer_container.step()
     lr_scheduler_container.step()
 
     with torch.inference_mode():
-        train_metrics_tracker = train_metrics_tracker / gradient_accumulation_steps
-
-        train_metrics_tracker["grad_norm"] = (
-            torch.zeros((), device=Accelerator.get_current_device(), dtype=torch.float32)
-            if grad_norm is None
-            else grad_norm
-        )
-
-        train_metrics_tracker = train_metrics_tracker.all_reduce()
+        # every rank's loss is already normalized by the global number of tokens, so the step's loss is the sum
+        # across the ranks
+        train_metrics_tracker = train_metrics_tracker.all_reduce(average=False)
+        train_metrics_tracker["grad_norm"] = grad_norm
 
     return train_metrics_tracker, param_norm_tracker, grad_norm_tracker
 
@@ -151,8 +144,6 @@ def evaluate(
     experiments_tracker: ExperimentsTracker,
     eval_steps: int,
     group_names: list[str | None],
-    micro_batch_size: int,
-    sequence_length: int,
     context: str,
 ) -> None:
     """main validation loop for the program
@@ -165,8 +156,6 @@ def evaluate(
         experiments_tracker (ExperimentsTracker): metrics tracker
         eval_steps (int): number of steps to run eval for
         group_names (list[str | None]): names of the datasets in validation/test group
-        micro_batch_size (int): micro batch size
-        sequence_length (int): sequence length
         context (str): context
     """
 
@@ -176,19 +165,21 @@ def evaluate(
     model = model_container[0]
 
     assert eval_steps is not None
-    lm_loss_multiplier = 1 / (eval_steps * micro_batch_size * sequence_length)
 
     for group_name, val_dataloader in zip(group_names, val_dataloaders):
         if val_dataloader is None:
             continue
 
+        # normalized by the global number of tokens, like the training loss
+        batches = [get_input_ids_and_labels(get_next_batch(val_dataloader)) for _ in range(eval_steps)]
+        lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
+
         metrics_tracker = MetricsTrackingDict({})
-        for _ in range(eval_steps):
-            input_ids, labels = get_input_ids_and_labels(get_next_batch(val_dataloader))
+        for input_ids, labels in batches:
             loss = get_autoregressive_language_modeling_loss(model(input_ids), labels, lm_loss_multiplier)
             metrics_tracker = metrics_tracker + {"loss": loss}
 
-        metrics_tracker = metrics_tracker.all_reduce()
+        metrics_tracker = metrics_tracker.all_reduce(average=False)
         metrics_tracker["tokens"] = global_step_in_tokens
 
         track_val_metrics(
@@ -245,7 +236,6 @@ def train(
     model_container.train()
 
     global_step = starting_iteration
-    micro_batch_size = args.training_parameters.micro_batch_size
     gradient_accumulation_steps = args.training_parameters.gradient_accumulation_steps
     global_batch_size = args.training_parameters.global_batch_size
 
@@ -258,8 +248,6 @@ def train(
         experiments_tracker=experiments_tracker,
         eval_steps=eval_steps,
         group_names=group_names,
-        micro_batch_size=micro_batch_size,
-        sequence_length=sequence_length,
     )
 
     if eval_during_training:
@@ -302,9 +290,7 @@ def train(
             train_dataloader=train_dataloader,
             gradient_clipping=gradient_clipping,
             sync_every_gradient_accumulation_step=args.distributed_args.sync_every_gradient_accumulation_step,
-            micro_batch_size=micro_batch_size,
             gradient_accumulation_steps=gradient_accumulation_steps,
-            sequence_length=sequence_length,
             track_model_statistics=track_model_statistics,
         )
 
@@ -383,7 +369,6 @@ def main() -> None:
     args: TrainingArgs = get_args(TrainingArgs)
 
     assert args.load_args is None, "checkpointing is not supported yet"
-    assert args.mixed_precision_args.dtype == "fp32", "mixed precision is not supported yet"
 
     # initialize distributed with nccl for multi-node communications
     process_group_manager = ProcessGroupManager(

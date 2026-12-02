@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -8,8 +10,8 @@ from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
 
 
-class _MLPBlock(nn.Module):
-    def __init__(self, hidden_size: int, intermediate_size: int) -> _MLPBlock:
+class MLPBlock(nn.Module):
+    def __init__(self, hidden_size: int, intermediate_size: int) -> MLPBlock:
         super().__init__()
 
         self.norm = nn.LayerNorm(hidden_size)
@@ -27,11 +29,13 @@ class MLP(nn.Module):
     / bigram statistics but exercises the full training loop
     """
 
+    _no_split_modules = ["MLPBlock"]
+
     def __init__(self, vocab_size: int, hidden_size: int, intermediate_size: int, num_layers: int) -> MLP:
         super().__init__()
 
         self.embedding = nn.Embedding(vocab_size, hidden_size)
-        self.blocks = nn.ModuleList([_MLPBlock(hidden_size, intermediate_size) for _ in range(num_layers)])
+        self.blocks = nn.ModuleList([MLPBlock(hidden_size, intermediate_size) for _ in range(num_layers)])
         self.norm = nn.LayerNorm(hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
 
@@ -56,4 +60,8 @@ def get_model_container(args: TrainingArgs) -> ModelContainer:
     model_type = config.pop("model_type", None)
     assert model_type == "mlp", f"only model_type = mlp is supported at the moment, got ({model_type})"
 
-    return ModelContainer([MLP(**config)])
+    # with efficient initialization, the parameters are materialized after the model is sharded
+    with torch.device("meta") if args.model_args.efficient_initialization else nullcontext():
+        model = MLP(**config)
+
+    return ModelContainer([model])

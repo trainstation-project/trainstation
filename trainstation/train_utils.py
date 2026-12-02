@@ -1,9 +1,50 @@
 import logging
 
 import torch
+from torch.distributed.tensor import DTensor
 
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, PARAM_NORM, STEP, TOKENS
+from trainstation.containers import ModelContainer
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, log_metrics
+from trainstation.parallel import ProcessGroupManager
+
+
+def clip_grad_norm_(model_container: ModelContainer, max_norm: float | None) -> torch.Tensor:
+    """computes the global (all models and pipeline stages) gradient norm and clips the gradients with it
+
+    every model in the container is a pipeline stage (or a chunk of one), so they need a single norm (and clipping
+    coefficient), clipping each of them with its own norm would change the direction of the update
+
+    Args:
+        model_container (ModelContainer): model container
+        max_norm (float | None): max gradient norm, the gradients are not clipped if None
+
+    Raises:
+        RuntimeError: if the gradient norm is not finite, so a NaN / inf step is never applied to the parameters
+
+    Returns:
+        torch.Tensor: global gradient norm, the same on every rank
+    """
+
+    parameters = [param for model in model_container for param in model.parameters() if param.grad is not None]
+    total_norm = torch.nn.utils.get_total_norm([param.grad for param in parameters], foreach=True)
+
+    # the gradients are DTensors so this reduces the norm across the data parallel ranks
+    if isinstance(total_norm, DTensor):
+        total_norm = total_norm.full_tensor()
+
+    if ProcessGroupManager.get_pipeline_parallel_world_size() > 1:
+        total_norm = total_norm**2
+        torch.distributed.all_reduce(total_norm, group=ProcessGroupManager.get_pipeline_parallel_group())
+        total_norm = total_norm.sqrt()
+
+    # the norm is identical on every rank, so every rank fails together (a NaN loss gives NaN gradients too)
+    torch._assert_async(torch.isfinite(total_norm), "the gradient norm is not finite (NaN or inf)")
+
+    if max_norm is not None:
+        torch.nn.utils.clip_grads_with_norm_(parameters, max_norm, total_norm, foreach=True)
+
+    return total_norm
 
 
 def track_metrics(

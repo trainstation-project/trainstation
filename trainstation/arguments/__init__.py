@@ -286,8 +286,9 @@ class DistributedArgs(BaseArgs):
     gradient_checkpointing_args: dict = {}
     # zero topology
     zero_topology: ZeroTopologyArgs = ZeroTopologyArgs()
-    # communication dtype
-    communication_dtype: str | None = None
+    # dtype for the gradient reduction, fp32 by default so the gradients are not rounded during the reduction even
+    # with mixed precision training
+    communication_dtype: str = "fp32"
     # whether to use torch.compile
     torch_compile: bool = False
     # tensor parallel world size
@@ -313,8 +314,7 @@ class DistributedArgs(BaseArgs):
 
     def model_post_init(self, __context: Any) -> None:
         # communication dtype
-        if self.communication_dtype is not None:
-            self.communication_dtype = normalize_dtype_string(self.communication_dtype)
+        self.communication_dtype = normalize_dtype_string(self.communication_dtype)
 
         if self.sequence_parallel:
             assert self.tensor_parallel_world_size > 1, "tensor parallel needs to be enabled for sequence parallel"

@@ -96,6 +96,13 @@ class Accelerator(Enum):
         return ProfilerActivity.CUDA
 
     @staticmethod
+    def get_torch_compile_backend() -> str:
+        if Accelerator.get_accelerator() == Accelerator.trainium:
+            return "neuron"
+
+        return "inductor"
+
+    @staticmethod
     def set_seed(seed: int) -> None:
         random.seed(seed)
         np.random.seed(seed)
