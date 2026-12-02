@@ -41,8 +41,15 @@ class MetricsTrackingDict:
 
         return self
 
-    def all_reduce(self) -> MetricsTrackingDict:
-        """averages the metrics across the data parallel ranks, values need to be tensors"""
+    def all_reduce(self, average: bool = True) -> MetricsTrackingDict:
+        """averages (or sums) the metrics across the data parallel ranks, values need to be tensors
+
+        Args:
+            average (bool, optional): average the metrics if True, sum them otherwise. Defaults to True.
+
+        Returns:
+            MetricsTrackingDict: the reduced metrics
+        """
 
         if ProcessGroupManager.get_data_parallel_world_size() == 1:
             return self
@@ -56,7 +63,8 @@ class MetricsTrackingDict:
             tensor = torch.stack([self[key] for key in keys])
 
             torch.distributed.all_reduce(tensor, op=ReduceOp.SUM, group=ProcessGroupManager.get_data_parallel_group())
-            tensor = tensor * (1 / ProcessGroupManager.get_data_parallel_world_size())
+            if average:
+                tensor = tensor * (1 / ProcessGroupManager.get_data_parallel_world_size())
 
             for i, key in enumerate(keys):
                 self[key] = tensor[i]

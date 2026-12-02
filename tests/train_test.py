@@ -25,6 +25,7 @@ from trainstation.optimization import (
 )
 from trainstation.optimization.lr_scheduler import CosineScheduler
 from trainstation.parallel import ProcessGroupManager
+from trainstation.utils import load_yaml
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -205,11 +206,11 @@ def _build_dataset(prefix: str, num_documents: int = 500) -> None:
     builder.finalize(get_idx_path(prefix))
 
 
-def _run_pretraining(tmp_path, nproc: int) -> str:
+def _run_pretraining(tmp_path, nproc: int, config: dict | None = None) -> str:
     _build_dataset(f"{tmp_path}/dataset")
 
     config_path = tmp_path / "config.yml"
-    config_path.write_text(yaml.safe_dump(_training_config(tmp_path)))
+    config_path.write_text(yaml.safe_dump(_training_config(tmp_path) if config is None else config))
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -242,14 +243,18 @@ def _run_pretraining(tmp_path, nproc: int) -> str:
     return output
 
 
+def _get_losses(output: str, split: str) -> list[float]:
+    return [float(loss) for loss in re.findall(rf"{split}-loss = ([\d.]+)", output)]
+
+
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 @pytest.mark.parametrize("nproc", [1, 2])
 def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
     output = _run_pretraining(tmp_path, nproc)
 
-    train_losses = [float(loss) for loss in re.findall(r"train-loss = ([\d.]+)", output)]
-    val_losses = [float(loss) for loss in re.findall(r"val-loss = ([\d.]+)", output)]
-    test_losses = [float(loss) for loss in re.findall(r"test-loss = ([\d.]+)", output)]
+    train_losses = _get_losses(output, "train")
+    val_losses = _get_losses(output, "val")
+    test_losses = _get_losses(output, "test")
 
     # logged every 10 of 40 steps, validated before training, every 20 steps and at the end (step 40 once)
     assert len(train_losses) == 4
@@ -258,3 +263,49 @@ def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
 
     assert train_losses[-1] < train_losses[0] / 2
     assert val_losses[-1] < val_losses[0] / 2
+
+
+_DISTRIBUTED_VARIANTS = {
+    "stage-0": {"distributed_args": {"stage": 0}},
+    "stage-2": {"distributed_args": {"stage": 2}},
+    "bf16": {"mixed_precision_args": {"dtype": "bf16"}, "distributed_args": {"communication_dtype": "fp32"}},
+    "torch-compile": {"distributed_args": {"torch_compile": True}},
+    "efficient-initialization": {"model_args": {"efficient_initialization": True}},
+    "gradient-checkpointing": {"distributed_args": {"gradient_checkpointing_method": "block"}},
+    "cpu-offload": {"distributed_args": {"cpu_offload": True}},
+}
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+@pytest.mark.parametrize("variant", _DISTRIBUTED_VARIANTS.keys())
+def test_pretraining_with_distributed_args(tmp_path, variant: str) -> None:
+    config = _training_config(tmp_path)
+    for key, value in _DISTRIBUTED_VARIANTS[variant].items():
+        config.setdefault(key, {}).update(value)
+
+    output = _run_pretraining(tmp_path, nproc=2, config=config)
+
+    train_losses = _get_losses(output, "train")
+    val_losses = _get_losses(output, "val")
+
+    assert train_losses[-1] < train_losses[0] / 2
+    assert val_losses[-1] < val_losses[0] / 2
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_example_config_trains(tmp_path) -> None:
+    # the example config as is, only shrunk to a toy dataset and model so it runs quickly
+    config = load_yaml(os.path.join(REPO_ROOT, "configs", "pretraining-examples", "mlp.yml"))
+    toy_config = _training_config(tmp_path)
+
+    config["datasets"] = toy_config["datasets"]
+    config["model_args"]["pretrained_config"] = toy_config["model_args"]["pretrained_config"]
+    config["training_parameters"].update(toy_config["training_parameters"])
+    config["optimizer_args"]["class_args"]["lr"] = toy_config["optimizer_args"]["class_args"]["lr"]
+    config["lr_scheduler_args"] = toy_config["lr_scheduler_args"]
+    config["save_args"] = toy_config["save_args"]
+
+    output = _run_pretraining(tmp_path, nproc=2, config=config)
+
+    assert "using torch compile" in output
+    assert _get_losses(output, "val")[-1] < _get_losses(output, "val")[0] / 2

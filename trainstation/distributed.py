@@ -1,16 +1,61 @@
-from torch.distributed.fsdp import fully_shard
+from __future__ import annotations
+
+import logging
+
+import torch
+import torch.nn as nn
+from torch.distributed.fsdp import CPUOffloadPolicy, FSDPModule, MixedPrecisionPolicy, OffloadPolicy, fully_shard
+from torch.distributed.tensor import Shard
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
+from trainstation.gradient_checkpointing import apply_gradient_checkpointing
+from trainstation.logging_utils import log_rank_0
 from trainstation.parallel import ProcessGroupManager
+from trainstation.utils import get_module_class_from_name, string_to_torch_dtype
+
+
+# torch._inductor.config.reorder_for_compute_comm_overlap = True
+
+
+def _get_sharding_function(data_parallel_sharding_world_size: int):
+    def _sharding_function(parameter: nn.Parameter) -> Shard:
+        if parameter.size(0) > data_parallel_sharding_world_size or parameter.dim() == 1:
+            return Shard(0)
+        else:
+            for dim in range(1, parameter.dim()):
+                if (
+                    parameter.size(dim) > data_parallel_sharding_world_size
+                    and parameter.size(dim) % data_parallel_sharding_world_size == 0
+                ):
+                    return Shard(dim)
+
+            log_rank_0(logging.WARN, "sharding along dim=0 since no suitable sharding dimension was found")
+            return Shard(0)
+
+    return _sharding_function
+
+
+def _reset_parameters(model: nn.Module, device: int | str) -> nn.Module:
+    model = model.to_empty(device=device)
+
+    for module in model.modules():
+        if hasattr(module, "reset_parameters"):
+            with torch.device(device):
+                module.reset_parameters()
+
+    return model
 
 
 def wrap_model_container_for_distributed_training(
     args: TrainingArgs, model_container: ModelContainer
 ) -> ModelContainer:
-    """moves the models to the accelerator and shards them across the data parallel ranks with FSDP-2, models are
-    always sharded (even with a single data parallel rank) so parameters and gradients are always DTensors
+    """shards the models across the data parallel ranks with FSDP-2, models are always wrapped (stage 0 replicates
+    them like DDP) so parameters and gradients are always DTensors
+
+    every block in the model's `_no_split_modules` is sharded separately so its parameters are gathered (and freed)
+    on their own, ZeRO-3 frees the gathered parameters after forward, ZeRO-2 keeps them till backward
 
     only data parallel training is supported at the moment, tensor and pipeline parallel need the model wrappers
 
@@ -22,20 +67,93 @@ def wrap_model_container_for_distributed_training(
         ModelContainer: the wrapped model container
     """
 
+    stage = args.distributed_args.stage
+    cpu_offload = args.distributed_args.cpu_offload
+    torch_compile = args.distributed_args.torch_compile
+    dtype = args.mixed_precision_args.dtype
+    communication_dtype = args.distributed_args.communication_dtype
+    efficient_initialization = args.model_args.efficient_initialization
+    data_parallel_sharding_world_size = ProcessGroupManager.get_data_parallel_sharding_world_size()
+
+    assert stage in [0, 2, 3]
     assert args.distributed_args.tensor_parallel_world_size == 1, "tensor parallel is not supported yet"
     assert args.distributed_args.num_pipeline_stages == 1, "pipeline parallel is not supported yet"
+    assert dtype != "fp8", "fp8 training is not supported yet"
+    assert args.model_args.model_name is None, "loading pretrained models is not supported yet"
+
+    if dtype in ["fp16", "bf16"] and communication_dtype != "fp32":
+        log_rank_0(
+            logging.WARN,
+            f"using ({communication_dtype}) with mixed precision training in ({dtype}), recommended is to use "
+            f"({torch.float32})",
+        )
+
+    if torch_compile:
+        log_rank_0(logging.INFO, "using torch compile")
 
     device = Accelerator.get_current_device()
+    dp_mesh = ProcessGroupManager.get_data_parallel_mesh()
+
+    block_names = getattr(model_container[0], "_no_split_modules", [])
+    block_classes = tuple(get_module_class_from_name(model_container[0], name) for name in block_names)
+
+    if args.distributed_args.gradient_checkpointing_method is not None:
+        assert len(block_names) == 1
+
+        for model in model_container:
+            log_rank_0(logging.INFO, "using activation checkpointing")
+
+            apply_gradient_checkpointing(
+                model,
+                args.distributed_args.gradient_checkpointing_method,
+                block_name=block_names[0],
+                **args.distributed_args.gradient_checkpointing_args,
+            )
+
+    use_ddp = stage == 0 or data_parallel_sharding_world_size == 1
+    sharding_function = _get_sharding_function(data_parallel_sharding_world_size)
+
+    fsdp_kwargs = dict(
+        mesh=dp_mesh,
+        reshard_after_forward=stage == 3,
+        # don't cast the floating point inputs of the sharded modules to the param dtype, the hidden states are
+        # already in the param dtype and side inputs that are deliberately kept in fp32 (like the RoPE cos / sin)
+        # shouldn't be rounded at every block
+        mp_policy=MixedPrecisionPolicy(
+            param_dtype=string_to_torch_dtype(dtype),
+            reduce_dtype=string_to_torch_dtype(communication_dtype),
+            cast_forward_inputs=False,
+        ),
+        offload_policy=(
+            CPUOffloadPolicy(pin_memory=Accelerator.get_accelerator() in [Accelerator.cuda, Accelerator.rocm])
+            if cpu_offload
+            else OffloadPolicy()
+        ),
+    )
 
     for i, model in enumerate(model_container):
-        model = model.to(device)
+        # with efficient initialization, the model is on the meta device and is materialized after sharding
+        if not efficient_initialization:
+            model = model.to(device)
 
-        # ZeRO-3 frees the gathered parameters after forward, ZeRO-2 keeps them till backward
-        fully_shard(
-            model,
-            mesh=ProcessGroupManager.get_data_parallel_mesh(),
-            reshard_after_forward=args.distributed_args.stage == 3,
-        )
+        for module in model.modules():
+            if isinstance(module, block_classes):
+                fully_shard(module, shard_placement_fn=sharding_function, **fsdp_kwargs)
+
+        fully_shard(model, shard_placement_fn=None if use_ddp else sharding_function, **fsdp_kwargs)
+
+        # the loss is normalized by the global number of tokens, so FSDP should sum (not average) the gradients,
+        # forcing a plain sum avoids PREMUL_SUM (unsupported by gloo) and post-scaling by 1 is skipped
+        for module in model.modules():
+            if isinstance(module, FSDPModule):
+                module.set_gradient_divide_factor(1.0)
+                module.set_force_sum_reduction_for_comms(True)
+
+        if efficient_initialization:
+            model = _reset_parameters(model, device)
+
+        if torch_compile:
+            model = torch.compile(model, backend=Accelerator.get_torch_compile_backend())
 
         model_container[i] = model
 

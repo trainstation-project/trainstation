@@ -1,0 +1,60 @@
+# Pretrains the MLP language model on a Megatron dataset (tokenized with lm-engine's tools/data/preprocess_data.py).
+# Run from the repository root with:
+#   torchrun --nproc_per_node <num_accelerators> -m trainstation.train --config configs/pretraining-examples/mlp.yml
+
+datasets:
+  - class_name: MegatronDataset
+    data_sampling_ratio: 1
+    class_args:
+      eval_steps: 2
+      data_cache_path: cache
+      data_path:
+        - data_text
+      split: 98,1,1
+      sequence_length: 2048
+
+model_args:
+  pretrained_config:
+    model_type: mlp
+    vocab_size: 50257
+    hidden_size: 768
+    intermediate_size: 3072
+    num_layers: 12
+  efficient_initialization: false
+
+save_args:
+  save_path: checkpoints/mlp
+  save_interval: 50
+
+training_parameters:
+  num_training_steps: 25000
+  eval_interval: 2500
+  micro_batch_size: 4
+  gradient_accumulation_steps: 1
+  eval_during_training: true
+
+optimizer_args:
+  class_name: TorchAdamW
+  param_groups: configs/param-groups/normal.yml
+  class_args:
+    lr: 3e-4
+    weight_decay: 0.1
+    betas:
+      - 0.9
+      - 0.95
+    eps: 1e-10
+
+lr_scheduler_args:
+  num_warmup_steps: 200
+  lr_decay_style: cosine
+
+mixed_precision_args:
+  dtype: bf16
+
+distributed_args:
+  stage: 3
+  communication_dtype: fp32
+  torch_compile: true
+
+logging_args:
+  log_interval: 10

@@ -349,7 +349,7 @@ def test_zero_topology_needs_both_or_neither() -> None:
 
 
 def test_distributed_args_normalizes_communication_dtype() -> None:
-    assert DistributedArgs().communication_dtype is None
+    assert DistributedArgs().communication_dtype == "fp32"
     assert DistributedArgs(communication_dtype="bfloat16").communication_dtype == "bf16"
 
 
