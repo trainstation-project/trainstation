@@ -13,7 +13,7 @@ from trainstation.containers import ModelContainer
 from trainstation.gradient_checkpointing import apply_gradient_checkpointing
 from trainstation.logging_utils import log_rank_0
 from trainstation.parallel import ProcessGroupManager
-from trainstation.utils import get_module_class_from_name, string_to_torch_dtype
+from trainstation.utils import string_to_torch_dtype
 
 
 # torch._inductor.config.reorder_for_compute_comm_overlap = True
@@ -54,8 +54,9 @@ def wrap_model_container_for_distributed_training(
     """shards the models across the data parallel ranks with FSDP-2, models are always wrapped (stage 0 replicates
     them like DDP) so parameters and gradients are always DTensors
 
-    every block in the model's `_no_split_modules` is sharded separately so its parameters are gathered (and freed)
-    on their own, ZeRO-3 frees the gathered parameters after forward, ZeRO-2 keeps them till backward
+    like torchtitan, every block in `model.blocks` is sharded separately so its parameters are gathered (and freed)
+    on their own, the embedding is a separate unit and the final norm with the lm head is another one, ZeRO-3 frees
+    the gathered parameters after forward, ZeRO-2 keeps them till backward
 
     only data parallel training is supported at the moment, tensor and pipeline parallel need the model wrappers
 
@@ -94,28 +95,20 @@ def wrap_model_container_for_distributed_training(
     device = Accelerator.get_current_device()
     dp_mesh = ProcessGroupManager.get_data_parallel_mesh()
 
-    block_names = getattr(model_container[0], "_no_split_modules", [])
-    block_classes = tuple(get_module_class_from_name(model_container[0], name) for name in block_names)
-
     if args.distributed_args.gradient_checkpointing_method is not None:
-        assert len(block_names) == 1
+        log_rank_0(logging.INFO, "using activation checkpointing")
 
         for model in model_container:
-            log_rank_0(logging.INFO, "using activation checkpointing")
-
             apply_gradient_checkpointing(
                 model,
                 args.distributed_args.gradient_checkpointing_method,
-                block_name=block_names[0],
                 **args.distributed_args.gradient_checkpointing_args,
             )
 
-    use_ddp = stage == 0 or data_parallel_sharding_world_size == 1
     sharding_function = _get_sharding_function(data_parallel_sharding_world_size)
 
     fsdp_kwargs = dict(
         mesh=dp_mesh,
-        reshard_after_forward=stage == 3,
         # don't cast the floating point inputs of the sharded modules to the param dtype, the hidden states are
         # already in the param dtype and side inputs that are deliberately kept in fp32 (like the RoPE cos / sin)
         # shouldn't be rounded at every block
@@ -136,11 +129,26 @@ def wrap_model_container_for_distributed_training(
         if not efficient_initialization:
             model = model.to(device)
 
-        for module in model.modules():
-            if isinstance(module, block_classes):
-                fully_shard(module, shard_placement_fn=sharding_function, **fsdp_kwargs)
+        fully_shard(
+            model.embedding,
+            shard_placement_fn=sharding_function,
+            reshard_after_forward=stage == 3,
+            **fsdp_kwargs,
+        )
 
-        fully_shard(model, shard_placement_fn=None if use_ddp else sharding_function, **fsdp_kwargs)
+        for block in model.blocks:
+            fully_shard(block, shard_placement_fn=sharding_function, reshard_after_forward=stage == 3, **fsdp_kwargs)
+
+        # the last unit is never resharded after forward since backward starts with it and would gather it right back
+        fully_shard(
+            [model.norm, model.lm_head],
+            shard_placement_fn=sharding_function,
+            reshard_after_forward=False,
+            **fsdp_kwargs,
+        )
+
+        # the root has no parameters left, it only drives the forward / backward hooks of the units
+        fully_shard(model, reshard_after_forward=stage == 3, **fsdp_kwargs)
 
         # the loss is normalized by the global number of tokens, so FSDP should sum (not average) the gradients,
         # forcing a plain sum avoids PREMUL_SUM (unsupported by gloo) and post-scaling by 1 is skipped

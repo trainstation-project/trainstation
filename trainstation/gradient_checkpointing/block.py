@@ -1,37 +1,12 @@
-from functools import partial
-
 import torch.nn as nn
-from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
-    CheckpointImpl,
-    apply_activation_checkpointing,
-    checkpoint_wrapper,
-)
-
-from trainstation.utils import get_module_class_from_name
+from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import CheckpointImpl, checkpoint_wrapper
 
 
-def block_checkpointing(
-    model: nn.Module, block_name: str, num_blocks: int | None = None, use_reentrant: bool = False
-) -> None:
-    block_class = get_module_class_from_name(model, block_name)
-    block_idx = 0
+def block_checkpointing(model: nn.Module, num_blocks: int | None = None, use_reentrant: bool = False) -> None:
+    """wraps the first `num_blocks` blocks (all of them if None) of `model.blocks` with activation checkpointing"""
 
-    def _whether_to_checkpoint(submodule: nn.Module) -> bool:
-        nonlocal block_idx
+    checkpoint_impl = CheckpointImpl.REENTRANT if use_reentrant else CheckpointImpl.NO_REENTRANT
+    num_blocks = len(model.blocks) if num_blocks is None else min(num_blocks, len(model.blocks))
 
-        if isinstance(submodule, block_class):
-            if num_blocks is None:
-                return True
-
-            block_idx += 1
-            if block_idx <= num_blocks:
-                return True
-        return False
-
-    checkpoint_wrapper_function = checkpoint_wrapper
-    if use_reentrant:
-        checkpoint_wrapper_function = partial(checkpoint_wrapper, checkpoint_impl=CheckpointImpl.REENTRANT)
-
-    apply_activation_checkpointing(
-        model, checkpoint_wrapper_fn=checkpoint_wrapper_function, check_fn=_whether_to_checkpoint
-    )
+    for i in range(num_blocks):
+        model.blocks[i] = checkpoint_wrapper(model.blocks[i], checkpoint_impl=checkpoint_impl)

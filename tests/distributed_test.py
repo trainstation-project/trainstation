@@ -9,26 +9,10 @@ from trainstation.distributed import _get_sharding_function
 from trainstation.enums import GradientCheckpointingMethod
 from trainstation.gradient_checkpointing import apply_gradient_checkpointing
 from trainstation.models import MLP
-from trainstation.models.mlp import MLPBlock
-from trainstation.utils import get_module_class_from_name
 
 
 def _mlp(num_layers: int = 3) -> MLP:
     return MLP(vocab_size=16, hidden_size=8, intermediate_size=16, num_layers=num_layers)
-
-
-def test_get_module_class_from_name() -> None:
-    model = _mlp()
-
-    assert get_module_class_from_name(model, "MLPBlock") is MLPBlock
-    assert get_module_class_from_name(model, "MLP") is MLP
-    assert get_module_class_from_name(model, "LayerNorm") is nn.LayerNorm
-    assert get_module_class_from_name(model, "Missing") is None
-
-
-def test_mlp_no_split_modules_are_its_blocks() -> None:
-    model = _mlp()
-    assert [get_module_class_from_name(model, name) for name in model._no_split_modules] == [MLPBlock]
 
 
 @pytest.mark.parametrize(
@@ -51,11 +35,11 @@ def test_block_gradient_checkpointing(num_blocks: int | None, expected: int) -> 
     input_ids = torch.randint(0, 16, (2, 5))
     reference = model(input_ids)
 
-    apply_gradient_checkpointing(
-        model, GradientCheckpointingMethod.block, block_name="MLPBlock", num_blocks=num_blocks
-    )
+    apply_gradient_checkpointing(model, GradientCheckpointingMethod.block, num_blocks=num_blocks)
 
-    assert sum(isinstance(block, CheckpointWrapper) for block in model.blocks) == expected
+    assert [isinstance(block, CheckpointWrapper) for block in model.blocks] == [True] * expected + [False] * (
+        3 - expected
+    )
     assert torch.allclose(model(input_ids), reference)
 
 

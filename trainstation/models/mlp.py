@@ -23,14 +23,6 @@ class MLPBlock(nn.Module):
 
 
 class MLP(nn.Module):
-    """token-wise MLP language model, a placeholder until real models are ported
-
-    every token is processed independently (there is no mixing across the sequence), so it can only learn unigram
-    / bigram statistics but exercises the full training loop
-    """
-
-    _no_split_modules = ["MLPBlock"]
-
     def __init__(self, vocab_size: int, hidden_size: int, intermediate_size: int, num_layers: int) -> MLP:
         super().__init__()
 
