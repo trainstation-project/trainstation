@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trainstation"
+version = "0.1.0"
+description = "A highly performant model training framework."
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [
+    { name = "Mayank Mishra", email = "mayank31398@gmail.com" },
+]
+dependencies = [
+    "ninja==1.13.0",
+    "numpy==2.5.5",
+    "pydantic==2.14.4",
+    "pyyaml==6.0.4",
+    "torch==2.15.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pre-commit==4.7.0",
+    "pytest==9.1.1",
+]
+msc = [
+    "multi-storage-client[google-cloud-storage]==0.51.0",
+]
+wandb = [
+    "wandb==0.28.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["trainstation"]
+
+[tool.isort]
+ensure_newline_before_comments = true
+force_grid_wrap = 0
+include_trailing_comma = true
+line_length = 119
+lines_after_imports = 2
+multi_line_output = 3
+use_parentheses = true
