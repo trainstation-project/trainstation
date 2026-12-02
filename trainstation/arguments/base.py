@@ -93,13 +93,13 @@ class BaseArgs(BaseModel):
 class BuildableArgs(BaseArgs):
     """config of a component, defined as the nested `Config` of the component's class (which subclasses `Buildable`)
 
-    `build(**kwargs)` constructs the component as `owner(config=self, **kwargs)`, the kwargs are runtime values that
+    calling the config constructs the component as `owner(config=self, **kwargs)`, the kwargs are runtime values that
     aren't part of the configuration (like the sizes and the initialization of the parent model)
     """
 
     _owner: ClassVar[type | None] = None
 
-    def build(self, **kwargs) -> Any:
+    def __call__(self, **kwargs) -> Any:
         if self._owner is None:
             raise NotImplementedError(
                 f"{type(self).__name__} has no owner, define it as the `Config` of a `Buildable`"
@@ -109,7 +109,8 @@ class BuildableArgs(BaseArgs):
 
 
 class Buildable:
-    """mixin for a component configured by a nested `Config(BuildableArgs)`, makes `Config.build()` construct it"""
+    """mixin for a component configured by a nested `Config(BuildableArgs)`, makes calling the config construct it,
+    components should always be constructed by calling their config (`Component.Config(...)()`)"""
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
