@@ -14,18 +14,6 @@ def is_causal_conv1d_available() -> bool:
 
 
 try:
-    import colorlog
-
-    _IS_COLORLOG_AVAILABLE = True
-except ImportError:
-    _IS_COLORLOG_AVAILABLE = False
-
-
-def is_colorlog_available() -> bool:
-    return _IS_COLORLOG_AVAILABLE
-
-
-try:
     import flash_attn
 
     _IS_FLASH_ATTENTION_2_AVAILABLE = True

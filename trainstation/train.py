@@ -13,6 +13,7 @@ from trainstation.logging_utils import (
     ExperimentsTracker,
     MetricsTrackingDict,
     TorchProfiler,
+    get_color,
     get_statistics_from_tensors,
     log_rank_0,
 )
@@ -113,7 +114,10 @@ def track_val_metrics(
         context (str): context
     """
 
-    message = f"step = {global_step:,}, tokens = {global_step_in_tokens:,}"
+    # same colors as torchtitan's validation logs
+    color = get_color()
+
+    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}"
     if group_name is not None:
         message += f", group_name = {group_name}"
 
@@ -121,9 +125,9 @@ def track_val_metrics(
         if key == "tokens":
             continue
 
-        message += f", {context}-{key} = {metrics_tracker[key]:.4f}"
+        message += f", {color.green if key == 'loss' else color.reset}{context}-{key} = {metrics_tracker[key]:.4f}"
 
-    log_rank_0(logging.INFO, message)
+    log_rank_0(logging.INFO, message + color.reset)
 
     if group_name is None:
         message = metrics_tracker.get_dict()
