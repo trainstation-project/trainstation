@@ -8,14 +8,12 @@ from trainstation.modeling_utils.linear import ParameterizedLinear
 
 
 def test_linear_initializers() -> None:
-    linear = ParameterizedLinear(
-        ParameterizedLinear.Config(
-            in_features=64,
-            out_features=256,
-            weight_initializer=partial(nn.init.normal_, std=0.02),
-            bias_initializer=nn.init.zeros_,
-        )
-    )
+    linear = ParameterizedLinear.Config(
+        in_features=64,
+        out_features=256,
+        weight_initializer=partial(nn.init.normal_, std=0.02),
+        bias_initializer=nn.init.zeros_,
+    )()
 
     assert torch.equal(linear.bias, torch.zeros(256))
     assert abs(linear.weight.std().item() - 0.02) < 0.002
@@ -24,20 +22,18 @@ def test_linear_initializers() -> None:
     torch.manual_seed(0)
     default = nn.Linear(64, 256)
     torch.manual_seed(0)
-    linear = ParameterizedLinear(ParameterizedLinear.Config(in_features=64, out_features=256))
+    linear = ParameterizedLinear.Config(in_features=64, out_features=256)()
 
     assert torch.equal(linear.weight, default.weight)
     assert torch.equal(linear.bias, default.bias)
 
     # the bias initializer is unused without a bias
-    linear = ParameterizedLinear(
-        ParameterizedLinear.Config(in_features=4, out_features=4, bias=False, bias_initializer=nn.init.zeros_)
-    )
+    linear = ParameterizedLinear.Config(in_features=4, out_features=4, bias=False, bias_initializer=nn.init.zeros_)()
     assert linear.bias is None
 
 
 def test_linear_forward() -> None:
-    linear = ParameterizedLinear(ParameterizedLinear.Config(in_features=8, out_features=4))
+    linear = ParameterizedLinear.Config(in_features=8, out_features=4)()
     x = torch.randn(2, 3, 8)
 
     assert torch.equal(linear(x), F.linear(x, linear.weight, linear.bias))
@@ -45,7 +41,7 @@ def test_linear_forward() -> None:
 
 def test_linear_config_builds_the_layer() -> None:
     config = ParameterizedLinear.Config(in_features=8, out_features=4, bias=False)
-    linear = config.build()
+    linear = config()
 
     assert isinstance(linear, ParameterizedLinear)
     assert linear.config is config
@@ -63,7 +59,7 @@ def test_linear_efficient_initialization() -> None:
 
     # built on the meta device, the parameters are materialized and initialized after (like FSDP-2's efficient init)
     with torch.device("meta"):
-        linear = config.build()
+        linear = config()
 
     linear = linear.to_empty(device="cpu")
     linear.reset_parameters()

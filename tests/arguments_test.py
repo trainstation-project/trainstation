@@ -489,12 +489,12 @@ def test_buildable_args_build_their_owner() -> None:
         def __init__(self, config: Config, scale: int) -> None:
             self.value = config.size * scale + config.offset
 
-    assert Component.Config(size=2).build(scale=3).value == 6
+    assert Component.Config(size=2)(scale=3).value == 6
     # a subclassed config builds its own owner
-    assert isinstance(SubComponent.Config(size=2).build(scale=3), SubComponent)
+    assert isinstance(SubComponent.Config(size=2)(scale=3), SubComponent)
 
     class Unowned(BuildableArgs):
         size: int
 
     with pytest.raises(NotImplementedError, match="no owner"):
-        Unowned(size=2).build()
+        Unowned(size=2)()
