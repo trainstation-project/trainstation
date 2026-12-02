@@ -5,7 +5,7 @@ from torch.distributed.tensor import DTensor
 
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, PARAM_NORM, STEP, TOKENS
 from trainstation.containers import ModelContainer
-from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, log_metrics
+from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics
 from trainstation.parallel import ProcessGroupManager
 
 
@@ -62,7 +62,18 @@ def track_metrics(
         metrics_trackers (list[tuple[MetricsTrackingDict, str]]): list of (metrics tracker, context) pairs
     """
 
-    message = f"{STEP} = {global_step:,}, {TOKENS} = {global_step_in_tokens:,}"
+    # same colors as torchtitan
+    color = get_color()
+    key_colors = {
+        LEARNING_RATE: color.magenta,
+        "loss": color.green,
+        "grad_norm": color.orange,
+        "billion_tokens_per_day": color.blue,
+        "step_time (sec)": color.cyan,
+        "cost (USD)": color.turquoise,
+    }
+
+    message = f"{color.red}{STEP} = {global_step:,}, {color.yellow}{TOKENS} = {global_step_in_tokens:,}"
     combined_values = {}
 
     for metrics_tracker, context in metrics_trackers:
@@ -72,12 +83,13 @@ def track_metrics(
 
             value = metrics_tracker[key]
             if not isinstance(value, torch.Tensor) or value.dim() == 0:
+                message += f", {key_colors.get(key, color.reset)}"
                 if key == LEARNING_RATE:
-                    message += f", {key} = {value:.4e}"
+                    message += f"{key} = {value:.4e}"
                 else:
-                    message += f", {context}-{key} = {value:.4f}"
+                    message += f"{context}-{key} = {value:.4f}"
 
         combined_values.update({f"{context}/{key}": value for key, value in metrics_tracker.get_dict().items()})
 
     experiments_tracker.track(combined_values, step=global_step)
-    log_metrics(logging.INFO, message)
+    log_metrics(logging.INFO, message + color.reset)

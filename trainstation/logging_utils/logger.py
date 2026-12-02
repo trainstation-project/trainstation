@@ -1,34 +1,32 @@
 import logging
 from warnings import warn
 
-from trainstation.packages import is_colorlog_available
+from trainstation.logging_utils.color import Color, NoColor
 from trainstation.parallel import ProcessGroupManager, is_tracking_rank, run_rank_n
 
 
-if is_colorlog_available():
-    from colorlog import ColoredFormatter
-
-
 _LOGGER: logging.Logger = None
+_COLOR: Color | NoColor = NoColor()
 
 
 def set_logger(level: int = logging.INFO, colored_log: bool = False) -> None:
     stream = logging.StreamHandler()
+    logging.basicConfig(
+        level=level, handlers=[stream], format="%(asctime)s - [%(levelname)-8s] ▶ %(message)s", force=True
+    )
 
-    if colored_log:
-        stream.setFormatter(ColoredFormatter("%(asctime)s - %(log_color)s[%(levelname)-8s] ▶%(reset)s %(message)s"))
-        logging.basicConfig(level=level, handlers=[stream], force=True)
-    else:
-        logging.basicConfig(
-            level=level, handlers=[stream], format="%(asctime)s - [%(levelname)-8s] ▶ %(message)s", force=True
-        )
-
-    global _LOGGER
+    global _LOGGER, _COLOR
     _LOGGER = logging.getLogger()
+    _COLOR = Color() if colored_log else NoColor()
 
 
 def get_logger() -> logging.Logger:
     return _LOGGER
+
+
+def get_color() -> Color | NoColor:
+    """ANSI colors for the metrics logs, all of them are empty strings if colored logs are disabled"""
+    return _COLOR
 
 
 @run_rank_n
