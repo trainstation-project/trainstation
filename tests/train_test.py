@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import socket
@@ -15,6 +16,7 @@ from trainstation.data.megatron.bin import get_bin_path
 from trainstation.data.megatron.indexed_dataset import MMapIndexedDatasetBuilder, get_idx_path
 from trainstation.enums import LRDecaySchedule
 from trainstation.logging_utils import MetricsTrackingDict
+from trainstation.loss import get_autoregressive_language_modeling_loss, get_input_ids_and_labels
 from trainstation.models import MLP, get_model_container
 from trainstation.optimization import (
     get_learning_rate,
@@ -40,18 +42,51 @@ _MLP_CONFIG = {
 # model
 
 
-def test_mlp_loss_is_scaled_by_lm_loss_multiplier() -> None:
-    torch.manual_seed(0)
+def test_mlp_maps_input_ids_to_logits() -> None:
     model = MLP(vocab_size=_VOCAB_SIZE, hidden_size=8, intermediate_size=16, num_layers=1)
-    batch = {"text": torch.randint(0, _VOCAB_SIZE, (2, 5))}
+    logits = model(torch.randint(0, _VOCAB_SIZE, (2, 5)))
 
-    summed = model(batch)["loss"]
-    mean = model(batch, lm_loss_multiplier=1 / (2 * 4))["loss"]
+    assert logits.shape == (2, 5, _VOCAB_SIZE)
+
+
+def test_mlp_processes_every_token_independently() -> None:
+    model = MLP(vocab_size=_VOCAB_SIZE, hidden_size=8, intermediate_size=16, num_layers=1)
+    input_ids = torch.randint(0, _VOCAB_SIZE, (1, 5))
+
+    assert torch.allclose(model(input_ids)[:, 2], model(input_ids[:, 2:3])[:, 0])
+
+
+# loss
+
+
+def test_input_ids_and_labels_are_shifted_by_one() -> None:
+    input_ids, labels = get_input_ids_and_labels({"text": torch.arange(10).view(2, 5).int()})
+
+    assert input_ids.dtype == labels.dtype == torch.long
+    assert input_ids.tolist() == [[0, 1, 2, 3], [5, 6, 7, 8]]
+    assert labels.tolist() == [[1, 2, 3, 4], [6, 7, 8, 9]]
+
+
+def test_loss_is_summed_and_scaled_by_lm_loss_multiplier() -> None:
+    logits = torch.randn(2, 4, _VOCAB_SIZE)
+    labels = torch.randint(0, _VOCAB_SIZE, (2, 4))
+
+    summed = get_autoregressive_language_modeling_loss(logits, labels)
+    mean = get_autoregressive_language_modeling_loss(logits, labels, lm_loss_multiplier=1 / 8)
 
     assert summed.dim() == 0
-    assert mean.item() == pytest.approx(summed.item() / 8, rel=1e-5)
-    # an untrained model is close to uniform over the vocabulary
-    assert mean.item() == pytest.approx(torch.log(torch.tensor(_VOCAB_SIZE)).item(), rel=0.3)
+    assert summed.item() == pytest.approx(
+        torch.nn.functional.cross_entropy(logits.flatten(0, 1), labels.flatten(), reduction="sum").item()
+    )
+    assert mean.item() == pytest.approx(summed.item() / 8)
+
+
+def test_uniform_logits_give_log_vocab_size_loss() -> None:
+    loss = get_autoregressive_language_modeling_loss(
+        torch.zeros(1, 3, _VOCAB_SIZE), torch.zeros(1, 3, dtype=torch.long), lm_loss_multiplier=1 / 3
+    )
+
+    assert loss.item() == pytest.approx(math.log(_VOCAB_SIZE))
 
 
 def test_get_model_container_only_supports_mlp() -> None:

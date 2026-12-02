@@ -35,29 +35,20 @@ class MLP(nn.Module):
         self.norm = nn.LayerNorm(hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
 
-    def forward(self, batch: dict, lm_loss_multiplier: float = 1) -> dict:
-        """computes the language modeling loss
-
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """
         Args:
-            batch (dict): batch with "text" of shape (batch_size, sequence_length + 1) as produced by the megatron
-                dataloader
-            lm_loss_multiplier (float, optional): the summed loss is multiplied by this. Defaults to 1.
+            input_ids (torch.Tensor): token ids of shape (batch_size, sequence_length)
 
         Returns:
-            dict: {"loss": loss}
+            torch.Tensor: logits of shape (batch_size, sequence_length, vocab_size)
         """
-
-        text = torch.as_tensor(batch["text"], device=self.embedding.weight.device).long()
-        input_ids, labels = text[:, :-1], text[:, 1:]
 
         x = self.embedding(input_ids)
         for block in self.blocks:
             x = block(x)
-        logits = self.lm_head(self.norm(x))
 
-        loss = F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten(), reduction="sum")
-
-        return {"loss": loss * lm_loss_multiplier}
+        return self.lm_head(self.norm(x))
 
 
 def get_model_container(args: TrainingArgs) -> ModelContainer:

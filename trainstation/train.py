@@ -16,6 +16,7 @@ from trainstation.logging_utils import (
     get_statistics_from_tensors,
     log_rank_0,
 )
+from trainstation.loss import get_autoregressive_language_modeling_loss, get_input_ids_and_labels
 from trainstation.models import get_model_container
 from trainstation.optimization import (
     LRSchedulerContainer,
@@ -59,15 +60,13 @@ def train_step(
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        loss_micro_step_dict = model(get_next_batch(train_dataloader), lm_loss_multiplier=lm_loss_multiplier)
+        input_ids, labels = get_input_ids_and_labels(get_next_batch(train_dataloader))
+        loss = get_autoregressive_language_modeling_loss(model(input_ids), labels, lm_loss_multiplier)
 
-        loss_micro_step: torch.Tensor = loss_micro_step_dict["loss"] / gradient_accumulation_steps
-        loss_micro_step.backward()
+        (loss / gradient_accumulation_steps).backward()
 
         with torch.inference_mode():
-            train_metrics_tracker = train_metrics_tracker + {
-                key: value.detach() for key, value in loss_micro_step_dict.items()
-            }
+            train_metrics_tracker = train_metrics_tracker + {"loss": loss.detach()}
 
     if track_model_statistics:
         param_norm_tracker = param_norm_tracker + get_statistics_from_tensors(
@@ -185,9 +184,9 @@ def evaluate(
 
         metrics_tracker = MetricsTrackingDict({})
         for _ in range(eval_steps):
-            metrics_tracker = metrics_tracker + model(
-                get_next_batch(val_dataloader), lm_loss_multiplier=lm_loss_multiplier
-            )
+            input_ids, labels = get_input_ids_and_labels(get_next_batch(val_dataloader))
+            loss = get_autoregressive_language_modeling_loss(model(input_ids), labels, lm_loss_multiplier)
+            metrics_tracker = metrics_tracker + {"loss": loss}
 
         metrics_tracker = metrics_tracker.all_reduce()
         metrics_tracker["tokens"] = global_step_in_tokens
