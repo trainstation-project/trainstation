@@ -2,7 +2,7 @@ import logging
 from contextlib import contextmanager
 from copy import deepcopy
 from enum import Enum
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict
 
@@ -88,3 +88,33 @@ class BaseArgs(BaseModel):
             for l in line:
                 log_rank_0(logging.INFO, l)
         log_rank_0(logging.INFO, "-------------------- end of arguments ---------------------")
+
+
+class BuildableArgs(BaseArgs):
+    """config of a component, defined as the nested `Config` of the component's class (which subclasses `Buildable`)
+
+    `build(**kwargs)` constructs the component as `owner(config=self, **kwargs)`, the kwargs are runtime values that
+    aren't part of the configuration (like the sizes and the initialization of the parent model)
+    """
+
+    _owner: ClassVar[type | None] = None
+
+    def build(self, **kwargs) -> Any:
+        if self._owner is None:
+            raise NotImplementedError(
+                f"{type(self).__name__} has no owner, define it as the `Config` of a `Buildable`"
+            )
+
+        return self._owner(config=self, **kwargs)
+
+
+class Buildable:
+    """mixin for a component configured by a nested `Config(BuildableArgs)`, makes `Config.build()` construct it"""
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+
+        config_class = cls.__dict__.get("Config")
+        if config_class is not None:
+            assert issubclass(config_class, BuildableArgs), f"{cls.__name__}.Config should subclass BuildableArgs"
+            config_class._owner = cls

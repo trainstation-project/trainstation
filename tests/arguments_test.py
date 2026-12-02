@@ -23,6 +23,7 @@ from trainstation.arguments import (
     ZeroTopologyArgs,
     get_args,
 )
+from trainstation.arguments.base import Buildable, BuildableArgs
 from trainstation.enums import Kernel, LRDecaySchedule
 from trainstation.logging_utils import set_logger
 
@@ -471,3 +472,29 @@ def test_get_args_loads_yaml_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -
     assert args.load_args.load_path == "checkpoints"
     assert args.unsharded_path == "unsharded"
     assert logging.getLogger().level == logging.DEBUG
+
+
+def test_buildable_args_build_their_owner() -> None:
+    class Component(Buildable):
+        class Config(BuildableArgs):
+            size: int
+
+        def __init__(self, config: Config, scale: int) -> None:
+            self.value = config.size * scale
+
+    class SubComponent(Component):
+        class Config(Component.Config):
+            offset: int = 1
+
+        def __init__(self, config: Config, scale: int) -> None:
+            self.value = config.size * scale + config.offset
+
+    assert Component.Config(size=2).build(scale=3).value == 6
+    # a subclassed config builds its own owner
+    assert isinstance(SubComponent.Config(size=2).build(scale=3), SubComponent)
+
+    class Unowned(BuildableArgs):
+        size: int
+
+    with pytest.raises(NotImplementedError, match="no owner"):
+        Unowned(size=2).build()
