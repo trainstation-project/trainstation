@@ -3,19 +3,20 @@ import logging
 import os
 
 import torch
-import torch.distributed.checkpoint as dcp
 import torch.nn as nn
 import yaml
-from torch.distributed.checkpoint import FileSystemReader
-from torch.distributed.checkpoint.format_utils import _EmptyStateDictLoadPlanner
-from torch.distributed.checkpoint.state_dict_loader import _load_state_dict
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, UnshardingArgs
-from trainstation.checkpointing.lr_scheduler import _get_lr_scheduler_path, _LRSchedulerSaver, _resume_learning_rate
-from trainstation.checkpointing.model import _get_model_path, _ModelSaver
-from trainstation.checkpointing.model_optimizer import _get_model_optimizer_path, _ModelOptimizerSaver
-from trainstation.checkpointing.optimizer import _get_optimizer_path, _OptimizerSaver
+from trainstation.checkpointing.dataloader import _load_dataloader, _save_dataloader
+from trainstation.checkpointing.lr_scheduler import _load_lr_scheduler, _resume_learning_rate, _save_lr_scheduler
+from trainstation.checkpointing.model import _load_model, _load_unsharded_model_state_dict, _save_model
+from trainstation.checkpointing.model_optimizer import (
+    _async_save_model_optimizer,
+    _load_model_optimizer,
+    _load_unsharded_model_state_dict_from_model_optimizer,
+)
+from trainstation.checkpointing.optimizer import _load_optimizer, _save_optimizer
 from trainstation.checkpointing.rng_state import _load_rng_state, _save_rng_state
 from trainstation.containers import ModelContainer
 from trainstation.data import ResumableDataLoader
@@ -71,18 +72,14 @@ def save_checkpoint(
     if lr_scheduler_container is None:
         log_rank_0(logging.WARN, "lr_scheduler_container is not passed to save_checkpoint, it isn't saved")
     else:
-        run_rank_n(torch.save)(
-            _LRSchedulerSaver(lr_scheduler_container).state_dict(), _get_lr_scheduler_path(save_path)
-        )
+        _save_lr_scheduler(save_path, lr_scheduler_container)
 
     accelerator = Accelerator.get_accelerator()
 
     _save_rng_state(save_path)
 
     if train_dataloader is not None:
-        dataloader_path = _get_dataloader_path(save_path)
-        os.makedirs(os.path.dirname(dataloader_path), exist_ok=True)
-        torch.save(train_dataloader.state_dict(), dataloader_path)
+        _save_dataloader(save_path, train_dataloader)
 
     if experiments_tracker is not None:
         run_rank_n(_dump_json)(experiments_tracker.state_dict(), _get_experiments_tracker_path(save_path))
@@ -110,9 +107,10 @@ def save_checkpoint(
         if _ASYNC_PROCESS_GROUP is None:
             _ASYNC_PROCESS_GROUP = torch.distributed.new_group(backend="gloo")
 
-        _FUTURE = dcp.async_save(
-            {"state": _ModelOptimizerSaver(model_container, optimizer_container if save_optimizer else None)},
-            checkpoint_id=_get_model_optimizer_path(save_path),
+        _FUTURE = _async_save_model_optimizer(
+            save_path,
+            model_container,
+            optimizer_container if save_optimizer else None,
             process_group=_ASYNC_PROCESS_GROUP,
         )
 
@@ -120,13 +118,10 @@ def save_checkpoint(
             lambda _future: _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=True)
         )
     else:
-        dcp.save({"state": _ModelSaver(model_container)}, checkpoint_id=_get_model_path(save_path))
+        _save_model(save_path, model_container)
 
         if save_optimizer:
-            dcp.save(
-                {"state": _OptimizerSaver(model_container, optimizer_container)},
-                checkpoint_id=_get_optimizer_path(save_path),
-            )
+            _save_optimizer(save_path, model_container, optimizer_container)
 
         torch.distributed.barrier()
 
@@ -176,18 +171,15 @@ def load_checkpoint_for_training(
     log_rank_0(logging.INFO, f"loading checkpoint saved at {load_path}")
 
     if args_from_checkpoint.save_args.async_checkpointing:
-        saver = _ModelOptimizerSaver(model_container, optimizer_container if load_args.load_optimizer else None)
-        _dcp_load(saver, _get_model_optimizer_path(load_path))
+        _load_model_optimizer(load_path, model_container, optimizer_container if load_args.load_optimizer else None)
     else:
-        _dcp_load(_ModelSaver(model_container), _get_model_path(load_path))
+        _load_model(load_path, model_container)
 
         if load_args.load_optimizer:
-            _dcp_load(_OptimizerSaver(model_container, optimizer_container), _get_optimizer_path(load_path))
+            _load_optimizer(load_path, model_container, optimizer_container)
 
     if load_args.load_lr_scheduler:
-        _LRSchedulerSaver(lr_scheduler_container).load_state_dict(
-            torch.load(_get_lr_scheduler_path(load_path), weights_only=False)
-        )
+        _load_lr_scheduler(load_path, lr_scheduler_container)
     elif load_args.resume_learning_rate:
         for optimizer, lr_scheduler in zip(optimizer_container, lr_scheduler_container):
             _resume_learning_rate(
@@ -210,7 +202,7 @@ def load_checkpoint_for_training(
         _load_rng_state(load_path)
 
     if load_args.load_dataloader_state and train_dataloader is not None:
-        train_dataloader.load_state_dict(torch.load(_get_dataloader_path(load_path), weights_only=False))
+        _load_dataloader(load_path, train_dataloader)
 
     experiments_tracker_json = None
     if load_args.load_experiments_tracker_state and os.path.exists(_get_experiments_tracker_path(load_path)):
@@ -245,19 +237,11 @@ def load_checkpoint_and_unshard(args: UnshardingArgs) -> tuple[nn.Module, Traini
     with args_from_checkpoint.model_args.temporary_argument_value("efficient_initialization", False):
         model = get_model_container(args_from_checkpoint)[0]
 
-    async_checkpointing = args_from_checkpoint.save_args.async_checkpointing
+    if args_from_checkpoint.save_args.async_checkpointing:
+        state = _load_unsharded_model_state_dict_from_model_optimizer(load_path)
+    else:
+        state = _load_unsharded_model_state_dict(load_path)
 
-    state = {}
-    _load_state_dict(
-        state,
-        storage_reader=FileSystemReader(
-            _get_model_optimizer_path(load_path) if async_checkpointing else _get_model_path(load_path)
-        ),
-        planner=_EmptyStateDictLoadPlanner(),
-        no_dist=True,
-    )
-
-    state = state["state"]["model"] if async_checkpointing else state["state"]
     model.load_state_dict(state)
 
     return model, args_from_checkpoint, state
@@ -274,13 +258,6 @@ def save_args(args: TrainingArgs, save_path: str) -> None:
 
     with open(os.path.join(save_path, f"{_TRAINING_CONFIG_PREFIX}.yml"), "w") as f:
         yaml.dump(args.to_dict(), f, indent=2)
-
-
-def _dcp_load(saver: _ModelSaver | _OptimizerSaver | _ModelOptimizerSaver, checkpoint_id: str) -> None:
-    # DCP loads in place into the tensors of the state dict
-    state_dict = {"state": saver.state_dict()}
-    dcp.load(state_dict, checkpoint_id=checkpoint_id)
-    saver.load_state_dict(state_dict["state"])
 
 
 def _dump_json(value: dict, path: str) -> None:
@@ -306,10 +283,6 @@ def _get_checkpoint_tag(iteration: int) -> str:
 
 def _get_base_path(path: str, iteration: int) -> str:
     return os.path.join(path, _get_checkpoint_tag(iteration))
-
-
-def _get_dataloader_path(path: str) -> str:
-    return os.path.join(path, "dataloader", f"dataloader-{ProcessGroupManager.get_data_parallel_rank()}.pt")
 
 
 def _get_latest_checkpointed_iterations_path(path: str) -> str:

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 
+import torch
 from torch.distributed.checkpoint.stateful import Stateful
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LambdaLR
 
 from trainstation.arguments import TrainingArgs
 from trainstation.optimization import LRSchedulerContainer, OptimizerContainer, get_scheduler_container
+from trainstation.parallel import run_rank_n
 
 
 class _LRSchedulerSaver(Stateful):
@@ -56,3 +58,14 @@ def _resume_learning_rate(
 
 def _get_lr_scheduler_path(path: str) -> str:
     return os.path.join(path, "lr_scheduler.pt")
+
+
+def _save_lr_scheduler(path: str, lr_scheduler_container: LRSchedulerContainer) -> None:
+    # the lr schedulers are the same on every rank
+    run_rank_n(torch.save)(_LRSchedulerSaver(lr_scheduler_container).state_dict(), _get_lr_scheduler_path(path))
+
+
+def _load_lr_scheduler(path: str, lr_scheduler_container: LRSchedulerContainer) -> None:
+    _LRSchedulerSaver(lr_scheduler_container).load_state_dict(
+        torch.load(_get_lr_scheduler_path(path), weights_only=False)
+    )
