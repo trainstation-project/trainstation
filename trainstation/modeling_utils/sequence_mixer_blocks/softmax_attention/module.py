@@ -139,10 +139,9 @@ class SoftmaxAttention(nn.Module, Buildable):
         attention_mask_info, position_info = resolve_attention_and_position_info(attention_mask_info, position_info)
 
         B, S = x.size()[:-1]
-        input_shape = (B, S, self.num_key_value_heads, -1)
 
         x = self.input_projection(x)
-        x = x.view(*input_shape)
+        x = x.view(B, S, self.num_key_value_heads, -1)
 
         if self.attention_gate:
             q, k, v, g = x.split(
