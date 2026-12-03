@@ -263,6 +263,10 @@ _DISTRIBUTED_VARIANTS = {
     "torch-compile": {"distributed_args": {"torch_compile": True}},
     "efficient-initialization": {"model_args": {"efficient_initialization": True}},
     "activation-checkpointing": {"distributed_args": {"activation_checkpointing_method": "block"}},
+    "selective-activation-checkpointing": {"distributed_args": {"activation_checkpointing_method": "selective"}},
+    "selective-activation-checkpointing-torch-compile": {
+        "distributed_args": {"activation_checkpointing_method": "selective", "torch_compile": True}
+    },
     "cpu-offload": {"distributed_args": {"cpu_offload": True}},
 }
 
