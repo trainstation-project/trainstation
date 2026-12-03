@@ -10,6 +10,7 @@ from trainstation.constants import MOE_ROUTER_AUX_LOSS
 from trainstation.generation_cache import GenerationCache
 from trainstation.modeling_utils.activations import GELU, GLU, SiLU
 from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo
+from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.lm_head import LMHead
@@ -124,7 +125,7 @@ def test_transformer_matches_reference() -> None:
 def test_transformer_forward_backward() -> None:
     transformer = _get_transformer(
         lm_head=LMHead.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE),
-        embedding_dropout=0.1,
+        embedding_dropout=Dropout.Config(p=0.1),
         m_emb=2,
         m_width=4,
     )

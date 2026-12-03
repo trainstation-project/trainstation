@@ -17,7 +17,7 @@ class MLP(nn.Module, Buildable):
         up_projection: ParameterizedLinear.Config
         down_projection: ParameterizedLinear.Config
         activation: Activation.Config
-        dropout: float = 0
+        dropout: Dropout.Config = Dropout.Config()
 
         def model_post_init(self, __context: Any) -> None:
             intermediate_size = self.down_projection.in_features
@@ -37,7 +37,7 @@ class MLP(nn.Module, Buildable):
         self.up_projection = config.up_projection()
         self.activation = config.activation()
         self.down_projection = config.down_projection()
-        self.dropout = Dropout(config.dropout)
+        self.dropout = config.dropout()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.up_projection(x)
