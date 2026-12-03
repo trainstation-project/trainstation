@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 
 from trainstation.arguments.base import Buildable, BuildableArgs
-from trainstation.modeling_utils.activations import get_activation_function, is_glu
+from trainstation.modeling_utils.activations import GLU, Activation
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.linear import ParameterizedLinear
 
@@ -16,12 +16,12 @@ class MLP(nn.Module, Buildable):
         mlp_type: Literal["MLP"] = "MLP"
         up_projection: ParameterizedLinear.Config
         down_projection: ParameterizedLinear.Config
-        activation_function: str
+        activation: Activation.Config
         dropout: float = 0
 
         def model_post_init(self, __context: Any) -> None:
             intermediate_size = self.down_projection.in_features
-            if is_glu(self.activation_function):
+            if isinstance(self.activation, GLU.Config):
                 intermediate_size *= 2
 
             assert (
@@ -35,7 +35,7 @@ class MLP(nn.Module, Buildable):
         super().__init__()
 
         self.up_projection = config.up_projection()
-        self.activation = get_activation_function(config.activation_function)
+        self.activation = config.activation()
         self.down_projection = config.down_projection()
         self.dropout = Dropout(config.dropout)
 

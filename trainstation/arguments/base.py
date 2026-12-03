@@ -131,6 +131,10 @@ class BuildableArgs(BaseArgs):
     @classmethod
     def _validate_as_type(cls, data: Any, handler: Any) -> BuildableArgs:
         if not isinstance(data, dict) or "type" not in data:
+            # a base config (e.g. `Normalization.Config`) builds nothing, the data has to name a component
+            if isinstance(data, dict) and cls._owner is None:
+                raise ValueError(f"`type` is needed to pick the {cls.__qualname__}")
+
             return handler(data)
 
         data = dict(data)

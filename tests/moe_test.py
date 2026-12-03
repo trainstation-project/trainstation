@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from pydantic import ValidationError
 
 from trainstation.metrics import get_extra_metrics, reset_extra_metrics
-from trainstation.modeling_utils.activations import get_activation_function
+from trainstation.modeling_utils.activations import GLU, SiLU
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE, ParameterizedExperts
 
@@ -39,7 +39,7 @@ def _moe_config(bias: bool = False, normalized_topk: bool = True, shared_expert:
                 down_projection=ParameterizedLinear.Config(
                     in_features=_SHARED_INTERMEDIATE_SIZE, out_features=_HIDDEN_SIZE, bias=bias
                 ),
-                activation_function="swiglu",
+                activation=GLU.Config(activation=SiLU.Config()),
             )
             if shared_expert
             else None
@@ -47,7 +47,7 @@ def _moe_config(bias: bool = False, normalized_topk: bool = True, shared_expert:
         shared_expert_gate=(
             ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=1, bias=False) if shared_expert else None
         ),
-        activation_function="swiglu",
+        activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
         normalized_topk=normalized_topk,
     )
@@ -65,7 +65,7 @@ def test_moe_matches_dense_computation(bias: bool, normalized_topk: bool) -> Non
     y = moe(x)
 
     # every token separately through its top-k experts
-    activation = get_activation_function("swiglu")
+    activation = GLU.Config(activation=SiLU.Config())()
     tokens = x.view(-1, _HIDDEN_SIZE)
     expected = torch.zeros_like(tokens)
 

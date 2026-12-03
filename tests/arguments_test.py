@@ -496,8 +496,9 @@ def test_buildable_args_build_their_owner() -> None:
     class Unowned(BuildableArgs):
         size: int
 
-    with pytest.raises(NotImplementedError, match="no owner"):
-        Unowned(size=2)()
+    # a config without an owner (a base config) needs a `type` naming a component
+    with pytest.raises(ValidationError, match="`type` is needed"):
+        Unowned(size=2)
 
 
 def test_buildable_names_are_unique() -> None:

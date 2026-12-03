@@ -1,9 +1,64 @@
+from __future__ import annotations
+
+from functools import partial
+from typing import Any, Callable, Literal
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from trainstation.arguments.base import Buildable, BuildableArgs
 
-class ReLUSquared(nn.Module):
+
+class Activation:
+    class Config(BuildableArgs):
+        pass
+
+
+class Identity(nn.Identity, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Identity:
+        super().__init__()
+        self.config = config
+
+
+class GELU(nn.GELU, Buildable):
+    class Config(Activation.Config):
+        approximate: Literal["none", "tanh"] = "none"
+
+    def __init__(self, config: Config) -> GELU:
+        super().__init__(approximate=config.approximate)
+        self.config = config
+
+
+class Mish(nn.Mish, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Mish:
+        super().__init__()
+        self.config = config
+
+
+class ReLU(nn.ReLU, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> ReLU:
+        super().__init__()
+        self.config = config
+
+
+class ReLUSquared(nn.Module, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> ReLUSquared:
+        super().__init__()
+        self.config = config
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = F.relu(x)
 
@@ -14,47 +69,192 @@ class ReLUSquared(nn.Module):
         return y
 
 
-_BASE_ACTIVATIONS = {
-    "celu": nn.CELU,
-    "elu": nn.ELU,
-    "gelu": nn.GELU,
-    "gelu_pytorch_tanh": (nn.GELU, {"approximate": "tanh"}),
-    "selu": nn.SELU,
-    "hard_shrink": nn.Hardshrink,
-    "hard_sigmoid": nn.Hardsigmoid,
-    "hard_swish": nn.Hardswish,
-    "hard_tanh": nn.Hardtanh,
-    "identity": nn.Identity,
-    "leaky_reLU": nn.LeakyReLU,
-    "log_sigmoid": nn.LogSigmoid,
-    "mish": nn.Mish,
-    "prelu": nn.PReLU,
-    "relu": nn.ReLU,
-    "relu2": ReLUSquared,
-    "relu_squared": ReLUSquared,
-    "relu6": nn.ReLU6,
-    "rrelu": nn.RReLU,
-    "sigmoid": nn.Sigmoid,
-    "silu": nn.SiLU,
-    "swish": nn.SiLU,
-    "softplus": nn.Softplus,
-    "soft_plus": nn.Softplus,
-    "soft_shrink": nn.Softshrink,
-    "soft_sign": nn.Softsign,
-    "tanh": nn.Tanh,
-    "tanh_shrink": nn.Tanhshrink,
-}
+class Sigmoid(nn.Sigmoid, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Sigmoid:
+        super().__init__()
+        self.config = config
 
 
-def get_base_activation(name: str) -> nn.Module:
-    if name in _BASE_ACTIVATIONS:
-        activation = _BASE_ACTIVATIONS[name]
+class SiLU(nn.SiLU, Buildable):
+    """also called swish"""
 
-        if isinstance(activation, tuple):
-            activation = activation[0](**activation[1])
-        else:
-            activation = activation()
+    class Config(Activation.Config):
+        pass
 
-        return activation
+    def __init__(self, config: Config) -> SiLU:
+        super().__init__()
+        self.config = config
 
-    raise ValueError("invalid activation function")
+
+class Softplus(nn.Softplus, Buildable):
+    class Config(Activation.Config):
+        beta: float = 1.0
+        # linear above this (times beta) for numerical stability
+        threshold: float = 20.0
+
+    def __init__(self, config: Config) -> Softplus:
+        super().__init__(beta=config.beta, threshold=config.threshold)
+        self.config = config
+
+
+class Tanh(nn.Tanh, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Tanh:
+        super().__init__()
+        self.config = config
+
+
+class CELU(nn.CELU, Buildable):
+    class Config(Activation.Config):
+        alpha: float = 1.0
+
+    def __init__(self, config: Config) -> CELU:
+        super().__init__(alpha=config.alpha)
+        self.config = config
+
+
+class ELU(nn.ELU, Buildable):
+    class Config(Activation.Config):
+        alpha: float = 1.0
+
+    def __init__(self, config: Config) -> ELU:
+        super().__init__(alpha=config.alpha)
+        self.config = config
+
+
+class Hardshrink(nn.Hardshrink, Buildable):
+    class Config(Activation.Config):
+        lambd: float = 0.5
+
+    def __init__(self, config: Config) -> Hardshrink:
+        super().__init__(lambd=config.lambd)
+        self.config = config
+
+
+class Hardsigmoid(nn.Hardsigmoid, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Hardsigmoid:
+        super().__init__()
+        self.config = config
+
+
+class Hardswish(nn.Hardswish, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Hardswish:
+        super().__init__()
+        self.config = config
+
+
+class Hardtanh(nn.Hardtanh, Buildable):
+    class Config(Activation.Config):
+        min_val: float = -1.0
+        max_val: float = 1.0
+
+        def model_post_init(self, __context: Any) -> None:
+            assert self.min_val < self.max_val
+
+    def __init__(self, config: Config) -> Hardtanh:
+        super().__init__(min_val=config.min_val, max_val=config.max_val)
+        self.config = config
+
+
+class LeakyReLU(nn.LeakyReLU, Buildable):
+    class Config(Activation.Config):
+        negative_slope: float = 0.01
+
+    def __init__(self, config: Config) -> LeakyReLU:
+        super().__init__(negative_slope=config.negative_slope)
+        self.config = config
+
+
+class LogSigmoid(nn.LogSigmoid, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> LogSigmoid:
+        super().__init__()
+        self.config = config
+
+
+class PReLU(nn.PReLU, Buildable):
+    """leaky ReLU with a learned negative slope (one for all channels or one per channel)"""
+
+    class Config(Activation.Config):
+        # 1 slope for all channels, or the number of channels (the last dimension of the input)
+        num_parameters: int = 1
+        # function that initializes the slopes in place, the default is PyTorch's initialization of nn.PReLU
+        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = partial(nn.init.constant_, val=0.25)
+
+    def __init__(self, config: Config) -> PReLU:
+        self.config = config
+        super().__init__(num_parameters=config.num_parameters)
+
+    @torch.no_grad()
+    def reset_parameters(self) -> None:
+        self.config.weight_initializer(self.weight)
+
+
+class ReLU6(nn.ReLU6, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> ReLU6:
+        super().__init__()
+        self.config = config
+
+
+class RReLU(nn.RReLU, Buildable):
+    """leaky ReLU with a random negative slope in [lower, upper] in training, the mean in eval"""
+
+    class Config(Activation.Config):
+        lower: float = 1 / 8
+        upper: float = 1 / 3
+
+    def __init__(self, config: Config) -> RReLU:
+        super().__init__(lower=config.lower, upper=config.upper)
+        self.config = config
+
+
+class SELU(nn.SELU, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> SELU:
+        super().__init__()
+        self.config = config
+
+
+class Softshrink(nn.Softshrink, Buildable):
+    class Config(Activation.Config):
+        lambd: float = 0.5
+
+    def __init__(self, config: Config) -> Softshrink:
+        super().__init__(lambd=config.lambd)
+        self.config = config
+
+
+class Softsign(nn.Softsign, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Softsign:
+        super().__init__()
+        self.config = config
+
+
+class Tanhshrink(nn.Tanhshrink, Buildable):
+    class Config(Activation.Config):
+        pass
+
+    def __init__(self, config: Config) -> Tanhshrink:
+        super().__init__()
+        self.config = config

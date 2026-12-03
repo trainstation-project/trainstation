@@ -6,6 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import ValidationError
 
+from trainstation.modeling_utils.activations import GELU, GLU, SiLU
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks import (
     MLP,
@@ -15,6 +16,9 @@ from trainstation.modeling_utils.mlp_blocks import (
 
 
 _HIDDEN_SIZE = 16
+
+
+_ACTIVATIONS = {"gelu": GELU.Config(), "swiglu": GLU.Config(activation=SiLU.Config())}
 
 
 def _mlp_config(activation_function: str, intermediate_size: int = 12) -> MLP.Config:
@@ -28,7 +32,7 @@ def _mlp_config(activation_function: str, intermediate_size: int = 12) -> MLP.Co
         down_projection=ParameterizedLinear.Config(
             in_features=intermediate_size, out_features=_HIDDEN_SIZE, bias=False
         ),
-        activation_function=activation_function,
+        activation=_ACTIVATIONS[activation_function],
     )
 
 
@@ -71,7 +75,7 @@ def test_mlp_from_yaml() -> None:
         **{
             "up_projection": {"in_features": _HIDDEN_SIZE, "out_features": 16},
             "down_projection": {"in_features": 8, "out_features": _HIDDEN_SIZE, "bias": False},
-            "activation_function": "swiglu",
+            "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
         }
     )()
 
