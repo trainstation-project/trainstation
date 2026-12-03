@@ -1,4 +1,4 @@
-"""Run under torchrun by precision_test.py: with unequal trained token counts on the data parallel ranks, the sharded
+"""Run under torchrun by test.py: with unequal trained token counts on the data parallel ranks, the sharded
 gradients (and the gradient norm) must match a single process run on the whole batch."""
 
 import copy
