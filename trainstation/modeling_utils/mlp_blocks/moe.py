@@ -119,6 +119,28 @@ class MoE(nn.Module, Buildable):
                 assert self.shared_expert_gate.in_features == hidden_size
                 assert self.shared_expert_gate.out_features == 1
 
+        def get_num_active_parameters(self) -> int:
+            """number of parameters a token goes through: the router, the shared expert (and its gate) and
+            `num_experts_per_tok` of the experts"""
+
+            def _get_num_parameters(config: ParameterizedLinear.Config | ParameterizedExperts.Config) -> int:
+                return config.out_features * (config.in_features + int(config.bias))
+
+            num_parameters = _get_num_parameters(self.router)
+
+            if self.shared_expert is not None:
+                num_parameters += _get_num_parameters(self.shared_expert.up_projection)
+                num_parameters += _get_num_parameters(self.shared_expert.down_projection)
+
+            if self.shared_expert_gate is not None:
+                num_parameters += _get_num_parameters(self.shared_expert_gate)
+
+            # the experts' configs are the sizes of a single expert
+            num_parameters += self.num_experts_per_tok * _get_num_parameters(self.up_projection)
+            num_parameters += self.num_experts_per_tok * _get_num_parameters(self.down_projection)
+
+            return num_parameters
+
     def __init__(self, config: Config, layer_idx: int) -> MoE:
         super().__init__()
 
@@ -261,15 +283,3 @@ class MoE(nn.Module, Buildable):
         metrics_tracker[f"{MOE_EXPERT_FREQUENCY}/{self.layer_idx}"] = expert_frequency
 
         return moe_aux_loss, moe_z_loss
-
-    def get_num_active_parameters(self) -> int:
-        num_elements = 0
-        for parameter in self.parameters():
-            num_elements += parameter.numel()
-
-        # only `top_k` of the experts are used by a token
-        for parameter in [*self.up_projection.parameters(), *self.down_projection.parameters()]:
-            num_elements -= parameter.numel()
-            num_elements += (parameter.numel() * self.top_k) // self.num_experts
-
-        return num_elements

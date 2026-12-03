@@ -136,11 +136,13 @@ def test_experts_default_initialization_matches_linear() -> None:
     assert experts.bias.abs().max() <= bound
 
 
-def test_moe_active_parameters() -> None:
-    moe = MoE.Config(**_moe_config(shared_expert=False))(layer_idx=0)
+@pytest.mark.parametrize("bias,shared_expert", [(False, False), (True, True)])
+def test_moe_active_parameters(bias: bool, shared_expert: bool) -> None:
+    config = MoE.Config(**_moe_config(bias=bias, shared_expert=shared_expert))
+    moe = config(layer_idx=0)
 
     expert_parameters = sum(p.numel() for p in [*moe.up_projection.parameters(), *moe.down_projection.parameters()])
-    other_parameters = sum(p.numel() for p in moe.router.parameters())
+    other_parameters = sum(p.numel() for p in moe.parameters()) - expert_parameters
 
-    # 2 of the 4 experts are active for every token
-    assert moe.get_num_active_parameters() == other_parameters + expert_parameters // 2
+    # 2 of the 4 experts are used by every token
+    assert config.get_num_active_parameters() == other_parameters + expert_parameters // 2
