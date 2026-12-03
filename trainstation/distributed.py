@@ -156,8 +156,9 @@ def wrap_model_container_for_distributed_training(
             )
 
         # the root drives the forward / backward hooks of the units, with a tied LM head it also holds the embedding
-        # and the last norm
-        fully_shard(model, shard_placement_fn=sharding_function, reshard_after_forward=stage == 3, **fsdp_kwargs)
+        # and the last norm, it isn't resharded after forward since the loss uses the LM head's weight after the
+        # model's forward (and backward starts with it)
+        fully_shard(model, shard_placement_fn=sharding_function, reshard_after_forward=False, **fsdp_kwargs)
 
         # the loss is normalized by the global number of tokens, so FSDP should sum (not average) the gradients,
         # forcing a plain sum avoids PREMUL_SUM (unsupported by gloo) and post-scaling by 1 is skipped

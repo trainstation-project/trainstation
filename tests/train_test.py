@@ -48,11 +48,14 @@ def test_input_ids_and_labels_are_shifted_by_one() -> None:
 
 
 def test_loss_is_summed_and_scaled_by_lm_loss_multiplier() -> None:
-    logits = torch.randn(2, 4, _VOCAB_SIZE)
+    hidden_states = torch.randn(2, 4, 8)
+    lm_head_weight = torch.randn(_VOCAB_SIZE, 8)
     labels = torch.randint(0, _VOCAB_SIZE, (2, 4))
 
-    summed = get_autoregressive_language_modeling_loss(logits, labels)
-    mean = get_autoregressive_language_modeling_loss(logits, labels, lm_loss_multiplier=1 / 8)
+    summed = get_autoregressive_language_modeling_loss(hidden_states, lm_head_weight, labels)
+    mean = get_autoregressive_language_modeling_loss(hidden_states, lm_head_weight, labels, lm_loss_multiplier=1 / 8)
+
+    logits = torch.nn.functional.linear(hidden_states, lm_head_weight)
 
     assert summed.dim() == 0
     assert summed.item() == pytest.approx(
@@ -62,8 +65,12 @@ def test_loss_is_summed_and_scaled_by_lm_loss_multiplier() -> None:
 
 
 def test_uniform_logits_give_log_vocab_size_loss() -> None:
+    # a zero LM head gives the same logit to every token
     loss = get_autoregressive_language_modeling_loss(
-        torch.zeros(1, 3, _VOCAB_SIZE), torch.zeros(1, 3, dtype=torch.long), lm_loss_multiplier=1 / 3
+        torch.randn(1, 3, 8),
+        torch.zeros(_VOCAB_SIZE, 8),
+        torch.zeros(1, 3, dtype=torch.long),
+        lm_loss_multiplier=1 / 3,
     )
 
     assert loss.item() == pytest.approx(math.log(_VOCAB_SIZE))

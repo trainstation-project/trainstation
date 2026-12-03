@@ -44,19 +44,83 @@ def get_global_num_tokens(labels_list: list[torch.Tensor]) -> torch.Tensor:
     return num_tokens
 
 
+class _ChunkedLinearCrossEntropy(torch.autograd.Function):
+    """summed cross entropy of `hidden_states @ weight.T` computed `num_chunks` tokens at a time, the gradients are
+    computed in forward (like Liger's fused linear cross entropy) so only one chunk's logits exist at a time and no
+    matmul is recomputed, backward only scales the saved gradients"""
+
+    @staticmethod
+    def forward(
+        ctx, hidden_states: torch.Tensor, weight: torch.Tensor, labels: torch.Tensor, num_chunks: int
+    ) -> torch.Tensor:
+        compute_gradients = hidden_states.requires_grad or weight.requires_grad
+        # the logits and the loss are in fp32 (or in fp64 for fp64 inputs)
+        dtype = torch.promote_types(hidden_states.dtype, torch.float32)
+
+        l = hidden_states.new_zeros((), dtype=dtype)
+        dx = torch.empty_like(hidden_states) if compute_gradients else None
+        dW = torch.zeros_like(weight, dtype=dtype) if compute_gradients else None
+
+        for i, (h, y) in enumerate(zip(hidden_states.chunk(num_chunks), labels.chunk(num_chunks))):
+            logits = F.linear(h, weight).to(dtype)
+
+            is_trained = y != IGNORE_INDEX
+            safe_labels = torch.where(is_trained, y, 0)
+
+            log_sum_exp = logits.logsumexp(dim=-1, keepdim=True)
+            label_logits = logits.gather(-1, safe_labels.unsqueeze(-1))
+            l += ((log_sum_exp - label_logits).squeeze(-1) * is_trained).sum()
+
+            if compute_gradients:
+                # d loss / d logits = softmax - one hot (0 for the ignored tokens), computed in place of the logits
+                logits_gradient = logits.sub_(log_sum_exp).exp_()
+                logits_gradient.scatter_add_(
+                    -1, safe_labels.unsqueeze(-1), torch.full_like(label_logits, -1, dtype=logits.dtype)
+                )
+                logits_gradient.mul_(is_trained.unsqueeze(-1))
+                logits_gradient = logits_gradient.to(hidden_states.dtype)
+
+                dx.chunk(num_chunks)[i].copy_(logits_gradient @ weight)
+                dW.add_(logits_gradient.t() @ h)
+
+            del logits
+
+        ctx.weight_dtype = weight.dtype
+        ctx.save_for_backward(dx, dW)
+
+        return l
+
+    @staticmethod
+    def backward(ctx, dl: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None, None]:
+        dx, dW = ctx.saved_tensors
+
+        dx = dx * dl.to(dx.dtype)
+        dW = (dW * dl).to(ctx.weight_dtype)
+
+        return dx, dW, None, None
+
+
 def get_autoregressive_language_modeling_loss(
-    logits: torch.Tensor, labels: torch.Tensor, lm_loss_multiplier: float | torch.Tensor = 1
+    hidden_states: torch.Tensor,
+    lm_head_weight: torch.Tensor,
+    labels: torch.Tensor,
+    lm_loss_multiplier: float | torch.Tensor = 1,
+    num_chunks: int = 8,
 ) -> torch.Tensor:
-    """summed next token cross entropy (computed in fp32), multiplied by lm_loss_multiplier
+    """summed next token cross entropy (computed in fp32) of the logits `hidden_states @ lm_head_weight.T`, multiplied
+    by lm_loss_multiplier, the logits of all the tokens never exist: they are computed `num_chunks` chunks of tokens at
+    a time (the logits are the largest tensor of a language model, batch_size x sequence_length x vocab_size)
 
     Args:
-        logits (torch.Tensor): logits of shape (batch_size, sequence_length, vocab_size)
+        hidden_states (torch.Tensor): input of the LM head of shape (batch_size, sequence_length, hidden_size)
+        lm_head_weight (torch.Tensor): LM head weight of shape (vocab_size, hidden_size)
         labels (torch.Tensor): labels of shape (batch_size, sequence_length), IGNORE_INDEX labels are skipped
         lm_loss_multiplier (float | torch.Tensor, optional): the summed loss is multiplied by this. Defaults to 1.
+        num_chunks (int, optional): number of chunks of tokens. Defaults to 8.
 
     Returns:
         torch.Tensor: scalar loss
     """
 
-    loss = F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten(), ignore_index=IGNORE_INDEX, reduction="sum")
+    loss = _ChunkedLinearCrossEntropy.apply(hidden_states.flatten(0, 1), lm_head_weight, labels.flatten(), num_chunks)
     return loss * lm_loss_multiplier
