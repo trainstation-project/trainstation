@@ -5,6 +5,8 @@ import math
 import torch
 import torch.nn as nn
 
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
+
 
 class RoPE(nn.Module):
     def __init__(self, head_dim: int, max_position_embeddings: int, base: int) -> RoPE:
@@ -48,6 +50,9 @@ class RoPE(nn.Module):
         self.register_buffer(
             "sin_cached", (emb.sin() * self.mscale).to(device=device, dtype=torch.float32), persistent=False
         )
+
+        mark_parameter_as_initialized(self.cos_cached)
+        mark_parameter_as_initialized(self.sin_cached)
 
     def _get_inv_freq(self) -> torch.Tensor:
         return 1.0 / (self.base ** (torch.arange(0, self.head_dim, 2, dtype=torch.float32) * (1 / self.head_dim)))

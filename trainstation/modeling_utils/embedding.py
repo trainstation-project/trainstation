@@ -7,6 +7,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
 class ParameterizedEmbedding(nn.Module, Buildable):
@@ -29,6 +30,7 @@ class ParameterizedEmbedding(nn.Module, Buildable):
     @torch.no_grad()
     def reset_parameters(self) -> None:
         self.config.weight_initializer(self.weight)
+        mark_parameter_as_initialized(self.weight)
 
     def extra_repr(self) -> str:
         return f"{self.config.num_embeddings}, {self.config.embedding_dim}"

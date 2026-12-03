@@ -9,6 +9,7 @@ import torch.nn as nn
 from pydantic import Field
 
 from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
 class ParameterizedLinear(nn.Linear, Buildable):
@@ -33,3 +34,6 @@ class ParameterizedLinear(nn.Linear, Buildable):
 
         if self.bias is not None:
             self.config.bias_initializer(self.bias)
+
+        mark_parameter_as_initialized(self.weight)
+        mark_parameter_as_initialized(self.bias)
