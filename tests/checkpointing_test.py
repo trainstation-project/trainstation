@@ -144,3 +144,25 @@ def test_checkpoint_resumes_on_a_different_number_of_ranks(tmp_path) -> None:
 
     assert "the RNG states aren't loaded" in resumed_output
     assert resumed_train_losses == pytest.approx(train_losses[2:], abs=1e-3)
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_killswitch_stops_training_after_the_checkpoint(tmp_path) -> None:
+    config = _training_config(tmp_path)
+    config["save_args"]["save_interval"] = 20
+
+    save_path = config["save_args"]["save_path"]
+    os.makedirs(save_path)
+    open(os.path.join(save_path, "KILLSWITCH"), "w").close()
+
+    output = _run_pretraining(tmp_path, nproc=2, config=config)
+
+    assert "KILLSWITCH found, stopping training after the checkpoint at 20" in output
+    # logged at steps 10 and 20, no test evaluation after the killswitch
+    assert len(_get_losses(output, "train")) == 2
+    assert len(_get_losses(output, "test")) == 0
+
+    assert os.path.isdir(os.path.join(save_path, "global_step20"))
+    assert not os.path.exists(os.path.join(save_path, "global_step40"))
+    with open(os.path.join(save_path, "latest_checkpointed_iteration.json")) as f:
+        assert json.load(f)["latest_checkpointed_iteration"] == 20

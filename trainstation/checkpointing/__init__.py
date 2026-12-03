@@ -28,9 +28,9 @@ from trainstation.utils import load_yaml
 
 
 _TRAINING_CONFIG_PREFIX = "training_config"
-# training stops after the next checkpoint if this file exists in the save path
 _KILLSWITCH = "KILLSWITCH"
 _FUTURE = None
+_ASYNC_PROCESS_GROUP = None
 
 
 def ensure_last_checkpoint_is_saved() -> None:
@@ -116,19 +116,19 @@ def save_checkpoint(
     if args.save_args.async_checkpointing:
         assert accelerator == Accelerator.cuda, "async checkpointing is only supported on CUDA"
 
-        global _FUTURE
+        global _FUTURE, _ASYNC_PROCESS_GROUP
+        if _ASYNC_PROCESS_GROUP is None:
+            _ASYNC_PROCESS_GROUP = torch.distributed.new_group(backend="gloo")
+
         _FUTURE = dcp.async_save(
             {"state": _ModelOptimizerSaver(model_container, optimizer_container if save_optimizer else None)},
             checkpoint_id=_get_model_optimizer_path(save_path),
+            process_group=_ASYNC_PROCESS_GROUP,
         )
 
-        def _on_saved(_future) -> None:
-            _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=True)
-
-            if _killswitch_exists(args.save_args.save_path):
-                exit()
-
-        _FUTURE.add_done_callback(_on_saved)
+        _FUTURE.add_done_callback(
+            lambda _future: _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=True)
+        )
     else:
         dcp.save({"state": _ModelSaver(model_container)}, checkpoint_id=_get_model_path(save_path))
 
@@ -142,9 +142,15 @@ def save_checkpoint(
 
         _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=False)
 
-        if _killswitch_exists(args.save_args.save_path):
-            ProcessGroupManager.destroy_process_groups()
-            exit()
+
+def killswitch_exists(save_path: str) -> bool:
+    exists = torch.tensor(
+        os.path.exists(os.path.join(save_path, _KILLSWITCH)), device=Accelerator.get_current_device()
+    )
+
+    torch.distributed.all_reduce(exists, op=torch.distributed.ReduceOp.MAX)
+
+    return exists.item()
 
 
 def load_checkpoint_for_training(
@@ -303,10 +309,6 @@ def _mark_checkpoint_as_saved(path: str, iteration: int, asynchronous: bool) -> 
         {"latest_checkpointed_iteration": iteration}, _get_latest_checkpointed_iterations_path(path)
     )
     log_rank_0(logging.INFO, f"checkpoint saved {'asynchronously ' if asynchronous else ''}at {iteration}")
-
-
-def _killswitch_exists(path: str) -> bool:
-    return os.path.exists(os.path.join(path, _KILLSWITCH))
 
 
 def _get_latest_checkpointed_iteration(path: str) -> int:
