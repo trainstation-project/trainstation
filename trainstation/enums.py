@@ -3,6 +3,7 @@ from enum import Enum
 
 class ActivationCheckpointingMethod(Enum):
     block = "block"
+    selective = "selective"
 
 
 class LRDecaySchedule(Enum):
