@@ -498,3 +498,22 @@ def test_buildable_args_build_their_owner() -> None:
 
     with pytest.raises(NotImplementedError, match="no owner"):
         Unowned(size=2)()
+
+
+def test_buildable_names_are_unique() -> None:
+    def _define() -> type:
+        class SameName(Buildable):
+            class Config(BuildableArgs):
+                pass
+
+        return SameName
+
+    # the same class can be defined again (the `type` of its config keeps picking it)
+    _define()
+    _define()
+
+    with pytest.raises(ValueError, match="already a Buildable"):
+
+        class SameName(Buildable):
+            class Config(BuildableArgs):
+                pass
