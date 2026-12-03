@@ -264,6 +264,7 @@ class Transformer(nn.Module, Buildable):
         cache_params: GenerationCache | None = None,
         attention_mask_info: AttentionMaskInfo | None = None,
         position_info: PositionInfo | None = None,
+        compute_logits: bool = True,
     ) -> CausalLMOutputWithPast:
         """
         Args:
@@ -271,10 +272,13 @@ class Transformer(nn.Module, Buildable):
             cache_params (GenerationCache | None): generation cache, updated in place
             attention_mask_info (AttentionMaskInfo | None): padding mask of shape (batch_size, key_length)
             position_info (PositionInfo | None): position ids, computed from the padding mask and the cache if None
+            compute_logits (bool): whether to apply the LM head, training doesn't (the loss applies it to chunks of
+                tokens, see `get_autoregressive_language_modeling_loss`)
 
         Returns:
-            CausalLMOutputWithPast: logits of shape (batch_size, sequence_length, vocab_size), the cache and the
-                extra metrics (the MoE losses)
+            CausalLMOutputWithPast: logits of shape (batch_size, sequence_length, vocab_size) (None without
+                `compute_logits`), the input of the LM head of shape (batch_size, sequence_length, hidden_size) as the
+                last hidden state, the cache and the extra metrics (the MoE losses)
         """
 
         attention_mask_info, position_info = resolve_attention_and_position_info(attention_mask_info, position_info)
@@ -314,12 +318,21 @@ class Transformer(nn.Module, Buildable):
 
         x = self.norm(x)
 
-        # a tied LM head is the token embedding's weight
-        logits = F.linear(x, self.embedding.weight) if self.config.lm_head is None else self.lm_head(x)
-
+        # dividing the input of the LM head by `m_width` divides the logits by it
         if self.m_width is not None:
-            logits = logits / self.m_width
+            x = x / self.m_width
+
+        logits = None
+        if compute_logits:
+            # a tied LM head is the token embedding's weight
+            logits = F.linear(x, self.embedding.weight) if self.config.lm_head is None else self.lm_head(x)
 
         return CausalLMOutputWithPast(
             logits=logits, cache_params=cache_params, extra_metrics=get_extra_metrics(), last_hidden_state=x
         )
+
+    def get_lm_head_weight(self) -> torch.Tensor:
+        """weight of the LM head (the token embedding's with a tied LM head), with FSDP it is only gathered from the
+        model's forward till its backward"""
+
+        return self.embedding.weight if self.config.lm_head is None else self.lm_head.weight

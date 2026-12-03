@@ -5,15 +5,17 @@ import copy
 import os
 
 import torch
+import torch.nn.functional as F
 from torch.distributed.fsdp import FSDPModule
 from torch.distributed.tensor import DTensor
 
-from tests.utils import get_toy_transformer
+from tests.utils import get_toy_transformer_config
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
 from trainstation.distributed import wrap_model_container_for_distributed_training
 from trainstation.modeling_utils import (
     IGNORE_INDEX,
+    Transformer,
     get_autoregressive_language_modeling_loss,
     get_global_num_tokens,
 )
@@ -24,12 +26,18 @@ from trainstation.train_utils import clip_grad_norm_
 _VOCAB_SIZE = 16
 
 zero_stage = int(os.environ["ZERO_STAGE"])
+tie_lm_head = os.environ["TIE_LM_HEAD"] == "1"
 ProcessGroupManager(zero_stage=zero_stage)
 rank = ProcessGroupManager.get_data_parallel_rank()
 world_size = ProcessGroupManager.get_data_parallel_world_size()
 
+config = get_toy_transformer_config(vocab_size=_VOCAB_SIZE)
+config.pop("model_type")
+if not tie_lm_head:
+    config["lm_head"] = config["embedding"]
+
 torch.manual_seed(0)
-model = get_toy_transformer(vocab_size=_VOCAB_SIZE)
+model = Transformer.Config(**config)()
 reference = copy.deepcopy(model)
 
 # 2 sequences per rank, rank 0 trains on 2 tokens while the other ranks train on every token
@@ -62,13 +70,20 @@ for module in model_container[0].modules():
 
 local_input_ids, local_labels = input_ids[2 * rank : 2 * rank + 2], labels[2 * rank : 2 * rank + 2]
 lm_loss_multiplier = 1 / get_global_num_tokens([local_labels])
+
+# the loss applies the LM head after the model's forward, the LM head's weight is still gathered then
+output = model_container[0](local_input_ids, compute_logits=False)
 get_autoregressive_language_modeling_loss(
-    model_container[0](local_input_ids).logits, local_labels, lm_loss_multiplier
+    output.last_hidden_state, model_container[0].get_lm_head_weight(), local_labels, lm_loss_multiplier
 ).backward()
 grad_norm = clip_grad_norm_(model_container, None)
 
+# the reference uses the logits of all the tokens
 reference_loss = (
-    get_autoregressive_language_modeling_loss(reference(input_ids).logits, labels) / (labels != IGNORE_INDEX).sum()
+    F.cross_entropy(
+        reference(input_ids).logits.flatten(0, 1), labels.flatten(), ignore_index=IGNORE_INDEX, reduction="sum"
+    )
+    / (labels != IGNORE_INDEX).sum()
 )
 reference_loss.backward()
 reference_grad_norm = torch.nn.utils.get_total_norm([param.grad for param in reference.parameters()])

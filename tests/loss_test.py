@@ -1,0 +1,67 @@
+import pytest
+import torch
+import torch.nn.functional as F
+
+from trainstation.modeling_utils import IGNORE_INDEX, get_autoregressive_language_modeling_loss
+
+
+_VOCAB_SIZE = 11
+_HIDDEN_SIZE = 6
+
+
+def _inputs(requires_grad: bool = True) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    torch.manual_seed(0)
+    hidden_states = torch.randn(3, 5, _HIDDEN_SIZE, dtype=torch.float64, requires_grad=requires_grad)
+    weight = torch.randn(_VOCAB_SIZE, _HIDDEN_SIZE, dtype=torch.float64, requires_grad=requires_grad)
+    labels = torch.randint(0, _VOCAB_SIZE, (3, 5))
+    labels[0, :2] = IGNORE_INDEX
+    labels[2, 4] = IGNORE_INDEX
+
+    return hidden_states, weight, labels
+
+
+def _reference_loss(hidden_states: torch.Tensor, weight: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    logits = F.linear(hidden_states, weight)
+    return F.cross_entropy(logits.flatten(0, 1), labels.flatten(), ignore_index=IGNORE_INDEX, reduction="sum")
+
+
+# 15 tokens: one chunk, uneven chunks and more chunks than tokens
+@pytest.mark.parametrize("num_chunks", [1, 4, 8, 20])
+def test_chunked_loss_matches_the_loss_of_the_logits(num_chunks: int) -> None:
+    hidden_states, weight, labels = _inputs()
+    loss = get_autoregressive_language_modeling_loss(hidden_states, weight, labels, num_chunks=num_chunks)
+    loss.backward()
+
+    reference_hidden_states, reference_weight, _ = _inputs()
+    reference_loss = _reference_loss(reference_hidden_states, reference_weight, labels)
+    reference_loss.backward()
+
+    assert torch.allclose(loss, reference_loss)
+    assert torch.allclose(hidden_states.grad, reference_hidden_states.grad)
+    assert torch.allclose(weight.grad, reference_weight.grad)
+
+    # the ignored tokens get no gradient
+    assert (hidden_states.grad[0, :2] == 0).all()
+
+
+def test_chunked_loss_gradient_is_scaled_by_the_loss_multiplier() -> None:
+    hidden_states, weight, labels = _inputs()
+    get_autoregressive_language_modeling_loss(
+        hidden_states, weight, labels, lm_loss_multiplier=1 / 7, num_chunks=4
+    ).backward()
+
+    reference_hidden_states, reference_weight, _ = _inputs()
+    (_reference_loss(reference_hidden_states, reference_weight, labels) / 7).backward()
+
+    assert torch.allclose(hidden_states.grad, reference_hidden_states.grad)
+    assert torch.allclose(weight.grad, reference_weight.grad)
+
+
+def test_chunked_loss_without_gradients() -> None:
+    hidden_states, weight, labels = _inputs(requires_grad=False)
+
+    with torch.no_grad():
+        loss = get_autoregressive_language_modeling_loss(hidden_states, weight, labels, num_chunks=4)
+
+    assert torch.allclose(loss, _reference_loss(hidden_states, weight, labels))
+    assert not loss.requires_grad

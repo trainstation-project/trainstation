@@ -29,11 +29,14 @@ def test_global_num_tokens_skips_ignored_labels() -> None:
 
 
 def test_loss_skips_ignored_labels() -> None:
-    logits = torch.randn(1, 3, 5)
+    hidden_states = torch.randn(1, 3, 4)
+    lm_head_weight = torch.randn(5, 4)
     labels = torch.tensor([[1, IGNORE_INDEX, 2]])
 
-    expected = get_autoregressive_language_modeling_loss(logits[:, [0, 2]], labels[:, [0, 2]])
-    torch.testing.assert_close(get_autoregressive_language_modeling_loss(logits, labels), expected)
+    expected = get_autoregressive_language_modeling_loss(hidden_states[:, [0, 2]], lm_head_weight, labels[:, [0, 2]])
+    torch.testing.assert_close(
+        get_autoregressive_language_modeling_loss(hidden_states, lm_head_weight, labels), expected
+    )
 
 
 def _models_with_grads(grads: list[list[float]]) -> ModelContainer:
@@ -68,8 +71,9 @@ def test_clip_grad_norm_fails_on_non_finite_gradients(bad_value: float) -> None:
             clip_grad_norm_(model_container, 1.0)
 
 
+@pytest.mark.parametrize("tie_lm_head", [True, False])
 @pytest.mark.parametrize("zero_stage", [0, 3])
-def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stage: int) -> None:
+def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stage: int, tie_lm_head: bool) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -91,7 +95,12 @@ def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stag
     ]
 
     # hide GPUs so every worker runs the CPU (gloo) path
-    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "ZERO_STAGE": str(zero_stage)}
+    env = {
+        **os.environ,
+        "CUDA_VISIBLE_DEVICES": "",
+        "ZERO_STAGE": str(zero_stage),
+        "TIE_LM_HEAD": str(int(tie_lm_head)),
+    }
     result = subprocess.run(command, cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=300)
 
     assert result.returncode == 0, result.stdout + result.stderr

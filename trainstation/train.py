@@ -71,8 +71,11 @@ def train_step(
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        output = model(input_ids)
-        loss = get_autoregressive_language_modeling_loss(output.logits, labels, lm_loss_multiplier)
+        # the loss applies the LM head to chunks of tokens, the logits of all the tokens never exist
+        output = model(input_ids, compute_logits=False)
+        loss = get_autoregressive_language_modeling_loss(
+            output.last_hidden_state, model.get_lm_head_weight(), labels, lm_loss_multiplier
+        )
 
         # the MoE losses are means over the micro batch, averaged across the gradient accumulation steps and the data
         # parallel ranks (FSDP sums the gradients across the ranks)
@@ -190,7 +193,12 @@ def evaluate(
 
         metrics_tracker = MetricsTrackingDict({})
         for input_ids, labels in batches:
-            loss = get_autoregressive_language_modeling_loss(model(input_ids).logits, labels, lm_loss_multiplier)
+            loss = get_autoregressive_language_modeling_loss(
+                model(input_ids, compute_logits=False).last_hidden_state,
+                model.get_lm_head_weight(),
+                labels,
+                lm_loss_multiplier,
+            )
             metrics_tracker = metrics_tracker + {"loss": loss}
 
         metrics_tracker = metrics_tracker.all_reduce(average=False)

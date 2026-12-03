@@ -25,6 +25,7 @@ from trainstation.modeling_utils import (
     SoftmaxAttention,
     Transformer,
     TransformerBlock,
+    get_autoregressive_language_modeling_loss,
 )
 
 
@@ -376,3 +377,41 @@ def test_transformer_flops_per_token_with_moe() -> None:
     num_active_parameters = num_parameters - num_expert_parameters + num_expert_parameters * 2 / 4
 
     assert transformer.get_num_flops_per_token(64) == int(6 * num_active_parameters + _attention_flops_per_token(64))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"lm_head": LMHead.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE)}, {"m_width": 4}],
+    ids=["tied", "untied", "m_width"],
+)
+def test_transformer_loss_without_logits_matches_the_loss_of_the_logits(kwargs: dict) -> None:
+    input_ids = torch.randint(0, _VOCAB_SIZE, (2, 7))
+    labels = torch.randint(0, _VOCAB_SIZE, (2, 7))
+    labels[0, :3] = -100
+
+    transformer = _get_transformer(**kwargs)
+    output = transformer(input_ids, compute_logits=False)
+    assert output.logits is None
+
+    loss = get_autoregressive_language_modeling_loss(
+        output.last_hidden_state, transformer.get_lm_head_weight(), labels, num_chunks=3
+    )
+    loss.backward()
+
+    reference = _get_transformer(**kwargs)
+    reference_output = reference(input_ids)
+
+    # the last hidden state is the input of the LM head
+    assert torch.allclose(
+        reference_output.logits, F.linear(reference_output.last_hidden_state, reference.get_lm_head_weight())
+    )
+
+    reference_loss = F.cross_entropy(
+        reference_output.logits.flatten(0, 1), labels.flatten(), ignore_index=-100, reduction="sum"
+    )
+    reference_loss.backward()
+
+    assert torch.allclose(loss, reference_loss)
+
+    for (name, parameter), reference_parameter in zip(transformer.named_parameters(), reference.parameters()):
+        assert torch.allclose(parameter.grad, reference_parameter.grad), name
