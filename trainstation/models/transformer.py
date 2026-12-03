@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import torch
@@ -8,16 +9,24 @@ import torch.nn.functional as F
 
 from trainstation.arguments.base import Buildable, BuildableArgs
 from trainstation.generation_cache import GenerationCache
-from trainstation.metrics import get_extra_metrics, reset_extra_metrics
+from trainstation.metrics import ExtraMetrics, get_extra_metrics, reset_extra_metrics
 from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, resolve_attention_and_position_info
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
-from trainstation.modeling_utils.io import CausalLMOutputWithPast
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLPBlockConfig, MoE
 from trainstation.modeling_utils.normalization import Normalization
 from trainstation.modeling_utils.position_embedding import PositionInfo, RoPE, YaRNScaledRoPE
 from trainstation.modeling_utils.sequence_mixer_blocks import SoftmaxAttention
+
+
+@dataclass
+class CausalLMOutputWithPast:
+    loss: torch.Tensor | None = None
+    extra_metrics: ExtraMetrics | None = None
+    logits: torch.Tensor | None = None
+    cache_params: tuple[tuple[torch.Tensor]] | None = None
+    last_hidden_state: torch.Tensor | None = None
 
 
 class TransformerBlock(nn.Module, Buildable):
