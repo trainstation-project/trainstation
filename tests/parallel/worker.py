@@ -1,4 +1,4 @@
-"""Run under torchrun by parallel_test.py; checks ProcessGroupManager's layout on every rank."""
+"""Run under torchrun by test.py; checks ProcessGroupManager's layout on every rank."""
 
 import argparse
 import os

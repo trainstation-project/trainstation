@@ -14,7 +14,7 @@ from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import clip_grad_norm_
 
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def test_global_num_tokens_skips_ignored_labels() -> None:
@@ -83,7 +83,7 @@ def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stag
         "--nproc_per_node",
         "2",
         "-m",
-        "tests.loss_normalization_worker",
+        "tests.precision.worker",
     ]
 
     # hide GPUs so every worker runs the CPU (gloo) path

@@ -9,7 +9,7 @@ from trainstation import parallel
 from trainstation.parallel import ProcessGroupManager, is_tracking_rank, run_rank_n
 
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 DUMMY_SETTERS = [
@@ -108,7 +108,7 @@ def test_process_group_manager_on_cpu(worker_args: list[str]) -> None:
         "--nproc_per_node",
         "4",
         "-m",
-        "tests.parallel_worker",
+        "tests.parallel.worker",
         *worker_args,
     ]
 
