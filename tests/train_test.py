@@ -244,6 +244,10 @@ def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
     assert train_losses[-1] < train_losses[0] / 2
     assert val_losses[-1] < val_losses[0] / 2
 
+    # the throughput is logged with every training loss (MFU and memory need a known accelerator, not the CPU)
+    assert len(re.findall(r"tps = [\d,]+, tflops = [\d,.]+", output)) == 4
+    assert len(re.findall(r"step_time \(sec\) = [\d.]+", output)) == 4
+
 
 _DISTRIBUTED_VARIANTS = {
     "stage-0": {"distributed_args": {"stage": 0}},
