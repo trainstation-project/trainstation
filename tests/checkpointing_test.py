@@ -86,6 +86,7 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
         checkpoint = os.path.join(save_path, f"global_step{iteration}")
         assert os.path.isdir(os.path.join(checkpoint, "model"))
         assert os.path.isdir(os.path.join(checkpoint, "optimizer"))
+        assert os.path.isfile(os.path.join(checkpoint, "lr_scheduler.pt"))
         assert os.path.isfile(os.path.join(checkpoint, "training_config.yml"))
         assert sorted(os.listdir(os.path.join(checkpoint, "rng_state"))) == [
             f"rng_state-{rank}.pt" for rank in range(nproc)
@@ -97,6 +98,7 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
         global_batch_size = nproc * 2 * 2
         assert metadata["consumed_samples"] == iteration * global_batch_size
         assert metadata["accelerator"] == "cpu"
+        assert metadata["world_size"] == nproc
 
     with open(os.path.join(save_path, "latest_checkpointed_iteration.json")) as f:
         assert json.load(f)["latest_checkpointed_iteration"] == 40
@@ -121,3 +123,24 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
     assert state.keys() == model.state_dict().keys()
     for key, value in model.state_dict().items():
         assert torch.equal(value, state[key]), key
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_checkpoint_resumes_on_a_different_number_of_ranks(tmp_path) -> None:
+    # saved on 2 ranks with 2 gradient accumulation steps, resumed on 1 rank with 4 (the same global batch, so the
+    # same samples at every step)
+    config = _training_config(tmp_path)
+    config["save_args"]["save_interval"] = 20
+
+    output = _run_pretraining(tmp_path, nproc=2, config=config)
+    train_losses = _get_losses(output, "train")
+
+    config["load_args"] = {"load_path": config["save_args"]["save_path"], "iteration": 20}
+    config["save_args"]["save_path"] = f"{tmp_path}/resumed-checkpoints"
+    config["training_parameters"]["gradient_accumulation_steps"] = 4
+
+    resumed_output = _run_pretraining(tmp_path, nproc=1, config=config)
+    resumed_train_losses = _get_losses(resumed_output, "train")
+
+    assert "the RNG states aren't loaded" in resumed_output
+    assert resumed_train_losses == pytest.approx(train_losses[2:], abs=1e-3)

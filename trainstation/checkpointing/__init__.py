@@ -72,9 +72,9 @@ def save_checkpoint(
     if lr_scheduler_container is None:
         log_rank_0(logging.WARN, "lr_scheduler_container is not passed to save_checkpoint, it isn't saved")
     else:
-        lr_scheduler_path = _get_lr_scheduler_path(save_path)
-        os.makedirs(os.path.dirname(lr_scheduler_path), exist_ok=True)
-        torch.save(_LRSchedulerSaver(lr_scheduler_container).state_dict(), lr_scheduler_path)
+        run_rank_n(torch.save)(
+            _LRSchedulerSaver(lr_scheduler_container).state_dict(), _get_lr_scheduler_path(save_path)
+        )
 
     accelerator = Accelerator.get_accelerator()
 
@@ -99,6 +99,7 @@ def save_checkpoint(
 
     metadata = {} if metadata is None else dict(metadata)
     metadata["accelerator"] = accelerator.value
+    metadata["world_size"] = ProcessGroupManager.get_world_size()
     run_rank_n(_dump_json)(metadata, _get_metadata_path(save_path))
 
     save_args(args, save_path)
@@ -200,7 +201,16 @@ def load_checkpoint_for_training(
                 iteration=iteration if load_args.load_starting_iteration else None,
             )
 
-    if load_args.load_rng_state:
+    metadata = json.load(open(_get_metadata_path(load_path), "r"))
+    world_size = ProcessGroupManager.get_world_size()
+
+    if load_args.load_rng_state and metadata["world_size"] != world_size:
+        log_rank_0(
+            logging.WARN,
+            f"the checkpoint was saved on {metadata['world_size']} ranks and is loaded on {world_size} ranks, the RNG "
+            "states aren't loaded",
+        )
+    elif load_args.load_rng_state:
         rng_state = torch.load(_get_rng_state_path(load_path), weights_only=False)
         random.setstate(rng_state["random_rng_state"])
         np.random.set_state(rng_state["np_rng_state"])
@@ -208,8 +218,6 @@ def load_checkpoint_for_training(
 
         if rng_state["accelerator_rng_state"] is not None:
             Accelerator.set_rng_state(rng_state["accelerator_rng_state"])
-
-    metadata = json.load(open(_get_metadata_path(load_path), "r"))
 
     if load_args.load_dataloader_state and train_dataloader is not None:
         train_dataloader.load_state_dict(torch.load(_get_dataloader_path(load_path), weights_only=False))
