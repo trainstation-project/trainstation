@@ -276,10 +276,8 @@ class ZeroTopologyArgs(BaseArgs):
 
 
 class DistributedArgs(BaseArgs):
-    # ZeRO stage
+    # ZeRO stage, 0 replicates the parameters on every data parallel rank and 3 shards them
     stage: int = 3
-    # train with CPU offloading to save accelerator memory
-    cpu_offload: bool = False
     # whether to use activation checkpointing, enabling leads to lower memory usage with increased step time
     activation_checkpointing_method: ActivationCheckpointingMethod | None = None
     # activation checkpointing args
@@ -295,6 +293,9 @@ class DistributedArgs(BaseArgs):
     # NVIDIA GPUs only, the gradients are reduced after every micro batch and MoEs aren't supported (they synchronize
     # with the CPU)
     cuda_graphs: bool = False
+    # size cap (in MB) of the buckets inductor groups the FSDP all-gathers and reduce-scatters into (with torch compile
+    # on NVIDIA GPUs), None lets inductor pick it, smaller buckets use less memory and can be a bit slower
+    fsdp_bucket_cap_mb: float | None = None
     # tensor parallel world size
     tensor_parallel_world_size: int = 1
     # whether to use sequence parallel
@@ -317,6 +318,11 @@ class DistributedArgs(BaseArgs):
     use_async_tensor_parallel: bool = False
 
     def model_post_init(self, __context: Any) -> None:
+        assert self.stage in [0, 3], "only ZeRO-0 (replicated) and ZeRO-3 (sharded) are supported"
+
+        if self.fsdp_bucket_cap_mb is not None:
+            assert self.fsdp_bucket_cap_mb > 0, "fsdp_bucket_cap_mb should be positive"
+
         # communication dtype
         self.communication_dtype = normalize_dtype_string(self.communication_dtype)
 

@@ -6,6 +6,8 @@ from typing import Any, Literal
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.distributed.tensor import Replicate, Shard
+from torch.distributed.tensor.experimental import register_sharding
 
 from trainstation.arguments import Buildable, BuildableArgs
 from trainstation.generation_cache import GenerationCache, GenerationState, LinearCache
@@ -23,6 +25,37 @@ from trainstation.modeling_utils.position_embedding import PositionInfo, apply_r
 
 ATTENTION_MULTIPLIER_INVERSE_SQRT_METHOD = "1 / sqrt(head_dim)"
 ATTENTION_MULTIPLIER_INVERSE_METHOD = "1 / head_dim"
+
+
+# DTensor has sharding strategies for the CUDA kernels of SDPA but not for the CPU one: every sequence of the batch is
+# attended on its own, so the batch can be sharded (the arguments are in (batch, heads, sequence, head_dim) layout),
+# or everything replicated
+def _get_sdpa_strategies(num_tensors: int, num_non_tensors: int, attn_mask: Any, num_outputs: int) -> list:
+    strategies = []
+    for placement in [Shard(0), Replicate()]:
+        inputs = [placement] * num_tensors + [None] * num_non_tensors
+        if attn_mask is not None:
+            inputs.append(placement)
+
+        strategies.append(([placement] * num_outputs, inputs))
+
+    return strategies
+
+
+@register_sharding(torch.ops.aten._scaled_dot_product_flash_attention_for_cpu.default)
+def _sdpa_for_cpu_sharding(
+    query, key, value, dropout_p: float = 0, is_causal: bool = False, attn_mask=None, scale: float | None = None
+) -> list:
+    # (query, key, value), (dropout_p, is_causal) -> (output, logsumexp)
+    return _get_sdpa_strategies(num_tensors=3, num_non_tensors=2, attn_mask=attn_mask, num_outputs=2)
+
+
+@register_sharding(torch.ops.aten._scaled_dot_product_flash_attention_for_cpu_backward.default)
+def _sdpa_for_cpu_backward_sharding(
+    grad_out, query, key, value, out, logsumexp, dropout_p: float, is_causal: bool, attn_mask=None, scale=None
+) -> list:
+    # (grad_out, query, key, value, out, logsumexp), (dropout_p, is_causal) -> (grad_query, grad_key, grad_value)
+    return _get_sdpa_strategies(num_tensors=6, num_non_tensors=2, attn_mask=attn_mask, num_outputs=3)
 
 
 class SoftmaxAttention(nn.Module, Buildable):

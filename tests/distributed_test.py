@@ -1,5 +1,6 @@
 import pytest
 import torch
+import torch._inductor.config
 import torch.nn as nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import CheckpointWrapper
 from torch.distributed.tensor import Shard
@@ -9,7 +10,11 @@ from tests.utils import get_toy_transformer, get_toy_transformer_config
 from trainstation.accelerator import Accelerator
 from trainstation.activation_checkpointing import apply_activation_checkpointing
 from trainstation.activation_checkpointing.selective import _get_policy, _get_save_ops
-from trainstation.distributed import _get_sharding_function
+from trainstation.distributed import (
+    _enable_communication_bucketing_and_overlap,
+    _get_sharding_function,
+    _schedule_overlap_bucketing,
+)
 from trainstation.enums import ActivationCheckpointingMethod
 from trainstation.modeling_utils import Transformer
 
@@ -123,3 +128,32 @@ def test_selective_activation_checkpointing_policy() -> None:
 def test_torch_compile_backend() -> None:
     expected = "neuron" if Accelerator.get_accelerator() == Accelerator.trainium else "inductor"
     assert Accelerator.get_torch_compile_backend() == expected
+
+
+@pytest.mark.parametrize("bucket_cap_mb", [None, 25.0])
+def test_communication_bucketing_and_overlap(monkeypatch: pytest.MonkeyPatch, bucket_cap_mb: float | None) -> None:
+    config = torch._inductor.config
+    distributed_config = config.aten_distributed_optimizations
+
+    # restored after the test (inductor's config is global)
+    for module, name in [
+        (distributed_config, "pre_bucketing_fsdp_collectives_bucket_cap_mb"),
+        (distributed_config, "collective_bucketing"),
+        (distributed_config, "insert_overlap_deps"),
+        (config, "allow_buffer_reuse"),
+        (config, "reorder_for_peak_memory"),
+        (config, "reorder_for_compute_comm_overlap"),
+        (config, "post_grad_custom_post_pass"),
+    ]:
+        monkeypatch.setattr(module, name, getattr(module, name))
+
+    _enable_communication_bucketing_and_overlap(bucket_cap_mb)
+
+    # None lets inductor pick the bucket size
+    assert distributed_config.pre_bucketing_fsdp_collectives_bucket_cap_mb == bucket_cap_mb
+    assert distributed_config.collective_bucketing and distributed_config.insert_overlap_deps
+
+    # the overlap scheduling pass replaces inductor's reordering
+    assert not config.allow_buffer_reuse and not config.reorder_for_peak_memory
+    assert not config.reorder_for_compute_comm_overlap
+    assert config.post_grad_custom_post_pass is _schedule_overlap_bucketing

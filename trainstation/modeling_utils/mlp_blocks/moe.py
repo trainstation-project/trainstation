@@ -8,7 +8,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import Field
-from torch.distributed._functional_collectives import all_reduce
+from torch.distributed.tensor import DTensor, Partial, Replicate
+from torch.distributed.tensor.experimental import local_map
 
 from trainstation.arguments import Buildable, BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
@@ -17,7 +18,6 @@ from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
-from trainstation.parallel import ProcessGroupManager
 
 
 # TODO add support for combileable bincount in PyTorch directly
@@ -29,6 +29,15 @@ def bincount(x: torch.Tensor, minlength: int) -> torch.Tensor:
 @bincount.register_fake
 def _(x: torch.Tensor, minlength: int) -> torch.Tensor:
     return torch.empty(minlength, device=x.device, dtype=torch.uint32)
+
+
+def _experts_forward(
+    x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None, expert_frequency: torch.Tensor
+) -> torch.Tensor:
+    x = x.split(expert_frequency.tolist(), dim=0)
+    x = [F.linear(x[i], weight[i], None if bias is None else bias[i]) for i in range(weight.size(0))]
+    x = torch.cat(x, dim=0)
+    return x
 
 
 def _get_default_initializer(data: dict) -> Callable[[torch.Tensor], torch.Tensor]:
@@ -55,14 +64,7 @@ class ParameterizedExperts(nn.Module, Buildable):
         self.reset_parameters()
 
     def forward(self, x: torch.Tensor, expert_frequency: torch.Tensor) -> torch.Tensor:
-        x = x.split(expert_frequency.tolist(), dim=0)
-        x = [
-            F.linear(x[i], self.weight[i], None if self.bias is None else self.bias[i])
-            for i in range(self.config.num_experts)
-        ]
-        x = torch.cat(x, dim=0)
-
-        return x
+        return _experts_forward(x, self.weight, self.bias, expert_frequency)
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
@@ -207,6 +209,42 @@ class MoE(nn.Module, Buildable):
     def _compute_experts(
         self, x: torch.Tensor, router_weights: torch.Tensor, selected_experts: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        weights = (
+            self.up_projection.weight,
+            self.up_projection.bias,
+            self.down_projection.weight,
+            self.down_projection.bias,
+        )
+
+        if not isinstance(x, DTensor):
+            return self._compute_experts_on_local_tokens(x, router_weights, selected_experts, *weights)
+
+        # the routing depends on the values of the tokens (sorting them by expert, splitting them by the number of
+        # tokens of every expert), so it runs on every rank's own tokens: the tokens and their routing are sharded
+        # like the input, the experts are replicated, every rank's gradient of the experts and number of tokens per
+        # expert is a partial sum
+        tokens = x.placements
+        replicate = (Replicate(),) * x.device_mesh.ndim
+        partial = (Partial(),) * x.device_mesh.ndim
+
+        return local_map(
+            self._compute_experts_on_local_tokens,
+            out_placements=(tokens, partial),
+            in_placements=(tokens, tokens, tokens, *[None if w is None else replicate for w in weights]),
+            in_grad_placements=(tokens, tokens, tokens, *[None if w is None else partial for w in weights]),
+            device_mesh=x.device_mesh,
+        )(x, router_weights, selected_experts, *weights)
+
+    def _compute_experts_on_local_tokens(
+        self,
+        x: torch.Tensor,
+        router_weights: torch.Tensor,
+        selected_experts: torch.Tensor,
+        up_projection_weight: torch.Tensor,
+        up_projection_bias: torch.Tensor | None,
+        down_projection_weight: torch.Tensor,
+        down_projection_bias: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.no_grad():
             sorted_expert_idxs, sorted_scattered_idxs = selected_experts.flatten().sort()
             expert_frequency = bincount(sorted_expert_idxs, minlength=self.num_experts)
@@ -221,15 +259,15 @@ class MoE(nn.Module, Buildable):
 
         x = x[batch_index]
 
-        x = self.up_projection(x=x, expert_frequency=expert_frequency)
+        x = _experts_forward(x, up_projection_weight, up_projection_bias, expert_frequency)
         x = self.activation(x)
-        x = self.down_projection(x=x, expert_frequency=expert_frequency)
+        x = _experts_forward(x, down_projection_weight, down_projection_bias, expert_frequency)
 
         x = x * batch_gates.unsqueeze(-1)
         zeros = torch.zeros((T, self.hidden_size), dtype=x.dtype, device=x.device)
         x = zeros.index_add(0, batch_index, x)
 
-        return x, expert_frequency
+        return x, expert_frequency.long()
 
     def _compute_shared_expert(self, x: torch.Tensor) -> torch.Tensor:
         g = None
@@ -260,14 +298,10 @@ class MoE(nn.Module, Buildable):
         num_experts = logits.size(1)
         acc_probs = probs.float().sum(0)
 
-        global_expert_frequency = expert_frequency
-        if ProcessGroupManager.is_initialized() and ProcessGroupManager.get_data_parallel_world_size() > 1:
-            global_expert_frequency = all_reduce(
-                expert_frequency, reduceOp="sum", group=ProcessGroupManager.get_data_parallel_group()
-            )
-
+        # with data parallel training, the number of tokens of every expert is summed across the ranks (it is
+        # partial)
         normalized_acc_probs = F.normalize(acc_probs, p=1, dim=0)
-        normalied_expert_frequency = F.normalize(global_expert_frequency.float(), p=1, dim=0)
+        normalied_expert_frequency = F.normalize(expert_frequency.float(), p=1, dim=0)
         moe_aux_loss = num_experts * (normalized_acc_probs * normalied_expert_frequency).sum()
 
         moe_z_loss = (torch.logsumexp(logits, dim=-1) ** 2).mean()

@@ -1,8 +1,9 @@
 import torch
 import torch.nn.functional as F
+from torch.distributed.tensor import DTensor, Partial, Replicate
+from torch.distributed.tensor.experimental import local_map
 
 from trainstation.accelerator import Accelerator
-from trainstation.parallel import ProcessGroupManager
 
 
 # labels with this value are not trained on
@@ -24,7 +25,8 @@ def get_input_ids_and_labels(batch: dict) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def get_global_num_tokens(labels_list: list[torch.Tensor]) -> torch.Tensor:
-    """number of trained (not ignored) tokens in the labels, summed across the data parallel ranks
+    """number of trained (not ignored) tokens in the labels, with data parallel training the labels are DTensors
+    sharded on the batch so this counts the tokens of every rank
 
     the loss is normalized by this (instead of a per rank count) so every token has the same weight, even when the
     ranks have different numbers of trained tokens
@@ -33,13 +35,14 @@ def get_global_num_tokens(labels_list: list[torch.Tensor]) -> torch.Tensor:
         labels_list (list[torch.Tensor]): labels of every micro batch in the step
 
     Returns:
-        torch.Tensor: scalar number of tokens
+        torch.Tensor: scalar number of tokens (replicated on every rank with DTensor labels)
     """
 
     num_tokens = sum((labels != IGNORE_INDEX).sum() for labels in labels_list)
 
-    if ProcessGroupManager.get_data_parallel_world_size() > 1:
-        torch.distributed.all_reduce(num_tokens, group=ProcessGroupManager.get_data_parallel_group())
+    # the count of every rank's tokens is partial, summing it once here instead of at every use
+    if isinstance(num_tokens, DTensor):
+        num_tokens = num_tokens.redistribute(placements=[Replicate()] * num_tokens.device_mesh.ndim)
 
     return num_tokens
 
@@ -90,9 +93,13 @@ _compiled_cross_entropy_and_logits_gradient = torch.compile(
 
 
 class _ChunkedLinearCrossEntropy(torch.autograd.Function):
-    """summed cross entropy of `hidden_states @ weight.T` computed `num_chunks` tokens at a time, the gradients are
-    computed in forward (like Liger's fused linear cross entropy) so only one chunk's logits exist at a time and no
-    matmul is recomputed, backward only scales the saved gradients"""
+    """summed cross entropy of `hidden_states @ weight.T` computed in `num_chunks` chunks of the sequence, the gradients
+    are computed in forward (like Liger's fused linear cross entropy) so only one chunk's logits exist at a time and no
+    matmul is recomputed, backward only scales the saved gradients
+
+    the chunks are along the sequence (not the batch, sharded with data parallel training) and the loss and the
+    weight's gradient are summed in tensors created by the chunks, so with DTensors they stay partial (summed across
+    the ranks when reduced)"""
 
     @staticmethod
     def forward(
@@ -107,24 +114,53 @@ class _ChunkedLinearCrossEntropy(torch.autograd.Function):
         # the logits and the loss are in fp32 (or in fp64 for fp64 inputs)
         dtype = torch.promote_types(hidden_states.dtype, torch.float32)
 
-        l = hidden_states.new_zeros((), dtype=dtype)
+        l = None
         dx = torch.empty_like(hidden_states) if compute_gradients else None
-        dW = torch.zeros_like(weight, dtype=dtype) if compute_gradients else None
+        dW = None
 
         cross_entropy_and_logits_gradient = (
             _compiled_cross_entropy_and_logits_gradient if torch_compile else _cross_entropy_and_logits_gradient
         )
 
-        for i, (h, y) in enumerate(zip(hidden_states.chunk(num_chunks), labels.chunk(num_chunks))):
+        for i, (h, y) in enumerate(zip(hidden_states.chunk(num_chunks, dim=1), labels.chunk(num_chunks, dim=1))):
+            # (batch_size, chunk_size, hidden_size) -> (batch_size * chunk_size, hidden_size)
+            h = h.flatten(0, 1)
             logits = F.linear(h, weight)
-            chunk_loss, logits_gradient = cross_entropy_and_logits_gradient(logits, y, dtype, compute_gradients)
-            l += chunk_loss
+            y = y.flatten()
+
+            if isinstance(logits, DTensor):
+                # every token's loss and gradient only depend on its logits, so they are computed on every rank's own
+                # tokens (the logits and labels are sharded on the tokens): the loss is a partial sum and the gradient
+                # is sharded like the logits
+                function = local_map(
+                    cross_entropy_and_logits_gradient,
+                    out_placements=(
+                        (Partial(),) * logits.device_mesh.ndim,
+                        logits.placements if compute_gradients else None,
+                    ),
+                    in_placements=(logits.placements, y.placements, None, None),
+                    device_mesh=logits.device_mesh,
+                )
+            else:
+                function = cross_entropy_and_logits_gradient
+
+            chunk_loss, logits_gradient = function(logits, y, dtype, compute_gradients)
+            l = chunk_loss if l is None else l + chunk_loss
 
             del logits
 
             if compute_gradients:
-                dx.chunk(num_chunks)[i].copy_(logits_gradient @ weight)
-                dW.add_(logits_gradient.t() @ h)
+                dx_chunk = dx.chunk(num_chunks, dim=1)[i]
+                dx_chunk.copy_((logits_gradient @ weight).view_as(dx_chunk))
+
+                # accumulated in fp32
+                chunk_dW = (logits_gradient.t() @ h).to(dtype)
+                # the first chunk's gradient (a new tensor) accumulates the others in place, with DTensors both are
+                # partial
+                if dW is None:
+                    dW = chunk_dW
+                else:
+                    dW.add_(chunk_dW)
 
             del logits_gradient
 
@@ -160,7 +196,7 @@ def get_autoregressive_language_modeling_loss(
         lm_head_weight (torch.Tensor): LM head weight of shape (vocab_size, hidden_size)
         labels (torch.Tensor): labels of shape (batch_size, sequence_length), IGNORE_INDEX labels are skipped
         lm_loss_multiplier (float | torch.Tensor, optional): the summed loss is multiplied by this. Defaults to 1.
-        num_chunks (int, optional): number of chunks of tokens. Defaults to 8.
+        num_chunks (int, optional): number of chunks of the sequence. Defaults to 8.
         torch_compile (bool, optional): compile the cross entropy of the chunks' logits (not the LM head's matmuls,
             like torchtitan). Defaults to False.
 
@@ -168,8 +204,6 @@ def get_autoregressive_language_modeling_loss(
         torch.Tensor: scalar loss
     """
 
-    loss = _ChunkedLinearCrossEntropy.apply(
-        hidden_states.flatten(0, 1), lm_head_weight, labels.flatten(), num_chunks, torch_compile
-    )
+    loss = _ChunkedLinearCrossEntropy.apply(hidden_states, lm_head_weight, labels, num_chunks, torch_compile)
 
     return loss * lm_loss_multiplier

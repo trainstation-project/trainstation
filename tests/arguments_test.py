@@ -368,8 +368,9 @@ def test_distributed_args_normalizes_communication_dtype() -> None:
             "num_pipeline_stages should be a multiple of pipeline_parallel_world_size",
         ),
         ({"num_pipeline_stages": 2}, "pipeline_parallel_schedule cannot be None"),
+        ({"fsdp_bucket_cap_mb": 0}, "fsdp_bucket_cap_mb should be positive"),
     ],
-    ids=["sp-without-tp", "async-tp-without-sp", "uneven-pipeline-stages", "pp-without-schedule"],
+    ids=["sp-without-tp", "async-tp-without-sp", "uneven-pipeline-stages", "pp-without-schedule", "bucket-cap"],
 )
 def test_distributed_args_validation(kwargs: dict, match: str) -> None:
     with _raises(match):

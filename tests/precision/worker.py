@@ -6,13 +6,15 @@ import os
 
 import torch
 import torch.nn.functional as F
-from torch.distributed.fsdp import FSDPModule
-from torch.distributed.tensor import DTensor
 
 from tests.utils import get_toy_transformer_config
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
-from trainstation.distributed import wrap_model_container_for_distributed_training
+from trainstation.distributed import (
+    distribute_batch,
+    reduce_gradients,
+    wrap_model_container_for_distributed_training,
+)
 from trainstation.modeling_utils import (
     IGNORE_INDEX,
     Transformer,
@@ -60,22 +62,18 @@ args = TrainingArgs(
 )
 model_container = wrap_model_container_for_distributed_training(args, ModelContainer([model]))
 
-# gradients are reduced in fp32 by default and fp32 side inputs of the sharded modules (like the RoPE cos / sin) are
-# never cast to the param dtype
-for module in model_container[0].modules():
-    if isinstance(module, FSDPModule):
-        mp_policy = module._get_fsdp_state()._mp_policy
-        assert mp_policy.reduce_dtype == torch.float32
-        assert not mp_policy.cast_forward_inputs
+# every rank's 2 sequences as one batch
+distributed_input_ids, distributed_labels = distribute_batch(
+    input_ids[2 * rank : 2 * rank + 2], labels[2 * rank : 2 * rank + 2]
+)
+lm_loss_multiplier = 1 / get_global_num_tokens([distributed_labels])
 
-local_input_ids, local_labels = input_ids[2 * rank : 2 * rank + 2], labels[2 * rank : 2 * rank + 2]
-lm_loss_multiplier = 1 / get_global_num_tokens([local_labels])
-
-# the loss applies the LM head after the model's forward, the LM head's weight is still gathered then
-output = model_container[0](local_input_ids, compute_logits=False)
+# the loss applies the LM head after the model's forward
+output = model_container[0](distributed_input_ids, compute_logits=False)
 get_autoregressive_language_modeling_loss(
-    output.last_hidden_state, model_container[0].get_lm_head_weight(), local_labels, lm_loss_multiplier
+    output.last_hidden_state, model_container[0].get_lm_head_weight(), distributed_labels, lm_loss_multiplier
 ).backward()
+reduce_gradients(model_container)
 grad_norm = clip_grad_norm_(model_container, None)
 
 # the reference uses the logits of all the tokens
@@ -89,8 +87,9 @@ reference_loss.backward()
 reference_grad_norm = torch.nn.utils.get_total_norm([param.grad for param in reference.parameters()])
 
 for (name, param), reference_param in zip(model_container[0].named_parameters(), reference.parameters()):
-    grad = param.grad.full_tensor() if isinstance(param.grad, DTensor) else param.grad
-    torch.testing.assert_close(grad, reference_param.grad, msg=f"gradient mismatch for {name}")
+    # the gradients have the placements of their (replicated or sharded) parameters
+    assert param.grad.placements == param.placements, name
+    torch.testing.assert_close(param.grad.full_tensor(), reference_param.grad, msg=f"gradient mismatch for {name}")
 
 torch.testing.assert_close(grad_norm, reference_grad_norm)
 

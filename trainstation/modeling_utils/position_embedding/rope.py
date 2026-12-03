@@ -4,6 +4,7 @@ import math
 
 import torch
 import torch.nn as nn
+from torch.distributed.tensor import DTensor, distribute_tensor
 
 
 class RoPE(nn.Module):
@@ -17,14 +18,16 @@ class RoPE(nn.Module):
 
         self.reset_parameters()
 
-    def forward(self, seq_len: int) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, seq_len: int, position_ids: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         if seq_len > self.max_seq_len_cached:
             self._set_cos_sin_cache(seq_len)
 
-        cos = self.cos_cached[:seq_len]
-        sin = self.sin_cached[:seq_len]
+        # gathering the positions gives new tensors instead of views of the caches (torch.compile can't recreate a
+        # view of a DTensor cache)
+        if position_ids is not None:
+            return self.cos_cached[position_ids], self.sin_cached[position_ids]
 
-        return cos, sin
+        return self.cos_cached[:seq_len], self.sin_cached[:seq_len]
 
     def reset_parameters(self) -> None:
         self._set_cos_sin_cache(seq_len=self.max_position_embeddings)
@@ -39,15 +42,15 @@ class RoPE(nn.Module):
         # Different from paper, but it uses a different permutation in order to obtain the same calculation
         emb = torch.cat((freqs, freqs), dim=-1)
 
-        device = self.cos_cached.device if hasattr(self, "cos_cached") else None
+        for name, cache in [("cos_cached", emb.cos()), ("sin_cached", emb.sin())]:
+            previous = getattr(self, name, None)
+            cache = (cache * self.mscale).to(device=None if previous is None else previous.device, dtype=torch.float32)
 
-        self.register_buffer(
-            "cos_cached", (emb.cos() * self.mscale).to(device=device, dtype=torch.float32), persistent=False
-        )
+            # a cache that was distributed (data parallel training) is replaced by one distributed the same way
+            if isinstance(previous, DTensor):
+                cache = distribute_tensor(cache, previous.device_mesh, previous.placements)
 
-        self.register_buffer(
-            "sin_cached", (emb.sin() * self.mscale).to(device=device, dtype=torch.float32), persistent=False
-        )
+            self.register_buffer(name, cache, persistent=False)
 
     def _get_inv_freq(self) -> torch.Tensor:
         return 1.0 / (self.base ** (torch.arange(0, self.head_dim, 2, dtype=torch.float32) * (1 / self.head_dim)))

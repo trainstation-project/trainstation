@@ -61,4 +61,4 @@ from trainstation.modeling_utils.sequence_mixer_blocks import (
     split_query_key_value_tensor_for_attention,
 )
 from trainstation.modeling_utils.softplus_decay_gate import SoftplusDecayGate
-from trainstation.modeling_utils.transformer import Transformer, TransformerBlock
+from trainstation.modeling_utils.transformer import CausalLMOutputWithPast, Transformer, TransformerBlock
