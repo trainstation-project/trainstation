@@ -6,9 +6,9 @@ from torch.distributed.tensor import Shard
 
 from tests.utils import get_toy_transformer
 from trainstation.accelerator import Accelerator
+from trainstation.activation_checkpointing import apply_activation_checkpointing
 from trainstation.distributed import _get_sharding_function
-from trainstation.enums import GradientCheckpointingMethod
-from trainstation.gradient_checkpointing import apply_gradient_checkpointing
+from trainstation.enums import ActivationCheckpointingMethod
 
 
 @pytest.mark.parametrize(
@@ -26,12 +26,12 @@ def test_sharding_function(shape: tuple[int, ...], world_size: int, expected_dim
 
 
 @pytest.mark.parametrize("num_blocks,expected", [(None, 3), (2, 2)])
-def test_block_gradient_checkpointing(num_blocks: int | None, expected: int) -> None:
+def test_block_activation_checkpointing(num_blocks: int | None, expected: int) -> None:
     model = get_toy_transformer(vocab_size=16, num_layers=3)
     input_ids = torch.randint(0, 16, (2, 5))
     reference = model(input_ids).logits
 
-    apply_gradient_checkpointing(model, GradientCheckpointingMethod.block, num_blocks=num_blocks)
+    apply_activation_checkpointing(model, ActivationCheckpointingMethod.block, num_blocks=num_blocks)
 
     assert [isinstance(block, CheckpointWrapper) for block in model.blocks] == [True] * expected + [False] * (
         3 - expected
