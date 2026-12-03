@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from typing import Callable
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from trainstation.arguments.base import Buildable, BuildableArgs
+
+
+class ParameterizedEmbedding(nn.Module, Buildable):
+    class Config(BuildableArgs):
+        num_embeddings: int
+        embedding_dim: int
+        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.normal_
+
+    def __init__(self, config: Config) -> ParameterizedEmbedding:
+        super().__init__()
+
+        self.config = config
+        self.weight = nn.Parameter(torch.empty(config.num_embeddings, config.embedding_dim))
+
+        self.reset_parameters()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.embedding(x, weight=self.weight)
+
+    @torch.no_grad()
+    def reset_parameters(self) -> None:
+        self.config.weight_initializer(self.weight)
+
+    def extra_repr(self) -> str:
+        return f"{self.config.num_embeddings}, {self.config.embedding_dim}"
