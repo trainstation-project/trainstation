@@ -5,6 +5,11 @@ from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.lm_head import LMHead
+from trainstation.modeling_utils.loss import (
+    IGNORE_INDEX,
+    get_autoregressive_language_modeling_loss,
+    get_global_num_tokens,
+)
 from trainstation.modeling_utils.mlp_blocks import (
     MLP,
     MLPBlockConfig,
@@ -13,6 +18,7 @@ from trainstation.modeling_utils.mlp_blocks import (
     interleave_up_gate_tensor_for_mlp,
     split_up_gate_tensor_for_mlp,
 )
+from trainstation.modeling_utils.model_container import ModelContainer, get_model_container
 from trainstation.modeling_utils.normalization import (
     LayerNorm,
     Normalization,
@@ -26,3 +32,4 @@ from trainstation.modeling_utils.sequence_mixer_blocks import (
     split_query_key_value_tensor_for_attention,
 )
 from trainstation.modeling_utils.softplus_decay_gate import SoftplusDecayGate
+from trainstation.modeling_utils.transformer import Transformer, TransformerBlock

@@ -4,7 +4,7 @@ import torch
 
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
-from trainstation.models.transformer import Transformer
+from trainstation.modeling_utils.transformer import Transformer
 
 
 def get_model_container(args: TrainingArgs) -> ModelContainer:

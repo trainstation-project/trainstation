@@ -12,7 +12,11 @@ from tests.utils import get_toy_transformer
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
 from trainstation.distributed import wrap_model_container_for_distributed_training
-from trainstation.loss import IGNORE_INDEX, get_autoregressive_language_modeling_loss, get_global_num_tokens
+from trainstation.modeling_utils import (
+    IGNORE_INDEX,
+    get_autoregressive_language_modeling_loss,
+    get_global_num_tokens,
+)
 from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import clip_grad_norm_
 

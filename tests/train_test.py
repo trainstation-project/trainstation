@@ -17,8 +17,12 @@ from trainstation.data.megatron.bin import get_bin_path
 from trainstation.data.megatron.indexed_dataset import MMapIndexedDatasetBuilder, get_idx_path
 from trainstation.enums import LRDecaySchedule
 from trainstation.logging_utils import MetricsTrackingDict
-from trainstation.loss import get_autoregressive_language_modeling_loss, get_input_ids_and_labels
-from trainstation.models import Transformer, get_model_container
+from trainstation.modeling_utils import (
+    Transformer,
+    get_autoregressive_language_modeling_loss,
+    get_input_ids_and_labels,
+    get_model_container,
+)
 from trainstation.optimization import (
     get_learning_rate,
     get_optimizer_container,

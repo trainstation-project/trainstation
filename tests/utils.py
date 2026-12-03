@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from trainstation.models import Transformer
+from trainstation.modeling_utils import Transformer
 
 
 _DEFAULT_TOLERANCES = {
