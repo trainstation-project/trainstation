@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 
+import torch.distributed.checkpoint as dcp
 from torch.distributed.checkpoint.state_dict import (
     StateDictOptions,
     get_optimizer_state_dict,
@@ -9,6 +10,7 @@ from torch.distributed.checkpoint.state_dict import (
 )
 from torch.distributed.checkpoint.stateful import Stateful
 
+from trainstation.checkpointing.utils import _dcp_load
 from trainstation.containers import ModelContainer
 from trainstation.optimization import OptimizerContainer
 
@@ -39,3 +41,11 @@ class _OptimizerSaver(Stateful):
 
 def _get_optimizer_path(path: str) -> str:
     return os.path.join(path, "optimizer")
+
+
+def _save_optimizer(path: str, model_container: ModelContainer, optimizer_container: OptimizerContainer) -> None:
+    dcp.save({"state": _OptimizerSaver(model_container, optimizer_container)}, checkpoint_id=_get_optimizer_path(path))
+
+
+def _load_optimizer(path: str, model_container: ModelContainer, optimizer_container: OptimizerContainer) -> None:
+    _dcp_load(_OptimizerSaver(model_container, optimizer_container), _get_optimizer_path(path))
