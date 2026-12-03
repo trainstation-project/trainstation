@@ -8,7 +8,12 @@ import torch.nn as nn
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, get_args
-from trainstation.checkpointing import ensure_last_checkpoint_is_saved, load_checkpoint_for_training, save_checkpoint
+from trainstation.checkpointing import (
+    ensure_last_checkpoint_is_saved,
+    killswitch_exists,
+    load_checkpoint_for_training,
+    save_checkpoint,
+)
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
 from trainstation.cuda_graph import cuda_graph_teardown, wrap_with_cuda_graph
@@ -366,6 +371,7 @@ def train(
     train_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
+    stopped_by_killswitch = False
 
     while global_step < num_training_steps:
         global_step += 1
@@ -484,7 +490,13 @@ def train(
             steps_since_start_time = 0
             data_loading_time = 0
 
-    if eval_during_training:
+            # checked in the training loop (not in the callback of an async save, which runs on a background thread)
+            if killswitch_exists(args.save_args.save_path):
+                log_rank_0(logging.INFO, f"KILLSWITCH found, stopping training after the checkpoint at {global_step}")
+                stopped_by_killswitch = True
+                break
+
+    if eval_during_training and not stopped_by_killswitch:
         evaluate(
             val_dataloaders=test_dataloaders,
             global_step=global_step,
