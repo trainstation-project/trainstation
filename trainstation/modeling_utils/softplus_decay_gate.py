@@ -7,44 +7,34 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments.base import BaseArgs, Buildable, BuildableArgs
+from trainstation.arguments.base import Buildable, BuildableArgs
 from trainstation.modeling_utils.init_utils import _copy_full_tensor_
 from trainstation.modeling_utils.linear import ParameterizedLinear
-
-
-class SoftPlusDecayGateArgs(BaseArgs):
-    """initialization ranges of the decay gate, shared by the configs of the mixers that have one"""
-
-    A_init_min: float = 0
-    A_init_max: float = 16
-    dt_init_min: float = 0.001
-    dt_init_max: float = 0.1
-    dt_init_floor: float = 1e-4
-
-    def model_post_init(self, __context: Any) -> None:
-        assert self.A_init_min >= 0
-        assert self.A_init_min <= self.A_init_max
-        assert self.dt_init_min > 0
-        assert self.dt_init_min <= self.dt_init_max
 
 
 class SoftplusDecayGate(nn.Module, Buildable):
     """decay `exp(-exp(A_log) * dt)` with `dt = softplus(x + dt_bias)`, A and dt are per output (head)"""
 
-    class Config(SoftPlusDecayGateArgs, BuildableArgs):
+    class Config(BuildableArgs):
         output_size: int
-        # projects the input to `output_size` before the softplus, None takes the input as is
         projection: ParameterizedLinear.Config | None = None
+        A_init_min: float = 0
+        A_init_max: float = 16
+        dt_init_min: float = 0.001
+        dt_init_max: float = 0.1
+        dt_init_floor: float = 1e-4
 
         def model_post_init(self, __context: Any) -> None:
-            super().model_post_init(__context)
+            assert self.A_init_min >= 0
+            assert self.A_init_min <= self.A_init_max
+            assert self.dt_init_min > 0
+            assert self.dt_init_min <= self.dt_init_max
 
             if self.projection is not None:
                 assert self.projection.out_features == self.output_size, "the projection should output `output_size`"
 
     def __init__(self, config: Config) -> SoftplusDecayGate:
         super().__init__()
-
         self.config = config
 
         if config.projection is not None:

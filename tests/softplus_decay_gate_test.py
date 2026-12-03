@@ -66,6 +66,11 @@ def test_decay_gate_projection() -> None:
         SoftplusDecayGate.Config(output_size=4, projection=ParameterizedLinear.Config(in_features=8, out_features=5))
 
 
+def test_decay_gate_requires_output_size() -> None:
+    with pytest.raises(ValidationError, match="output_size"):
+        SoftplusDecayGate.Config(A_init_min=1, A_init_max=2)
+
+
 @pytest.mark.parametrize(
     "kwargs", [{"A_init_min": -1}, {"A_init_min": 2, "A_init_max": 1}, {"dt_init_min": 0}, {"dt_init_max": 1e-4}]
 )
