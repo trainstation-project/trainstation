@@ -87,7 +87,7 @@ class MoE(nn.Module, Buildable):
         shared_expert_gate: ParameterizedLinear.Config | None = None
         activation: Activation.Config
         num_experts_per_tok: int
-        dropout: float = 0
+        dropout: Dropout.Config = Dropout.Config()
         router_aux_loss_coefficient: float = 0.001
         z_loss_coefficient: float = 0.0001
         normalized_topk: bool = True
@@ -162,7 +162,7 @@ class MoE(nn.Module, Buildable):
         if config.shared_expert_gate is not None:
             self.shared_expert_gate = config.shared_expert_gate()
 
-        self.dropout = Dropout(config.dropout)
+        self.dropout = config.dropout()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         input_shape = x.size()

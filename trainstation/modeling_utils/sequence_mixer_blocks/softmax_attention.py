@@ -38,7 +38,7 @@ class SoftmaxAttention(nn.Module, Buildable):
         # None is the input size divided by the number of heads
         head_dim: int | None = None
         softmax_dropout: float = 0
-        dropout: float = 0
+        dropout: Dropout.Config = Dropout.Config()
         attention_multiplier: float | None = None
         attention_multiplier_method: str | None = ATTENTION_MULTIPLIER_INVERSE_SQRT_METHOD
         attention_gate: bool = False
@@ -127,7 +127,7 @@ class SoftmaxAttention(nn.Module, Buildable):
         self.output_projection = config.output_projection()
 
         self.softmax_dropout_p = config.softmax_dropout
-        self.dropout = Dropout(config.dropout)
+        self.dropout = config.dropout()
 
     def forward(
         self,

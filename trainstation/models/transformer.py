@@ -125,7 +125,7 @@ class Transformer(nn.Module, Buildable):
         embedding: ParameterizedEmbedding.Config
         # learned absolute position embedding, None to have none (with RoPE in the attention for example)
         position_embedding: ParameterizedEmbedding.Config | None = None
-        embedding_dropout: float = 0
+        embedding_dropout: Dropout.Config = Dropout.Config()
         # multiplier of the embedding output
         m_emb: float | None = None
         blocks: list[TransformerBlock.Config]
@@ -194,7 +194,7 @@ class Transformer(nn.Module, Buildable):
         if config.position_embedding is not None:
             self.position_embedding = config.position_embedding()
 
-        self.embedding_dropout = Dropout(config.embedding_dropout)
+        self.embedding_dropout = config.embedding_dropout()
 
         self.blocks = nn.ModuleList([block(layer_idx=i) for i, block in enumerate(config.blocks)])
         self.norm = config.norm()
