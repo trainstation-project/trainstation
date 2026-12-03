@@ -62,12 +62,22 @@ def _cross_entropy_and_logits_gradient(
 
     logits_gradient = None
     if compute_gradient:
-        # d loss / d logits = softmax - one hot (0 for the ignored tokens), computed in place of the logits
-        logits_gradient = logits.sub_(log_sum_exp).exp_()
-        logits_gradient.scatter_add_(
-            -1, safe_labels.unsqueeze(-1), torch.full_like(label_logits, -1, dtype=logits.dtype)
-        )
-        logits_gradient.mul_(is_trained.unsqueeze(-1))
+        # d loss / d logits = softmax - one hot (0 for the ignored tokens)
+        if torch.compiler.is_compiling():
+            # without in place operations, so torch compile fuses it into a kernel that reads the logits and writes
+            # the gradient, the logits aren't copied in `dtype` (an fp32 copy of a chunk's logits is the largest
+            # tensor of the loss)
+            is_label = torch.arange(logits.size(-1), device=logits.device) == safe_labels.unsqueeze(-1)
+            logits_gradient = torch.exp(logits - log_sum_exp)
+            logits_gradient = torch.where(is_label, logits_gradient - 1, logits_gradient) * is_trained.unsqueeze(-1)
+        else:
+            # in place of the logits (eager creates a tensor for every operation)
+            logits_gradient = logits.sub_(log_sum_exp).exp_()
+            logits_gradient.scatter_add_(
+                -1, safe_labels.unsqueeze(-1), torch.full_like(label_logits, -1, dtype=logits.dtype)
+            )
+            logits_gradient.mul_(is_trained.unsqueeze(-1))
+
         logits_gradient = logits_gradient.to(logits_dtype)
 
     return loss, logits_gradient
