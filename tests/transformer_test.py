@@ -338,3 +338,41 @@ def test_transformer_efficient_initialization() -> None:
 
     assert all(torch.isfinite(p).all() for p in transformer.parameters())
     assert torch.isfinite(transformer(torch.randint(0, _VOCAB_SIZE, (1, 5))).logits).all()
+
+
+def _attention_flops_per_token(sequence_length: int) -> int:
+    # q @ k^T and the attention weights @ v for every head and layer, multiply-adds in forward and backward
+    return _NUM_LAYERS * 6 * _NUM_HEADS * 2 * _HEAD_DIM * sequence_length
+
+
+def test_transformer_flops_per_token() -> None:
+    # with a tied LM head, the token embedding is a matmul (the LM head), so every parameter is counted
+    transformer = _transformer_config()()
+    num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
+
+    assert transformer.get_num_flops_per_token(64) == 6 * num_parameters + _attention_flops_per_token(64)
+
+    # the embedding lookup of an untied LM head isn't a matmul
+    transformer = _transformer_config(lm_head=LMHead.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE))()
+    num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
+
+    assert transformer.get_num_flops_per_token(64) == (
+        6 * (num_parameters - transformer.embedding.weight.numel()) + _attention_flops_per_token(64)
+    )
+
+
+def test_transformer_flops_per_token_with_moe() -> None:
+    transformer = _transformer_config(block=_block_config(mlp_block=_moe_config()))()
+
+    experts = [
+        parameter
+        for block in transformer.blocks
+        for parameter in [*block.mlp_block.up_projection.parameters(), *block.mlp_block.down_projection.parameters()]
+    ]
+    num_expert_parameters = sum(parameter.numel() for parameter in experts)
+    num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
+
+    # every token goes through 2 of the 4 experts
+    num_active_parameters = num_parameters - num_expert_parameters + num_expert_parameters * 2 / 4
+
+    assert transformer.get_num_flops_per_token(64) == int(6 * num_active_parameters + _attention_flops_per_token(64))

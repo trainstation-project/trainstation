@@ -217,6 +217,47 @@ class Transformer(nn.Module, Buildable):
                     original_max_position_embeddings=config.rope_scaling["original_max_position_embeddings"],
                 )
 
+    def get_num_flops_per_token(self, sequence_length: int) -> int:
+        """training FLOPs per token, with torchtitan's (and PaLM's) MFU convention: 6 times the parameters every
+        token goes through in matmuls (forward and backward) plus the attention's matmuls, the causal sparsity of the
+        attention and any recomputation are not counted
+
+        Args:
+            sequence_length (int): number of tokens attended to
+
+        Returns:
+            int: FLOPs per token
+        """
+
+        # the embedding lookups aren't matmuls, unless the LM head is tied to the token embedding
+        not_matmul = set()
+        if self.config.lm_head is not None:
+            not_matmul.add(id(self.embedding.weight))
+        if self.config.position_embedding is not None:
+            not_matmul.add(id(self.position_embedding.weight))
+
+        # a token goes through `num_experts_per_tok` of the experts
+        active_fraction = {}
+        for module in self.modules():
+            if isinstance(module, MoE):
+                fraction = module.config.num_experts_per_tok / module.config.router.out_features
+                for experts in [module.up_projection, module.down_projection]:
+                    active_fraction.update({id(parameter): fraction for parameter in experts.parameters()})
+
+        num_active_parameters = sum(
+            parameter.numel() * active_fraction.get(id(parameter), 1)
+            for parameter in self.parameters()
+            if id(parameter) not in not_matmul
+        )
+
+        # q @ k^T and the attention weights @ v for every head, multiply-adds (2) in forward and backward (3)
+        attention_flops = sum(
+            6 * block.sequence_mixer.num_attention_heads * 2 * block.sequence_mixer.get_head_dim() * sequence_length
+            for block in self.config.blocks
+        )
+
+        return int(6 * num_active_parameters + attention_flops)
+
     def forward(
         self,
         input_ids: torch.Tensor,

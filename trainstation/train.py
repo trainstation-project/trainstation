@@ -5,15 +5,17 @@ import torch
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, get_args
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
+from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
 from trainstation.data import ResumableDataLoader, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
 from trainstation.logging_utils import (
+    DeviceMemoryMonitor,
     ExperimentsTracker,
     MetricsTrackingDict,
     TorchProfiler,
     get_color,
+    get_peak_flops,
     get_statistics_from_tensors,
     log_rank_0,
 )
@@ -43,7 +45,7 @@ def train_step(
     sync_every_gradient_accumulation_step: bool,
     gradient_accumulation_steps: int,
     track_model_statistics: bool,
-) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict]:
+) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
     assert len(model_container) == 1
     model = model_container[0]
 
@@ -59,7 +61,9 @@ def train_step(
 
     # load every micro batch upfront to normalize the loss by the number of tokens in the whole step (across the
     # gradient accumulation steps and the data parallel ranks), FSDP sums the gradients across the ranks
+    data_loading_start_time = time.perf_counter()
     batches = [get_input_ids_and_labels(get_next_batch(train_dataloader)) for _ in range(gradient_accumulation_steps)]
+    data_loading_time = time.perf_counter() - data_loading_start_time
     lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
     aux_loss_multiplier = 1 / (gradient_accumulation_steps * ProcessGroupManager.get_data_parallel_world_size())
 
@@ -98,7 +102,7 @@ def train_step(
         train_metrics_tracker = train_metrics_tracker.all_reduce(average=False)
         train_metrics_tracker["grad_norm"] = grad_norm
 
-    return train_metrics_tracker, param_norm_tracker, grad_norm_tracker
+    return train_metrics_tracker, param_norm_tracker, grad_norm_tracker, data_loading_time
 
 
 def track_val_metrics(
@@ -213,6 +217,7 @@ def train(
     val_dataloaders: list[ResumableDataLoader],
     test_dataloaders: list[ResumableDataLoader],
     experiments_tracker: ExperimentsTracker,
+    num_flops_per_token: int,
     starting_iteration: int = 0,
 ) -> None:
     """main training loop for the program
@@ -226,6 +231,7 @@ def train(
         val_dataloaders (list[ResumableDataLoader]): validation dataloaders
         test_dataloaders (list[ResumableDataLoader]): test dataloaders
         experiments_tracker (ExperimentsTracker): metrics tracker
+        num_flops_per_token (int): training FLOPs per token of the model (for the TFLOPS and MFU)
         starting_iteration (int): starting iteration
     """
 
@@ -274,6 +280,11 @@ def train(
 
     num_accelerators = ProcessGroupManager.get_world_size()
 
+    device_memory_monitor = DeviceMemoryMonitor()
+    peak_flops = get_peak_flops(device_memory_monitor.device_name)
+    if peak_flops is None:
+        log_rank_0(logging.WARN, f"unknown peak FLOPS for ({device_memory_monitor.device_name}), MFU is not logged")
+
     cost_per_accelerator_per_second = (
         None
         if args.logging_args.cost_per_accelerator_per_hour is None
@@ -283,6 +294,7 @@ def train(
 
     start_time = time.perf_counter()
     steps_since_start_time = 0
+    data_loading_time = 0
 
     train_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
@@ -293,7 +305,7 @@ def train(
         steps_since_start_time += 1
         global_step_in_tokens += tokens_per_batch
 
-        _train_metrics_tracker, _param_norm_tracker, _grad_norm_tracker = train_step(
+        _train_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = train_step(
             model_container=model_container,
             optimizer_container=optimizer_container,
             lr_scheduler_container=lr_scheduler_container,
@@ -307,11 +319,13 @@ def train(
         train_metrics_tracker = train_metrics_tracker + _train_metrics_tracker
         param_norm_tracker = param_norm_tracker + _param_norm_tracker
         grad_norm_tracker = grad_norm_tracker + _grad_norm_tracker
+        data_loading_time += _data_loading_time
 
         torch_profiler.step()
 
         if global_step % log_interval == 0:
-            time_elapsed = time.perf_counter() - start_time
+            current_time = time.perf_counter()
+            time_elapsed = current_time - start_time
             step_time = time_elapsed / steps_since_start_time
 
             train_metrics_tracker = train_metrics_tracker / log_interval
@@ -320,13 +334,25 @@ def train(
 
             train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
             train_metrics_tracker[TOKENS] = global_step_in_tokens
+            tokens_per_second = tokens_per_batch / step_time / num_accelerators
+            flops_per_second = num_flops_per_token * tokens_per_second
 
             throughput_tracker = MetricsTrackingDict(
                 {
+                    "tps": tokens_per_second,
+                    "tflops": flops_per_second / 1e12,
                     "billion_tokens_per_day": tokens_per_batch * 86400 / step_time / 1e9,
                     "step_time (sec)": step_time,
+                    "data_loading (sec)": data_loading_time / steps_since_start_time,
+                    "data_loading (%)": 100 * data_loading_time / time_elapsed,
                 }
             )
+
+            if peak_flops is not None:
+                throughput_tracker["mfu (%)"] = 100 * flops_per_second / peak_flops
+
+            memory_stats = device_memory_monitor.get_peak_stats()
+            memory_tracker = MetricsTrackingDict({} if memory_stats is None else memory_stats)
 
             if cost_per_accelerator_per_second is not None:
                 cumulative_cost_usd += time_elapsed * num_accelerators * cost_per_accelerator_per_second
@@ -341,11 +367,14 @@ def train(
                     (param_norm_tracker, PARAM_NORM),
                     (grad_norm_tracker, GRAD_NORM),
                     (throughput_tracker, THROUGHPUT),
+                    (memory_tracker, MEMORY),
                 ],
             )
 
-            start_time = time.perf_counter()
+            start_time = current_time
             steps_since_start_time = 0
+            data_loading_time = 0
+            device_memory_monitor.reset_peak_stats()
 
             # reset stats
             train_metrics_tracker = MetricsTrackingDict({})
@@ -398,6 +427,12 @@ def main() -> None:
     Accelerator.set_seed(args.random_args.seed)
 
     model_container = get_model_container(args)
+
+    # counted before the model is distributed
+    num_flops_per_token = model_container[0].get_num_flops_per_token(
+        args.datasets[0].class_args.get("sequence_length")
+    )
+
     model_container = wrap_model_container_for_distributed_training(args, model_container)
 
     optimizer_container = get_optimizer_container(args.optimizer_args, model_container)
@@ -443,6 +478,7 @@ def main() -> None:
         val_dataloaders=val_dataloaders,
         test_dataloaders=test_dataloaders,
         experiments_tracker=experiments_tracker,
+        num_flops_per_token=num_flops_per_token,
     )
 
     experiments_tracker.finish()

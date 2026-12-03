@@ -3,7 +3,7 @@ import logging
 import torch
 from torch.distributed.tensor import DTensor
 
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, PARAM_NORM, STEP, TOKENS
+from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, STEP, THROUGHPUT, TOKENS
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics
 from trainstation.parallel import ProcessGroupManager
@@ -68,26 +68,49 @@ def track_metrics(
         LEARNING_RATE: color.magenta,
         "loss": color.green,
         "grad_norm": color.orange,
-        "billion_tokens_per_day": color.blue,
-        "step_time (sec)": color.cyan,
+        "tps": color.blue,
+        "tflops": color.cyan,
+        "mfu (%)": color.magenta,
         "cost (USD)": color.turquoise,
+    }
+
+    # every metric is tracked, but only these throughput metrics are printed (like torchtitan)
+    throughput_formats = {
+        "tps": "{:,.0f}",
+        "tflops": "{:,.2f}",
+        "mfu (%)": "{:.2f}",
+        "step_time (sec)": "{:.4f}",
+        "cost (USD)": "{:.4f}",
     }
 
     message = f"{color.red}{STEP} = {global_step:,}, {color.yellow}{TOKENS} = {global_step_in_tokens:,}"
     combined_values = {}
 
     for metrics_tracker, context in metrics_trackers:
-        for key in metrics_tracker:
-            if context in [PARAM_NORM, GRAD_NORM] or key == TOKENS:
-                continue
+        if context == MEMORY:
+            # the peak memory reserved by the allocator, the other memory metrics are only tracked
+            if "max_reserved(GiB)" in metrics_tracker:
+                message += (
+                    f", {color.turquoise}{MEMORY} = {metrics_tracker['max_reserved(GiB)']:.2f}GiB "
+                    f"({metrics_tracker['max_reserved(%)']:.2f}%)"
+                )
+        else:
+            for key in metrics_tracker:
+                if context in [PARAM_NORM, GRAD_NORM] or key == TOKENS:
+                    continue
 
-            value = metrics_tracker[key]
-            if not isinstance(value, torch.Tensor) or value.dim() == 0:
-                message += f", {key_colors.get(key, color.reset)}"
-                if key == LEARNING_RATE:
-                    message += f"{key} = {value:.4e}"
-                else:
-                    message += f"{context}-{key} = {value:.4f}"
+                if context == THROUGHPUT and key not in throughput_formats:
+                    continue
+
+                value = metrics_tracker[key]
+                if not isinstance(value, torch.Tensor) or value.dim() == 0:
+                    message += f", {key_colors.get(key, color.reset)}"
+                    if key == LEARNING_RATE:
+                        message += f"{key} = {value:.4e}"
+                    elif context == THROUGHPUT:
+                        message += f"{key} = {throughput_formats[key].format(value)}"
+                    else:
+                        message += f"{context}-{key} = {value:.4f}"
 
         combined_values.update({f"{context}/{key}": value for key, value in metrics_tracker.get_dict().items()})
 
