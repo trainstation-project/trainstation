@@ -13,7 +13,7 @@ from torch.distributed._functional_collectives import all_reduce
 from trainstation.arguments.base import Buildable, BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
 from trainstation.metrics import get_extra_metrics
-from trainstation.modeling_utils.activations import get_activation_function, is_glu, sigmoid
+from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
@@ -85,7 +85,7 @@ class MoE(nn.Module, Buildable):
         down_projection: ParameterizedExperts.Config
         shared_expert: MLP.Config | None = None
         shared_expert_gate: ParameterizedLinear.Config | None = None
-        activation_function: str
+        activation: Activation.Config
         num_experts_per_tok: int
         dropout: float = 0
         router_aux_loss_coefficient: float = 0.001
@@ -100,7 +100,7 @@ class MoE(nn.Module, Buildable):
             assert self.num_experts_per_tok <= num_experts
 
             intermediate_size = self.down_projection.in_features
-            if is_glu(self.activation_function):
+            if isinstance(self.activation, GLU.Config):
                 intermediate_size *= 2
 
             assert self.up_projection.in_features == hidden_size, "the experts should take the input of the router"
@@ -153,7 +153,7 @@ class MoE(nn.Module, Buildable):
 
         self.router = config.router()
         self.up_projection = config.up_projection()
-        self.activation = get_activation_function(config.activation_function)
+        self.activation = config.activation()
         self.down_projection = config.down_projection()
 
         if config.shared_expert is not None:
