@@ -8,6 +8,7 @@ import torch.nn as nn
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, get_args
+from trainstation.checkpointing import ensure_last_checkpoint_is_saved, load_checkpoint_for_training, save_checkpoint
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
 from trainstation.cuda_graph import cuda_graph_teardown, wrap_with_cuda_graph
@@ -256,6 +257,7 @@ def train(
     experiments_tracker: ExperimentsTracker,
     num_flops_per_token: int,
     starting_iteration: int = 0,
+    starting_cumulative_cost_usd: float = 0,
 ) -> None:
     """main training loop for the program
 
@@ -270,6 +272,8 @@ def train(
         experiments_tracker (ExperimentsTracker): metrics tracker
         num_flops_per_token (int): training FLOPs per token of the model (for the TFLOPS and MFU)
         starting_iteration (int): starting iteration
+        starting_cumulative_cost_usd (float): cost of the training before the starting iteration (from the
+            checkpoint)
     """
 
     num_training_steps = args.training_parameters.num_training_steps
@@ -279,6 +283,7 @@ def train(
     eval_interval = args.training_parameters.eval_interval
     eval_steps = args.datasets[0].class_args.get("eval_steps")
     log_interval = args.logging_args.log_interval
+    save_interval = args.save_args.save_interval
     track_model_statistics = args.logging_args.track_model_statistics
 
     val_weighted_split_paths = args.datasets[0].class_args.get("val_weighted_split_paths")
@@ -328,7 +333,7 @@ def train(
         if args.logging_args.cost_per_accelerator_per_hour is None
         else args.logging_args.cost_per_accelerator_per_hour / 3600
     )
-    cumulative_cost_usd = 0
+    cumulative_cost_usd = starting_cumulative_cost_usd
 
     cuda_graphs = args.distributed_args.cuda_graphs
     model = model_container[0]
@@ -454,6 +459,31 @@ def train(
                 **eval_kwargs,
             )
 
+        if global_step % save_interval == 0 or global_step == num_training_steps:
+            save_checkpoint(
+                args=args,
+                model_container=model_container,
+                optimizer_container=optimizer_container,
+                lr_scheduler_container=lr_scheduler_container,
+                # the dataloader is resumed from the consumed samples in the metadata
+                train_dataloader=None,
+                experiments_tracker=experiments_tracker,
+                iteration=global_step,
+                metadata={
+                    "consumed_samples": global_step * global_batch_size,
+                    "cumulative_cost_usd": cumulative_cost_usd,
+                },
+            )
+
+            # the time to save isn't counted in the throughput (but is in the cost)
+            current_time = time.perf_counter()
+            if cost_per_accelerator_per_second is not None:
+                cumulative_cost_usd += (current_time - start_time) * num_accelerators * cost_per_accelerator_per_second
+
+            start_time = current_time
+            steps_since_start_time = 0
+            data_loading_time = 0
+
     if eval_during_training:
         evaluate(
             val_dataloaders=test_dataloaders,
@@ -463,6 +493,7 @@ def train(
             **eval_kwargs,
         )
 
+    ensure_last_checkpoint_is_saved()
     torch_profiler.__exit__(None, None, None)
     cuda_graph_teardown()
 
@@ -471,8 +502,6 @@ def main() -> None:
     """main program"""
 
     args: TrainingArgs = get_args(TrainingArgs)
-
-    assert args.load_args is None, "checkpointing is not supported yet"
 
     # initialize distributed with nccl for multi-node communications
     process_group_manager = ProcessGroupManager(
@@ -513,12 +542,31 @@ def main() -> None:
         extra_lr_scheduler_args=args.lr_scheduler_args.extra_lr_scheduler_args,
     )
 
+    starting_iteration = 0
+    metadata = {}
+    experiments_tracker_state_dict = None
+
+    if args.load_args is not None:
+        starting_iteration, metadata, experiments_tracker_state_dict = load_checkpoint_for_training(
+            args,
+            model_container=model_container,
+            optimizer_container=optimizer_container,
+            lr_scheduler_container=lr_scheduler_container,
+            # the dataloader is resumed from the consumed samples in the metadata
+            train_dataloader=None,
+        )
+
+        if not args.load_args.load_dataloader_state:
+            metadata["consumed_samples"] = 0
+
     # the MLP doesn't need a tokenizer, it is only used for FIM
     train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(
-        args, tokenizer=None, consumed_samples=0
+        args, tokenizer=None, consumed_samples=metadata.get("consumed_samples", 0)
     )
 
-    experiments_tracker = ExperimentsTracker(wandb_args=args.logging_args.wandb_args, checkpoint_metadata=None)
+    experiments_tracker = ExperimentsTracker(
+        wandb_args=args.logging_args.wandb_args, checkpoint_metadata=experiments_tracker_state_dict
+    )
     experiments_tracker.log_args(args)
 
     log_rank_0(logging.INFO, process_group_manager)
@@ -544,6 +592,8 @@ def main() -> None:
         test_dataloaders=test_dataloaders,
         experiments_tracker=experiments_tracker,
         num_flops_per_token=num_flops_per_token,
+        starting_iteration=starting_iteration,
+        starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
     )
 
     experiments_tracker.finish()
