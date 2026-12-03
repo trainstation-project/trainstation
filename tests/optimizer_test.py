@@ -4,9 +4,13 @@ import torch.nn as nn
 
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.containers import ModelContainer
-from trainstation.optimization import OptimizerContainer, get_optimizer_container
+from trainstation.optimization import (
+    OptimizerContainer,
+    ParamsGroupsContainer,
+    get_optimizer_container,
+    get_param_groups_list,
+)
 from trainstation.optimization.optimizer import _OPTIMIZER_CLASSES
-from trainstation.optimization.params_group import ParamsGroupsContainer, get_param_groups_list
 
 
 class _Block(nn.Module):

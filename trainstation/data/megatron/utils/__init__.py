@@ -6,7 +6,7 @@ from enum import Enum
 import numpy as np
 
 from trainstation.logging_utils import log_rank_0
-from trainstation.utils.cpp_extension import compile_cpp_extension
+from trainstation.utils import compile_cpp_extension
 
 
 MSC_PREFIX = "msc://"

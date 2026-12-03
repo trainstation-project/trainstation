@@ -17,12 +17,12 @@ from trainstation.logging_utils import (
     get_statistics_from_tensors,
     log_rank_0,
 )
-from trainstation.loss import (
+from trainstation.modeling_utils import (
     get_autoregressive_language_modeling_loss,
     get_global_num_tokens,
     get_input_ids_and_labels,
+    get_model_container,
 )
-from trainstation.models import get_model_container
 from trainstation.optimization import (
     LRSchedulerContainer,
     OptimizerContainer,

@@ -1,7 +1,7 @@
 import torch
 
-from trainstation.modeling_utils.linear import ParameterizedLinear
-from trainstation.modeling_utils.sequence_mixer_blocks.softmax_attention import (
+from trainstation.modeling_utils import (
+    ParameterizedLinear,
     SoftmaxAttention,
     interleave_query_key_value_tensor_for_attention,
     split_query_key_value_tensor_for_attention,

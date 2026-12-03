@@ -4,10 +4,10 @@ import tempfile
 import numpy as np
 import torch
 
-from trainstation.data.megatron.bin import get_bin_path
-from trainstation.data.megatron.indexed_dataset import (
+from trainstation.data.megatron import (
     MMapIndexedDataset,
     MMapIndexedDatasetBuilder,
+    get_bin_path,
     get_idx_path,
 )
 

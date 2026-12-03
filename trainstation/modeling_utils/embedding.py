@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments.base import Buildable, BuildableArgs
+from trainstation.arguments import Buildable, BuildableArgs
 
 
 class ParameterizedEmbedding(nn.Module, Buildable):

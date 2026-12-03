@@ -6,6 +6,8 @@ import pytest
 from pydantic import ValidationError
 
 from trainstation.arguments import (
+    Buildable,
+    BuildableArgs,
     DatasetArgs,
     DistributedArgs,
     KernelArgs,
@@ -23,7 +25,6 @@ from trainstation.arguments import (
     ZeroTopologyArgs,
     get_args,
 )
-from trainstation.arguments.base import Buildable, BuildableArgs
 from trainstation.enums import Kernel, LRDecaySchedule
 from trainstation.logging_utils import set_logger
 

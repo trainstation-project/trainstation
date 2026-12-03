@@ -3,10 +3,7 @@ import torch
 import torch.nn as nn
 from pydantic import ValidationError
 
-from trainstation.modeling_utils.activations import GELU
-from trainstation.modeling_utils.dropout import Dropout
-from trainstation.modeling_utils.linear import ParameterizedLinear
-from trainstation.modeling_utils.mlp_blocks import MLP
+from trainstation.modeling_utils import GELU, MLP, Dropout, ParameterizedLinear
 
 
 def test_dropout_without_probability_is_identity() -> None:

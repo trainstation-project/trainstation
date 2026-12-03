@@ -9,7 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import Field
 
-from trainstation.arguments.base import Buildable, BuildableArgs
+from trainstation.arguments import Buildable, BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
 
 
