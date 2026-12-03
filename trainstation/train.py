@@ -45,6 +45,7 @@ def train_step(
     sync_every_gradient_accumulation_step: bool,
     gradient_accumulation_steps: int,
     track_model_statistics: bool,
+    torch_compile: bool,
 ) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
     assert len(model_container) == 1
     model = model_container[0]
@@ -74,7 +75,11 @@ def train_step(
         # the loss applies the LM head to chunks of tokens, the logits of all the tokens never exist
         output = model(input_ids, compute_logits=False)
         loss = get_autoregressive_language_modeling_loss(
-            output.last_hidden_state, model.get_lm_head_weight(), labels, lm_loss_multiplier
+            output.last_hidden_state,
+            model.get_lm_head_weight(),
+            labels,
+            lm_loss_multiplier,
+            torch_compile=torch_compile,
         )
 
         # the MoE losses are means over the micro batch, averaged across the gradient accumulation steps and the data
@@ -162,6 +167,7 @@ def evaluate(
     eval_steps: int,
     group_names: list[str | None],
     context: str,
+    torch_compile: bool,
 ) -> None:
     """main validation loop for the program
 
@@ -174,6 +180,7 @@ def evaluate(
         eval_steps (int): number of steps to run eval for
         group_names (list[str | None]): names of the datasets in validation/test group
         context (str): context
+        torch_compile (bool): compile the loss
     """
 
     model_container.eval()
@@ -198,6 +205,7 @@ def evaluate(
                 model.get_lm_head_weight(),
                 labels,
                 lm_loss_multiplier,
+                torch_compile=torch_compile,
             )
             metrics_tracker = metrics_tracker + {"loss": loss}
 
@@ -272,6 +280,7 @@ def train(
         experiments_tracker=experiments_tracker,
         eval_steps=eval_steps,
         group_names=group_names,
+        torch_compile=args.distributed_args.torch_compile,
     )
 
     if eval_during_training:
@@ -322,6 +331,7 @@ def train(
             sync_every_gradient_accumulation_step=args.distributed_args.sync_every_gradient_accumulation_step,
             gradient_accumulation_steps=gradient_accumulation_steps,
             track_model_statistics=track_model_statistics,
+            torch_compile=args.distributed_args.torch_compile,
         )
 
         train_metrics_tracker = train_metrics_tracker + _train_metrics_tracker

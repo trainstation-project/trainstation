@@ -26,10 +26,13 @@ def _reference_loss(hidden_states: torch.Tensor, weight: torch.Tensor, labels: t
 
 
 # 15 tokens: one chunk, uneven chunks and more chunks than tokens
+@pytest.mark.parametrize("torch_compile", [False, True])
 @pytest.mark.parametrize("num_chunks", [1, 4, 8, 20])
-def test_chunked_loss_matches_the_loss_of_the_logits(num_chunks: int) -> None:
+def test_chunked_loss_matches_the_loss_of_the_logits(num_chunks: int, torch_compile: bool) -> None:
     hidden_states, weight, labels = _inputs()
-    loss = get_autoregressive_language_modeling_loss(hidden_states, weight, labels, num_chunks=num_chunks)
+    loss = get_autoregressive_language_modeling_loss(
+        hidden_states, weight, labels, num_chunks=num_chunks, torch_compile=torch_compile
+    )
     loss.backward()
 
     reference_hidden_states, reference_weight, _ = _inputs()
@@ -57,11 +60,37 @@ def test_chunked_loss_gradient_is_scaled_by_the_loss_multiplier() -> None:
     assert torch.allclose(weight.grad, reference_weight.grad)
 
 
-def test_chunked_loss_without_gradients() -> None:
+@pytest.mark.parametrize("torch_compile", [False, True])
+def test_chunked_loss_without_gradients(torch_compile: bool) -> None:
     hidden_states, weight, labels = _inputs(requires_grad=False)
 
     with torch.no_grad():
-        loss = get_autoregressive_language_modeling_loss(hidden_states, weight, labels, num_chunks=4)
+        loss = get_autoregressive_language_modeling_loss(
+            hidden_states, weight, labels, num_chunks=4, torch_compile=torch_compile
+        )
 
     assert torch.allclose(loss, _reference_loss(hidden_states, weight, labels))
     assert not loss.requires_grad
+
+
+def test_compiled_chunked_loss_in_bf16() -> None:
+    # the logits are bf16 (like with mixed precision training) and the cross entropy is computed in fp32
+    hidden_states, weight, labels = _inputs()
+    hidden_states = hidden_states.detach().bfloat16().requires_grad_()
+    weight = weight.detach().bfloat16().requires_grad_()
+
+    loss = get_autoregressive_language_modeling_loss(hidden_states, weight, labels, num_chunks=4, torch_compile=True)
+    loss.backward()
+
+    reference_hidden_states = hidden_states.detach().clone().requires_grad_()
+    reference_weight = weight.detach().clone().requires_grad_()
+    reference_loss = get_autoregressive_language_modeling_loss(
+        reference_hidden_states, reference_weight, labels, num_chunks=4
+    )
+    reference_loss.backward()
+
+    assert loss.dtype == torch.float32
+    assert hidden_states.grad.dtype == weight.grad.dtype == torch.bfloat16
+    torch.testing.assert_close(loss, reference_loss)
+    torch.testing.assert_close(hidden_states.grad, reference_hidden_states.grad)
+    torch.testing.assert_close(weight.grad, reference_weight.grad)
