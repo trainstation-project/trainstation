@@ -1,6 +1,8 @@
 import json
 import os
+import random
 
+import numpy as np
 import pytest
 import torch
 from torch.utils.cpp_extension import is_ninja_available
@@ -9,6 +11,7 @@ from tests.train_test import _get_losses, _run_pretraining, _training_config
 from trainstation.arguments import TrainingArgs, UnshardingArgs
 from trainstation.checkpointing import load_checkpoint_and_unshard
 from trainstation.checkpointing.lr_scheduler import _LRSchedulerSaver, _resume_learning_rate
+from trainstation.checkpointing.rng_state import _load_rng_state, _save_rng_state
 from trainstation.modeling_utils import get_model_container
 from trainstation.optimization import get_learning_rate, get_optimizer_container, get_scheduler_container
 
@@ -29,6 +32,21 @@ def _scheduler(args: TrainingArgs, optimizers):
 def _optimizers_and_schedulers(args: TrainingArgs):
     optimizers = get_optimizer_container(args.optimizer_args, get_model_container(args))
     return optimizers, _scheduler(args, optimizers)
+
+
+def _draw_random_numbers() -> tuple:
+    return random.random(), np.random.rand(), torch.rand(()).item()
+
+
+def test_rng_state_round_trip(tmp_path) -> None:
+    _save_rng_state(str(tmp_path))
+    expected = _draw_random_numbers()
+
+    # the RNGs moved on, loading rewinds them to the saved state
+    _draw_random_numbers()
+    _load_rng_state(str(tmp_path))
+
+    assert _draw_random_numbers() == expected
 
 
 def test_lr_scheduler_saver_round_trip(tmp_path) -> None:

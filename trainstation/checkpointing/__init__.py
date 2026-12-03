@@ -1,9 +1,7 @@
 import json
 import logging
 import os
-import random
 
-import numpy as np
 import torch
 import torch.distributed.checkpoint as dcp
 import torch.nn as nn
@@ -18,6 +16,7 @@ from trainstation.checkpointing.lr_scheduler import _get_lr_scheduler_path, _LRS
 from trainstation.checkpointing.model import _get_model_path, _ModelSaver
 from trainstation.checkpointing.model_optimizer import _get_model_optimizer_path, _ModelOptimizerSaver
 from trainstation.checkpointing.optimizer import _get_optimizer_path, _OptimizerSaver
+from trainstation.checkpointing.rng_state import _load_rng_state, _save_rng_state
 from trainstation.containers import ModelContainer
 from trainstation.data import ResumableDataLoader
 from trainstation.logging_utils import ExperimentsTracker, log_rank_0
@@ -78,16 +77,7 @@ def save_checkpoint(
 
     accelerator = Accelerator.get_accelerator()
 
-    rng_state = {
-        "random_rng_state": random.getstate(),
-        "np_rng_state": np.random.get_state(),
-        "torch_rng_state": torch.get_rng_state(),
-        # the CPU's RNG is the torch RNG
-        "accelerator_rng_state": None if accelerator == Accelerator.cpu else Accelerator.get_rng_state(),
-    }
-    rng_state_path = _get_rng_state_path(save_path)
-    os.makedirs(os.path.dirname(rng_state_path), exist_ok=True)
-    torch.save(rng_state, rng_state_path)
+    _save_rng_state(save_path)
 
     if train_dataloader is not None:
         dataloader_path = _get_dataloader_path(save_path)
@@ -217,13 +207,7 @@ def load_checkpoint_for_training(
             "states aren't loaded",
         )
     elif load_args.load_rng_state:
-        rng_state = torch.load(_get_rng_state_path(load_path), weights_only=False)
-        random.setstate(rng_state["random_rng_state"])
-        np.random.set_state(rng_state["np_rng_state"])
-        torch.set_rng_state(rng_state["torch_rng_state"])
-
-        if rng_state["accelerator_rng_state"] is not None:
-            Accelerator.set_rng_state(rng_state["accelerator_rng_state"])
+        _load_rng_state(load_path)
 
     if load_args.load_dataloader_state and train_dataloader is not None:
         train_dataloader.load_state_dict(torch.load(_get_dataloader_path(load_path), weights_only=False))
@@ -326,10 +310,6 @@ def _get_base_path(path: str, iteration: int) -> str:
 
 def _get_dataloader_path(path: str) -> str:
     return os.path.join(path, "dataloader", f"dataloader-{ProcessGroupManager.get_data_parallel_rank()}.pt")
-
-
-def _get_rng_state_path(path: str) -> str:
-    return os.path.join(path, "rng_state", f"rng_state-{ProcessGroupManager.get_global_rank()}.pt")
 
 
 def _get_latest_checkpointed_iterations_path(path: str) -> str:
