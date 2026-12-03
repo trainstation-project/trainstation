@@ -6,8 +6,15 @@ import pytest
 import torch
 from torch.utils.cpp_extension import is_ninja_available
 
-from trainstation.data.megatron.bin import get_bin_path
-from trainstation.data.megatron.blended_dataset import BlendedDataset
+from trainstation.data.megatron import (
+    BlendedDataset,
+    ConcatenatedDataset,
+    MMapIndexedDatasetBuilder,
+    compile_helpers,
+    get_bin_path,
+    get_idx_path,
+    normalize,
+)
 from trainstation.data.megatron.blended_megatron_dataset_builder import (
     _get_blend_from_list,
     _get_num_samples_per_prefix,
@@ -15,9 +22,6 @@ from trainstation.data.megatron.blended_megatron_dataset_builder import (
     _resolve_idx_path,
     build,
 )
-from trainstation.data.megatron.concatenated_dataset import ConcatenatedDataset
-from trainstation.data.megatron.indexed_dataset import MMapIndexedDatasetBuilder, get_idx_path
-from trainstation.data.megatron.utils import compile_helpers, normalize
 from trainstation.parallel import ProcessGroupManager
 
 

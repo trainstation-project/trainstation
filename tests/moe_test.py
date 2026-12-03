@@ -7,9 +7,7 @@ import torch.nn.functional as F
 from pydantic import ValidationError
 
 from trainstation.metrics import get_extra_metrics, reset_extra_metrics
-from trainstation.modeling_utils.activations import GLU, SiLU
-from trainstation.modeling_utils.linear import ParameterizedLinear
-from trainstation.modeling_utils.mlp_blocks import MLP, MoE, ParameterizedExperts
+from trainstation.modeling_utils import GLU, MLP, MoE, ParameterizedExperts, ParameterizedLinear, SiLU
 
 
 _HIDDEN_SIZE = 16

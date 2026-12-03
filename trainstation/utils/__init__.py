@@ -1,2 +1,3 @@
+from trainstation.utils.cpp_extension import compile_cpp_extension
 from trainstation.utils.mixed_precision import normalize_dtype_string, string_to_torch_dtype, torch_dtype_to_string
 from trainstation.utils.yaml import load_yaml

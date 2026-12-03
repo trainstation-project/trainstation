@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.fsdp import fully_shard
 
-from trainstation.modeling_utils.softplus_decay_gate import SoftplusDecayGate
+from trainstation.modeling_utils import SoftplusDecayGate
 
 
 def main() -> None:

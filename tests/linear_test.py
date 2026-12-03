@@ -4,7 +4,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils import ParameterizedLinear
 
 
 def test_linear_initializers() -> None:

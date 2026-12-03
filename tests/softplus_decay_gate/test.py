@@ -10,8 +10,7 @@ import torch
 import torch.nn.functional as F
 from pydantic import ValidationError
 
-from trainstation.modeling_utils.linear import ParameterizedLinear
-from trainstation.modeling_utils.softplus_decay_gate import SoftplusDecayGate
+from trainstation.modeling_utils import ParameterizedLinear, SoftplusDecayGate
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

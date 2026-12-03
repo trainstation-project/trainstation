@@ -6,11 +6,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import ValidationError
 
-from trainstation.arguments.base import BaseArgs
-from trainstation.modeling_utils.linear import ParameterizedLinear
-from trainstation.modeling_utils.normalization import (
+from trainstation.arguments import BaseArgs
+from trainstation.modeling_utils import (
     LayerNorm,
     Normalization,
+    ParameterizedLinear,
     PNorm,
     RMSNorm,
 )

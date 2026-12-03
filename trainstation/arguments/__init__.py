@@ -3,7 +3,7 @@ from typing import Any
 
 from pydantic import field_validator
 
-from trainstation.arguments.base import BaseArgs
+from trainstation.arguments.base import BaseArgs, Buildable, BuildableArgs
 from trainstation.enums import (
     ContextParallelLoadBalancerMethod,
     GradientCheckpointingMethod,

@@ -5,9 +5,7 @@ from torch.utils.cpp_extension import is_ninja_available
 
 from trainstation.arguments import TrainingArgs
 from trainstation.data import custom_iterator, get_next_batch, get_pretraining_dataloaders
-from trainstation.data.megatron import MegatronBatchSampler
-from trainstation.data.megatron.bin import get_bin_path
-from trainstation.data.megatron.indexed_dataset import MMapIndexedDatasetBuilder, get_idx_path
+from trainstation.data.megatron import MegatronBatchSampler, MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
 from trainstation.parallel import ProcessGroupManager
 
 

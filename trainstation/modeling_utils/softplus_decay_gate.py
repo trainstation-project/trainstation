@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments.base import Buildable, BuildableArgs
+from trainstation.arguments import Buildable, BuildableArgs
 from trainstation.modeling_utils.linear import ParameterizedLinear
 
 

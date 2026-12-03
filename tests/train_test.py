@@ -13,8 +13,7 @@ from torch.utils.cpp_extension import is_ninja_available
 from tests.utils import get_toy_transformer_config
 from trainstation.arguments import OptimizerArgs, TrainingArgs
 from trainstation.containers import ModelContainer
-from trainstation.data.megatron.bin import get_bin_path
-from trainstation.data.megatron.indexed_dataset import MMapIndexedDatasetBuilder, get_idx_path
+from trainstation.data.megatron import MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
 from trainstation.enums import LRDecaySchedule
 from trainstation.logging_utils import MetricsTrackingDict
 from trainstation.modeling_utils import (
@@ -24,11 +23,11 @@ from trainstation.modeling_utils import (
     get_model_container,
 )
 from trainstation.optimization import (
+    CosineScheduler,
     get_learning_rate,
     get_optimizer_container,
     get_scheduler_container,
 )
-from trainstation.optimization.lr_scheduler import CosineScheduler
 from trainstation.parallel import ProcessGroupManager
 from trainstation.utils import load_yaml
 

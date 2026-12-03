@@ -4,8 +4,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.modeling_utils.embedding import ParameterizedEmbedding
-from trainstation.modeling_utils.lm_head import LMHead
+from trainstation.modeling_utils import LMHead, ParameterizedEmbedding
 
 
 def test_embedding_initializer() -> None:

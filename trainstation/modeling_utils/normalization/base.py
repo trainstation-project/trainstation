@@ -1,4 +1,4 @@
-from trainstation.arguments.base import BuildableArgs
+from trainstation.arguments import BuildableArgs
 
 
 class Normalization:

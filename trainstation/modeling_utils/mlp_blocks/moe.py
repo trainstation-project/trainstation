@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from pydantic import Field
 from torch.distributed._functional_collectives import all_reduce
 
-from trainstation.arguments.base import Buildable, BuildableArgs
+from trainstation.arguments import Buildable, BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
 from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, sigmoid

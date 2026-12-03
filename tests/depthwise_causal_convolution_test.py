@@ -6,8 +6,7 @@ import torch.nn as nn
 from pydantic import ValidationError
 from torch.testing import assert_close
 
-from trainstation.modeling_utils.activations import GELU, GLU, SiLU
-from trainstation.modeling_utils.depthwise_causal_convolution import DepthwiseCausalConvolution
+from trainstation.modeling_utils import GELU, GLU, DepthwiseCausalConvolution, SiLU
 
 
 _ACTIVATIONS = {"silu": SiLU.Config(), "gelu": GELU.Config()}
