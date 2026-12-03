@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 from trainstation.arguments import Buildable, BuildableArgs
 from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
 class SoftplusDecayGate(nn.Module, Buildable):
@@ -85,3 +86,6 @@ class SoftplusDecayGate(nn.Module, Buildable):
         dt = self.dt_bias.uniform_(math.log(config.dt_init_min), math.log(config.dt_init_max))
         dt.exp_().clamp_(min=config.dt_init_floor)
         dt.add_(torch.log(-torch.expm1(-dt)))
+
+        mark_parameter_as_initialized(self.A_log)
+        mark_parameter_as_initialized(self.dt_bias)

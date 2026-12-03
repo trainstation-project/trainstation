@@ -7,6 +7,7 @@ import torch.nn as nn
 
 from trainstation.arguments import Buildable
 from trainstation.modeling_utils.normalization.base import Normalization
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
 class LayerNorm(nn.LayerNorm, Buildable):
@@ -29,3 +30,6 @@ class LayerNorm(nn.LayerNorm, Buildable):
 
         if self.bias is not None:
             self.config.bias_initializer(self.bias)
+
+        mark_parameter_as_initialized(self.weight)
+        mark_parameter_as_initialized(self.bias)

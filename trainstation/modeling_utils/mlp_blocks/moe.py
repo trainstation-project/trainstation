@@ -17,6 +17,7 @@ from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 from trainstation.parallel import ProcessGroupManager
 
 
@@ -70,6 +71,9 @@ class ParameterizedExperts(nn.Module, Buildable):
 
         if self.bias is not None:
             self.config.bias_initializer(self.bias)
+
+        mark_parameter_as_initialized(self.weight)
+        mark_parameter_as_initialized(self.bias)
 
     def extra_repr(self) -> str:
         return "num_experts={}, in_features={}, out_features={}".format(

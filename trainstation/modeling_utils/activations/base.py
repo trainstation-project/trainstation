@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
 class Activation:
@@ -201,6 +202,7 @@ class PReLU(nn.PReLU, Buildable):
     @torch.no_grad()
     def reset_parameters(self) -> None:
         self.config.weight_initializer(self.weight)
+        mark_parameter_as_initialized(self.weight)
 
 
 class ReLU6(nn.ReLU6, Buildable):

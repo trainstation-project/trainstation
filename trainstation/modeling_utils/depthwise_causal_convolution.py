@@ -11,6 +11,7 @@ from pydantic import Field
 
 from trainstation.arguments import Buildable, BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
 def _apply_mask_to_padding_states(x: torch.Tensor, attention_mask: torch.Tensor | None) -> torch.Tensor:
@@ -141,3 +142,6 @@ class DepthwiseCausalConvolution(nn.Conv1d, Buildable):
 
         if self.bias is not None:
             self.config.bias_initializer(self.bias)
+
+        mark_parameter_as_initialized(self.weight)
+        mark_parameter_as_initialized(self.bias)
