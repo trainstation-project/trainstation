@@ -61,13 +61,19 @@ def train_step(
     # gradient accumulation steps and the data parallel ranks), FSDP sums the gradients across the ranks
     batches = [get_input_ids_and_labels(get_next_batch(train_dataloader)) for _ in range(gradient_accumulation_steps)]
     lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
+    aux_loss_multiplier = 1 / (gradient_accumulation_steps * ProcessGroupManager.get_data_parallel_world_size())
 
     for step, (input_ids, labels) in enumerate(batches):
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        loss = get_autoregressive_language_modeling_loss(model(input_ids), labels, lm_loss_multiplier)
-        loss.backward()
+        output = model(input_ids)
+        loss = get_autoregressive_language_modeling_loss(output.logits, labels, lm_loss_multiplier)
+
+        # the MoE losses are means over the micro batch, averaged across the gradient accumulation steps and the data
+        # parallel ranks (FSDP sums the gradients across the ranks)
+        aux_loss = output.extra_metrics.aggregate_loss() * aux_loss_multiplier
+        (loss + aux_loss).backward()
 
         with torch.inference_mode():
             train_metrics_tracker = train_metrics_tracker + {"loss": loss.detach()}
@@ -180,7 +186,7 @@ def evaluate(
 
         metrics_tracker = MetricsTrackingDict({})
         for input_ids, labels in batches:
-            loss = get_autoregressive_language_modeling_loss(model(input_ids), labels, lm_loss_multiplier)
+            loss = get_autoregressive_language_modeling_loss(model(input_ids).logits, labels, lm_loss_multiplier)
             metrics_tracker = metrics_tracker + {"loss": loss}
 
         metrics_tracker = metrics_tracker.all_reduce(average=False)

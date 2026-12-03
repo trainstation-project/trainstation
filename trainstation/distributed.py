@@ -55,8 +55,9 @@ def wrap_model_container_for_distributed_training(
     them like DDP) so parameters and gradients are always DTensors
 
     like torchtitan, every block in `model.blocks` is sharded separately so its parameters are gathered (and freed)
-    on their own, the embedding is a separate unit and the final norm with the lm head is another one, ZeRO-3 frees
-    the gathered parameters after forward, ZeRO-2 keeps them till backward
+    on their own, the embedding is a separate unit and the final norm with the lm head is another one (with a tied lm
+    head, the embedding and the final norm are left to the root unit), ZeRO-3 frees the gathered parameters after
+    forward, ZeRO-2 keeps them till backward
 
     only data parallel training is supported at the moment, tensor and pipeline parallel need the model wrappers
 
@@ -129,26 +130,34 @@ def wrap_model_container_for_distributed_training(
         if not efficient_initialization:
             model = model.to(device)
 
-        fully_shard(
-            model.embedding,
-            shard_placement_fn=sharding_function,
-            reshard_after_forward=stage == 3,
-            **fsdp_kwargs,
-        )
+        # a tied LM head uses the embedding's weight at the end of the forward, so the embedding stays with the root
+        # unit (gathered for the whole forward) instead of being resharded right after its own forward
+        is_lm_head_tied = not hasattr(model, "lm_head")
+
+        if not is_lm_head_tied:
+            fully_shard(
+                model.embedding,
+                shard_placement_fn=sharding_function,
+                reshard_after_forward=stage == 3,
+                **fsdp_kwargs,
+            )
 
         for block in model.blocks:
             fully_shard(block, shard_placement_fn=sharding_function, reshard_after_forward=stage == 3, **fsdp_kwargs)
 
-        # the last unit is never resharded after forward since backward starts with it and would gather it right back
-        fully_shard(
-            [model.norm, model.lm_head],
-            shard_placement_fn=sharding_function,
-            reshard_after_forward=False,
-            **fsdp_kwargs,
-        )
+        if not is_lm_head_tied:
+            # the last unit is never resharded after forward since backward starts with it and would gather it right
+            # back
+            fully_shard(
+                [model.norm, model.lm_head],
+                shard_placement_fn=sharding_function,
+                reshard_after_forward=False,
+                **fsdp_kwargs,
+            )
 
-        # the root has no parameters left, it only drives the forward / backward hooks of the units
-        fully_shard(model, reshard_after_forward=stage == 3, **fsdp_kwargs)
+        # the root drives the forward / backward hooks of the units, with a tied LM head it also holds the embedding
+        # and the last norm
+        fully_shard(model, shard_placement_fn=sharding_function, reshard_after_forward=stage == 3, **fsdp_kwargs)
 
         # the loss is normalized by the global number of tokens, so FSDP should sum (not average) the gradients,
         # forcing a plain sum avoids PREMUL_SUM (unsupported by gloo) and post-scaling by 1 is skipped

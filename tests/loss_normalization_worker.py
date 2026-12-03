@@ -8,11 +8,11 @@ import torch
 from torch.distributed.fsdp import FSDPModule
 from torch.distributed.tensor import DTensor
 
+from tests.utils import get_toy_transformer
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
 from trainstation.distributed import wrap_model_container_for_distributed_training
 from trainstation.loss import IGNORE_INDEX, get_autoregressive_language_modeling_loss, get_global_num_tokens
-from trainstation.models import MLP
 from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import clip_grad_norm_
 
@@ -25,7 +25,7 @@ rank = ProcessGroupManager.get_data_parallel_rank()
 world_size = ProcessGroupManager.get_data_parallel_world_size()
 
 torch.manual_seed(0)
-model = MLP(vocab_size=_VOCAB_SIZE, hidden_size=8, intermediate_size=16, num_layers=2)
+model = get_toy_transformer(vocab_size=_VOCAB_SIZE)
 reference = copy.deepcopy(model)
 
 # 2 sequences per rank, rank 0 trains on 2 tokens while the other ranks train on every token
@@ -34,7 +34,7 @@ labels = torch.randint(0, _VOCAB_SIZE, (2 * world_size, 6))
 labels[:2].view(-1)[2:] = IGNORE_INDEX
 
 args = TrainingArgs(
-    model_args={"pretrained_config": {"model_type": "mlp"}},
+    model_args={"pretrained_config": {"model_type": "transformer"}},
     optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
     datasets=[{"class_name": "MegatronDataset"}],
     save_args={"save_path": "unused", "save_interval": 1},
@@ -59,12 +59,12 @@ for module in model_container[0].modules():
 local_input_ids, local_labels = input_ids[2 * rank : 2 * rank + 2], labels[2 * rank : 2 * rank + 2]
 lm_loss_multiplier = 1 / get_global_num_tokens([local_labels])
 get_autoregressive_language_modeling_loss(
-    model_container[0](local_input_ids), local_labels, lm_loss_multiplier
+    model_container[0](local_input_ids).logits, local_labels, lm_loss_multiplier
 ).backward()
 grad_norm = clip_grad_norm_(model_container, None)
 
 reference_loss = (
-    get_autoregressive_language_modeling_loss(reference(input_ids), labels) / (labels != IGNORE_INDEX).sum()
+    get_autoregressive_language_modeling_loss(reference(input_ids).logits, labels) / (labels != IGNORE_INDEX).sum()
 )
 reference_loss.backward()
 reference_grad_norm = torch.nn.utils.get_total_norm([param.grad for param in reference.parameters()])
