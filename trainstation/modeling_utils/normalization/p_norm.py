@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Literal
-
 import torch
 import torch.nn.functional as F
 
@@ -10,7 +8,6 @@ from trainstation.modeling_utils.normalization.rmsnorm import RMSNorm
 
 class PNorm(RMSNorm):
     class Config(RMSNorm.Config):
-        normalization_type: Literal["p_norm"] = "p_norm"
         p: int
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

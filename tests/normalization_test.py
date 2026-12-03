@@ -4,11 +4,13 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from pydantic import TypeAdapter
+from pydantic import ValidationError
 
+from trainstation.arguments.base import BaseArgs
+from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.normalization import (
     LayerNorm,
-    NormalizationConfig,
+    Normalization,
     PNorm,
     RMSNorm,
 )
@@ -80,21 +82,43 @@ def test_normalization_initializers() -> None:
     assert torch.equal(norm.bias, torch.full((8,), 0.1))
 
 
+class _Mixer(BaseArgs):
+    norm: Normalization.Config | None
+
+
 @pytest.mark.parametrize(
     "config,normalization_class",
     [
-        ({"normalization_type": "layernorm", "normalized_shape": 8}, LayerNorm),
-        ({"normalization_type": "rmsnorm", "normalized_shape": 8}, RMSNorm),
-        ({"normalization_type": "p_norm", "normalized_shape": 8, "p": 2}, PNorm),
+        ({"type": "LayerNorm", "normalized_shape": 8}, LayerNorm),
+        ({"type": "RMSNorm", "normalized_shape": 8}, RMSNorm),
+        ({"type": "PNorm", "normalized_shape": 8, "p": 2}, PNorm),
     ],
 )
-def test_normalization_config_builds_the_selected_normalization(
-    config: dict, normalization_class: type[nn.Module]
-) -> None:
-    norm = TypeAdapter(NormalizationConfig).validate_python(config)()
+def test_normalization_config_picked_by_type(config: dict, normalization_class: type[nn.Module]) -> None:
+    mixer = _Mixer(norm=config)
+    assert type(mixer.norm) is normalization_class.Config
 
     # PNorm's config subclasses RMSNorm's, calling it still builds a PNorm
-    assert type(norm) is normalization_class
+    assert type(mixer.norm()) is normalization_class
+
+    # dumping adds the type, so the dump loads back to the same config
+    assert mixer.model_dump()["norm"]["type"] == normalization_class.__name__
+    assert _Mixer(**mixer.model_dump()) == mixer
+
+
+def test_normalization_config_object() -> None:
+    # a config object is kept as is (like torchtitan's configs written in Python)
+    config = PNorm.Config(normalized_shape=8, p=3)
+    assert _Mixer(norm=config).norm is config
+
+
+@pytest.mark.parametrize(
+    "type_name,match",
+    [("BatchNorm", "unexpected type"), (ParameterizedLinear.__name__, "is not a Normalization.Config")],
+)
+def test_normalization_config_rejects_other_types(type_name: str, match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        _Mixer(norm={"type": type_name, "normalized_shape": 8})
 
 
 def test_normalization_efficient_initialization() -> None:

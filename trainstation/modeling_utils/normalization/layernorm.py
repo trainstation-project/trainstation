@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-from typing import Callable, Literal
+from typing import Callable
 
 import torch
 import torch.nn as nn
 
-from trainstation.arguments.base import Buildable, BuildableArgs
+from trainstation.arguments.base import Buildable
+from trainstation.modeling_utils.normalization.base import Normalization
 
 
 class LayerNorm(nn.LayerNorm, Buildable):
-    class Config(BuildableArgs):
-        normalization_type: Literal["layernorm"] = "layernorm"
-        normalized_shape: int
-        eps: float = 1e-5
+    class Config(Normalization.Config):
         elementwise_affine: bool = True
         bias: bool = True
         weight_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.ones_

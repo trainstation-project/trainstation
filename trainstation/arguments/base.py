@@ -1,16 +1,28 @@
+from __future__ import annotations
+
 import logging
 from contextlib import contextmanager
 from copy import deepcopy
 from enum import Enum
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_serializer, model_validator
 
 from trainstation.logging_utils import log_rank_0
 
 
 class BaseArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    def model_dump(self, **kwargs) -> dict[str, Any]:
+        # a field typed with a base config can hold a subclass config, dump all of its fields (pydantic dumps only
+        # the fields of the annotated class by default)
+        kwargs.setdefault("serialize_as_any", True)
+        return super().model_dump(**kwargs)
+
+    def model_dump_json(self, **kwargs) -> str:
+        kwargs.setdefault("serialize_as_any", True)
+        return super().model_dump_json(**kwargs)
 
     def to_dict(self) -> dict:
         copied = deepcopy(self)
@@ -90,11 +102,19 @@ class BaseArgs(BaseModel):
         log_rank_0(logging.INFO, "-------------------- end of arguments ---------------------")
 
 
+# the configs of the `Buildable` classes, by the name of the class, to pick the config class of a `type` key
+_BUILDABLE_CONFIGS: dict[str, type[BuildableArgs]] = {}
+
+
 class BuildableArgs(BaseArgs):
     """config of a component, defined as the nested `Config` of the component's class (which subclasses `Buildable`)
 
     calling the config constructs the component as `owner(config=self, **kwargs)`, the kwargs are runtime values that
     aren't part of the configuration (like the sizes and the initialization of the parent model)
+
+    configs of different components can share a base config (e.g. `PNorm.Config` subclasses `RMSNorm.Config`, both
+    subclass `Normalization.Config`), a field typed with the base accepts any of them: a config object as is, or data
+    (from YAML) with a `type` key naming the component (`{"type": "PNorm", ...}`), dumping a config adds the key
     """
 
     _owner: ClassVar[type | None] = None
@@ -107,6 +127,29 @@ class BuildableArgs(BaseArgs):
 
         return self._owner(config=self, **kwargs)
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _validate_as_type(cls, data: Any, handler: Any) -> BuildableArgs:
+        if not isinstance(data, dict) or "type" not in data:
+            return handler(data)
+
+        data = dict(data)
+        name = data.pop("type")
+
+        config_class = _BUILDABLE_CONFIGS.get(name)
+        if config_class is None:
+            raise ValueError(f"unexpected type ({name}), expected one of {sorted(_BUILDABLE_CONFIGS)}")
+
+        if not issubclass(config_class, cls):
+            raise ValueError(f"type ({name}) is not a {cls.__qualname__}")
+
+        return handler(data) if config_class is cls else config_class.model_validate(data)
+
+    @model_serializer(mode="wrap")
+    def _serialize_with_type(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        return data if self._owner is None else {"type": self._owner.__name__, **data}
+
 
 class Buildable:
     """mixin for a component configured by a nested `Config(BuildableArgs)`, makes calling the config construct it,
@@ -116,6 +159,15 @@ class Buildable:
         super().__init_subclass__(**kwargs)
 
         config_class = cls.__dict__.get("Config")
-        if config_class is not None:
-            assert issubclass(config_class, BuildableArgs), f"{cls.__name__}.Config should subclass BuildableArgs"
-            config_class._owner = cls
+        if config_class is None:
+            return
+
+        assert issubclass(config_class, BuildableArgs), f"{cls.__name__}.Config should subclass BuildableArgs"
+        config_class._owner = cls
+
+        # the same class can be defined again (e.g. in a test), different classes can't share a name
+        registered = _BUILDABLE_CONFIGS.get(cls.__name__)
+        if registered is not None and registered._owner.__qualname__ != cls.__qualname__:
+            raise ValueError(f"{cls.__name__} is already a Buildable ({registered._owner.__module__})")
+
+        _BUILDABLE_CONFIGS[cls.__name__] = config_class
