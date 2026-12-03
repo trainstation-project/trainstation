@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from trainstation.arguments.base import Buildable, BuildableArgs
+from trainstation.generation_cache import GenerationCache
+from trainstation.metrics import ExtraMetrics, get_extra_metrics, reset_extra_metrics
+from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, resolve_attention_and_position_info
+from trainstation.modeling_utils.dropout import Dropout
+from trainstation.modeling_utils.embedding import ParameterizedEmbedding
+from trainstation.modeling_utils.lm_head import LMHead
+from trainstation.modeling_utils.mlp_blocks import MLPBlockConfig, MoE
+from trainstation.modeling_utils.normalization import Normalization
+from trainstation.modeling_utils.position_embedding import PositionInfo, RoPE, YaRNScaledRoPE
+from trainstation.modeling_utils.sequence_mixer_blocks import SoftmaxAttention
+
+
+@dataclass
+class CausalLMOutputWithPast:
+    loss: torch.Tensor | None = None
+    extra_metrics: ExtraMetrics | None = None
+    logits: torch.Tensor | None = None
+    cache_params: tuple[tuple[torch.Tensor]] | None = None
+    last_hidden_state: torch.Tensor | None = None
+
+
+class TransformerBlock(nn.Module, Buildable):
+    class Config(BuildableArgs):
+        # pre-norm of the sequence mixer and the sequence mixer
+        sequence_mixer_norm: Normalization.Config
+        sequence_mixer: SoftmaxAttention.Config
+        # pre-norm of the MLP block and the MLP block (an MLP or a MoE)
+        mlp_block_norm: Normalization.Config
+        mlp_block: MLPBlockConfig
+        # multiplier of the sequence mixer and MLP block outputs before they are added to the residual
+        m_residual: float | None = None
+
+        def model_post_init(self, __context: Any) -> None:
+            hidden_size = self.get_hidden_size()
+
+            assert (
+                self.sequence_mixer_norm.normalized_shape == hidden_size
+            ), "sequence_mixer_norm should be of the sequence mixer's input size"
+            assert (
+                self.mlp_block_norm.normalized_shape == hidden_size
+            ), "mlp_block_norm should be of the sequence mixer's input size"
+
+            mlp_block_input_size = (
+                self.mlp_block.router.in_features
+                if isinstance(self.mlp_block, MoE.Config)
+                else self.mlp_block.up_projection.in_features
+            )
+            assert mlp_block_input_size == hidden_size, "the mlp_block should take the sequence mixer's input size"
+
+        def get_hidden_size(self) -> int:
+            return self.sequence_mixer.input_projection.in_features
+
+    def __init__(self, config: Config, layer_idx: int) -> TransformerBlock:
+        super().__init__()
+
+        self.config = config
+        self.layer_idx = layer_idx
+        self.m_residual = config.m_residual
+
+        assert config.sequence_mixer.layer_idx in (None, layer_idx), "the sequence mixer is of another layer"
+
+        self.sequence_mixer_norm = config.sequence_mixer_norm()
+        # the layer index picks the layer's state in the generation cache, the config can be shared by every block
+        self.sequence_mixer = config.sequence_mixer.model_copy(update={"layer_idx": layer_idx})()
+        self.mlp_block_norm = config.mlp_block_norm()
+        # the layer index names the router metrics of a MoE
+        self.mlp_block = (
+            config.mlp_block(layer_idx=layer_idx) if isinstance(config.mlp_block, MoE.Config) else config.mlp_block()
+        )
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cache_params: GenerationCache | None = None,
+        attention_mask_info: AttentionMaskInfo | None = None,
+        position_info: PositionInfo | None = None,
+    ) -> torch.Tensor:
+        """
+        Args:
+            x (torch.Tensor): input of shape (batch_size, sequence_length, hidden_size)
+            cache_params (GenerationCache | None): generation cache, updated in place
+            attention_mask_info (AttentionMaskInfo | None): padding mask
+            position_info (PositionInfo | None): position ids and the RoPE cos / sin
+
+        Returns:
+            torch.Tensor: output of shape (batch_size, sequence_length, hidden_size)
+        """
+
+        r = x
+        x = self.sequence_mixer_norm(x)
+        x = self.sequence_mixer(
+            x, cache_params=cache_params, attention_mask_info=attention_mask_info, position_info=position_info
+        )
+
+        if self.m_residual is not None:
+            x = x * self.m_residual
+
+        x = x + r
+
+        r = x
+        x = self.mlp_block_norm(x)
+        x = self.mlp_block(x)
+
+        if self.m_residual is not None:
+            x = x * self.m_residual
+
+        x = x + r
+
+        return x
+
+
+class Transformer(nn.Module, Buildable):
+    class Config(BuildableArgs):
+        # token embedding
+        embedding: ParameterizedEmbedding.Config
+        # learned absolute position embedding, None to have none (with RoPE in the attention for example)
+        position_embedding: ParameterizedEmbedding.Config | None = None
+        embedding_dropout: float = 0
+        # multiplier of the embedding output
+        m_emb: float | None = None
+        blocks: list[TransformerBlock.Config]
+        # norm of the last block's output
+        norm: Normalization.Config
+        # None ties the LM head to the token embedding
+        lm_head: LMHead.Config | None = None
+        # the logits are divided by `m_width`
+        m_width: float | None = None
+        # positions the RoPE cos / sin are precomputed for, longer sequences grow the cache
+        max_position_embeddings: int = 4096
+        # needed when an attention uses RoPE
+        rope_theta: float | None = None
+        # YaRN scaling of RoPE: `factor` and `original_max_position_embeddings`
+        rope_scaling: dict | None = None
+
+        def model_post_init(self, __context: Any) -> None:
+            vocab_size = self.embedding.num_embeddings
+            hidden_size = self.embedding.embedding_dim
+
+            assert len(self.blocks) > 0, "the transformer needs a block"
+
+            for i, block in enumerate(self.blocks):
+                assert block.get_hidden_size() == hidden_size, f"block {i} should take the embedding size"
+
+            assert self.norm.normalized_shape == hidden_size, "norm should be of the embedding size"
+
+            if self.position_embedding is not None:
+                assert (
+                    self.position_embedding.embedding_dim == hidden_size
+                ), "position_embedding should be of the embedding size"
+
+            if self.lm_head is not None:
+                assert self.lm_head.num_embeddings == vocab_size, "lm_head should output the vocabulary"
+                assert self.lm_head.embedding_dim == hidden_size, "lm_head should take the embedding size"
+
+            rope_head_dims = {
+                block.sequence_mixer.get_head_dim() for block in self.blocks if block.sequence_mixer.use_rope
+            }
+
+            if len(rope_head_dims) > 0:
+                assert self.rope_theta is not None, "rope_theta is needed since an attention uses RoPE"
+                assert len(rope_head_dims) == 1, "every attention using RoPE should have the same head_dim"
+
+            if self.rope_scaling is not None:
+                assert set(self.rope_scaling) == {
+                    "factor",
+                    "original_max_position_embeddings",
+                }, "rope_scaling should have `factor` and `original_max_position_embeddings`"
+
+        def get_rope_dim(self) -> int | None:
+            for block in self.blocks:
+                if block.sequence_mixer.use_rope:
+                    return block.sequence_mixer.get_head_dim()
+
+            return None
+
+    def __init__(self, config: Config) -> Transformer:
+        super().__init__()
+
+        self.config = config
+        self.m_emb = config.m_emb
+        self.m_width = config.m_width
+
+        self.embedding = config.embedding()
+        if config.position_embedding is not None:
+            self.position_embedding = config.position_embedding()
+
+        self.embedding_dropout = Dropout(config.embedding_dropout)
+
+        self.blocks = nn.ModuleList([block(layer_idx=i) for i, block in enumerate(config.blocks)])
+        self.norm = config.norm()
+
+        if config.lm_head is not None:
+            self.lm_head = config.lm_head()
+
+        rope_dim = config.get_rope_dim()
+        if rope_dim is not None:
+            if config.rope_scaling is None:
+                self.rope = RoPE(
+                    rope_dim, max_position_embeddings=config.max_position_embeddings, base=config.rope_theta
+                )
+            else:
+                self.rope = YaRNScaledRoPE(
+                    rope_dim,
+                    max_position_embeddings=config.max_position_embeddings,
+                    base=config.rope_theta,
+                    scale=config.rope_scaling["factor"],
+                    original_max_position_embeddings=config.rope_scaling["original_max_position_embeddings"],
+                )
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        cache_params: GenerationCache | None = None,
+        attention_mask_info: AttentionMaskInfo | None = None,
+        position_info: PositionInfo | None = None,
+    ) -> CausalLMOutputWithPast:
+        """
+        Args:
+            input_ids (torch.Tensor): token ids of shape (batch_size, sequence_length)
+            cache_params (GenerationCache | None): generation cache, updated in place
+            attention_mask_info (AttentionMaskInfo | None): padding mask of shape (batch_size, key_length)
+            position_info (PositionInfo | None): position ids, computed from the padding mask and the cache if None
+
+        Returns:
+            CausalLMOutputWithPast: logits of shape (batch_size, sequence_length, vocab_size), the cache and the
+                extra metrics (the MoE losses)
+        """
+
+        attention_mask_info, position_info = resolve_attention_and_position_info(attention_mask_info, position_info)
+
+        reset_extra_metrics()
+
+        past_length = 0 if cache_params is None else cache_params.get_seq_length()
+        query_length = input_ids.size(1)
+        key_length = past_length + query_length
+
+        position_info.reset_parameters(
+            attention_mask=attention_mask_info.attention_mask,
+            past_length=past_length,
+            query_length=query_length,
+            key_length=key_length,
+            device=input_ids.device,
+        )
+
+        x = self.embedding(input_ids)
+
+        if self.config.position_embedding is not None:
+            x = x + self.position_embedding(position_info.position_ids)
+
+        x = self.embedding_dropout(x)
+
+        if self.m_emb is not None:
+            x = x * self.m_emb
+
+        if hasattr(self, "rope"):
+            cos, sin = self.rope(key_length)
+            position_info.rope_cos_sin = (cos[position_info.position_ids], sin[position_info.position_ids])
+
+        for block in self.blocks:
+            x = block(
+                x, cache_params=cache_params, attention_mask_info=attention_mask_info, position_info=position_info
+            )
+
+        x = self.norm(x)
+
+        # a tied LM head is the token embedding's weight
+        logits = F.linear(x, self.embedding.weight) if self.config.lm_head is None else self.lm_head(x)
+
+        if self.m_width is not None:
+            logits = logits / self.m_width
+
+        return CausalLMOutputWithPast(
+            logits=logits, cache_params=cache_params, extra_metrics=get_extra_metrics(), last_hidden_state=x
+        )

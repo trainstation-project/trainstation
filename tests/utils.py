@@ -1,0 +1,74 @@
+import pytest
+import torch
+
+from trainstation.models import Transformer
+
+
+_DEFAULT_TOLERANCES = {
+    torch.float32: dict(atol=1e-5, rtol=1e-5),
+    torch.float16: dict(atol=1e-2, rtol=1e-2),
+    torch.bfloat16: dict(atol=1e-2, rtol=1e-2),
+}
+
+
+def skip_test_if_device_unavailable(device: torch.device) -> None:
+    if device.type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("skipping test because cuda is unavailable")
+
+
+def assert_equal_tensors(x: torch.Tensor, y: torch.Tensor, exact_match: bool, **kwargs) -> None:
+    """compares x and y; pass exact_match=True to require bitwise equality, otherwise falls back to
+    a per-dtype default tolerance that can be overridden per call with atol_<dtype>/rtol_<dtype>
+    kwargs (e.g. atol_bfloat16=1e-2)."""
+
+    if exact_match:
+        assert torch.equal(x, y)
+        return
+
+    dtype_name = str(x.dtype).rsplit(".", 1)[-1]
+    defaults = _DEFAULT_TOLERANCES[x.dtype]
+
+    atol = kwargs.get(f"atol_{dtype_name}", defaults["atol"])
+    rtol = kwargs.get(f"rtol_{dtype_name}", defaults["rtol"])
+
+    torch.testing.assert_close(x, y, atol=atol, rtol=rtol)
+
+
+def get_toy_transformer_config(vocab_size: int, hidden_size: int = 16, num_layers: int = 2) -> dict:
+    """a small transformer config (`pretrained_config` with `model_type`), every value is plain data so it can be
+    written to a YAML config"""
+
+    norm = {"type": "RMSNorm", "normalized_shape": hidden_size}
+    block = {
+        "sequence_mixer_norm": norm,
+        # 4 query and 2 key / value heads
+        "sequence_mixer": {
+            "input_projection": {"in_features": hidden_size, "out_features": 2 * hidden_size, "bias": False},
+            "output_projection": {"in_features": hidden_size, "out_features": hidden_size, "bias": False},
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+        },
+        "mlp_block_norm": norm,
+        "mlp_block": {
+            "mlp_type": "MLP",
+            "up_projection": {"in_features": hidden_size, "out_features": 4 * hidden_size, "bias": False},
+            "down_projection": {"in_features": 2 * hidden_size, "out_features": hidden_size, "bias": False},
+            "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
+        },
+    }
+
+    return {
+        "model_type": "transformer",
+        "embedding": {"num_embeddings": vocab_size, "embedding_dim": hidden_size},
+        "blocks": [block] * num_layers,
+        "norm": norm,
+        "max_position_embeddings": 64,
+        "rope_theta": 10000,
+    }
+
+
+def get_toy_transformer(vocab_size: int, hidden_size: int = 16, num_layers: int = 2) -> Transformer:
+    config = get_toy_transformer_config(vocab_size, hidden_size, num_layers)
+    config.pop("model_type")
+
+    return Transformer.Config(**config)()

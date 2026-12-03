@@ -4,12 +4,13 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from trainstation.modeling_utils.activations import GELU, GLU, SiLU
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks import (
     MLP,
+    MLPBlockConfig,
     interleave_up_gate_tensor_for_mlp,
     split_up_gate_tensor_for_mlp,
 )
@@ -89,3 +90,16 @@ def test_glu_interleaving_round_trip() -> None:
         torch.equal(a, b)
         for a, b in zip(split_up_gate_tensor_for_mlp(interleave_up_gate_tensor_for_mlp(up, gate)), (up, gate))
     )
+
+
+def test_mlp_block_config_picked_by_mlp_type() -> None:
+    config = TypeAdapter(MLPBlockConfig).validate_python(
+        {
+            "mlp_type": "MLP",
+            "up_projection": {"in_features": _HIDDEN_SIZE, "out_features": 16},
+            "down_projection": {"in_features": 8, "out_features": _HIDDEN_SIZE},
+            "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
+        }
+    )
+
+    assert type(config()) is MLP

@@ -10,6 +10,7 @@ import torch
 import yaml
 from torch.utils.cpp_extension import is_ninja_available
 
+from tests.utils import get_toy_transformer_config
 from trainstation.arguments import OptimizerArgs, TrainingArgs
 from trainstation.containers import ModelContainer
 from trainstation.data.megatron.bin import get_bin_path
@@ -17,7 +18,7 @@ from trainstation.data.megatron.indexed_dataset import MMapIndexedDatasetBuilder
 from trainstation.enums import LRDecaySchedule
 from trainstation.logging_utils import MetricsTrackingDict
 from trainstation.loss import get_autoregressive_language_modeling_loss, get_input_ids_and_labels
-from trainstation.models import MLP, get_model_container
+from trainstation.models import Transformer, get_model_container
 from trainstation.optimization import (
     get_learning_rate,
     get_optimizer_container,
@@ -31,31 +32,6 @@ from trainstation.utils import load_yaml
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _VOCAB_SIZE = 16
-_MLP_CONFIG = {
-    "model_type": "mlp",
-    "vocab_size": _VOCAB_SIZE,
-    "hidden_size": 16,
-    "intermediate_size": 32,
-    "num_layers": 2,
-}
-
-
-# model
-
-
-def test_mlp_maps_input_ids_to_logits() -> None:
-    model = MLP(vocab_size=_VOCAB_SIZE, hidden_size=8, intermediate_size=16, num_layers=1)
-    logits = model(torch.randint(0, _VOCAB_SIZE, (2, 5)))
-
-    assert logits.shape == (2, 5, _VOCAB_SIZE)
-
-
-def test_mlp_processes_every_token_independently() -> None:
-    model = MLP(vocab_size=_VOCAB_SIZE, hidden_size=8, intermediate_size=16, num_layers=1)
-    input_ids = torch.randint(0, _VOCAB_SIZE, (1, 5))
-
-    assert torch.allclose(model(input_ids)[:, 2], model(input_ids[:, 2:3])[:, 0])
-
 
 # loss
 
@@ -90,14 +66,15 @@ def test_uniform_logits_give_log_vocab_size_loss() -> None:
     assert loss.item() == pytest.approx(math.log(_VOCAB_SIZE))
 
 
-def test_get_model_container_only_supports_mlp() -> None:
+def test_get_model_container_only_supports_transformer() -> None:
     config = _training_config("unused")
 
     (model,) = get_model_container(TrainingArgs(**config))
-    assert isinstance(model, MLP)
+    assert isinstance(model, Transformer)
+    assert model(torch.randint(0, _VOCAB_SIZE, (2, 5))).logits.shape == (2, 5, _VOCAB_SIZE)
 
     config["model_args"]["pretrained_config"] = {"model_type": "gpt_base"}
-    with pytest.raises(AssertionError, match="only model_type = mlp is supported"):
+    with pytest.raises(AssertionError, match="only model_type = transformer is supported"):
         get_model_container(TrainingArgs(**config))
 
 
@@ -169,7 +146,7 @@ def test_metrics_tracking_dict_all_reduce_is_a_no_op_without_data_parallel() -> 
 
 def _training_config(tmp_path, **training_parameters) -> dict:
     return {
-        "model_args": {"pretrained_config": dict(_MLP_CONFIG)},
+        "model_args": {"pretrained_config": get_toy_transformer_config(_VOCAB_SIZE)},
         "optimizer_args": {"class_args": {"lr": 1e-2}, "param_groups": [{"name": "normal", "patterns": ["*"]}]},
         "lr_scheduler_args": {"num_warmup_steps": 2, "lr_decay_style": "cosine"},
         "datasets": [
@@ -295,7 +272,7 @@ def test_pretraining_with_distributed_args(tmp_path, variant: str) -> None:
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_example_config_trains(tmp_path) -> None:
     # the example config as is, only shrunk to a toy dataset and model so it runs quickly
-    config = load_yaml(os.path.join(REPO_ROOT, "configs", "pretraining-examples", "mlp.yml"))
+    config = load_yaml(os.path.join(REPO_ROOT, "configs", "pretraining-examples", "transformer.yml"))
     toy_config = _training_config(tmp_path)
 
     config["datasets"] = toy_config["datasets"]

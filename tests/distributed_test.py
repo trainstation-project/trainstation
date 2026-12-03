@@ -4,15 +4,11 @@ import torch.nn as nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import CheckpointWrapper
 from torch.distributed.tensor import Shard
 
+from tests.utils import get_toy_transformer
 from trainstation.accelerator import Accelerator
 from trainstation.distributed import _get_sharding_function
 from trainstation.enums import GradientCheckpointingMethod
 from trainstation.gradient_checkpointing import apply_gradient_checkpointing
-from trainstation.models import MLP
-
-
-def _mlp(num_layers: int = 3) -> MLP:
-    return MLP(vocab_size=16, hidden_size=8, intermediate_size=16, num_layers=num_layers)
 
 
 @pytest.mark.parametrize(
@@ -31,16 +27,16 @@ def test_sharding_function(shape: tuple[int, ...], world_size: int, expected_dim
 
 @pytest.mark.parametrize("num_blocks,expected", [(None, 3), (2, 2)])
 def test_block_gradient_checkpointing(num_blocks: int | None, expected: int) -> None:
-    model = _mlp(num_layers=3)
+    model = get_toy_transformer(vocab_size=16, num_layers=3)
     input_ids = torch.randint(0, 16, (2, 5))
-    reference = model(input_ids)
+    reference = model(input_ids).logits
 
     apply_gradient_checkpointing(model, GradientCheckpointingMethod.block, num_blocks=num_blocks)
 
     assert [isinstance(block, CheckpointWrapper) for block in model.blocks] == [True] * expected + [False] * (
         3 - expected
     )
-    assert torch.allclose(model(input_ids), reference)
+    assert torch.allclose(model(input_ids).logits, reference)
 
 
 def test_torch_compile_backend() -> None:
