@@ -8,7 +8,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from trainstation.arguments.base import Buildable, BuildableArgs
-from trainstation.modeling_utils.init_utils import _copy_full_tensor_
 from trainstation.modeling_utils.linear import ParameterizedLinear
 
 
@@ -78,15 +77,11 @@ class SoftplusDecayGate(nn.Module, Buildable):
     def reset_parameters(self) -> None:
         config = self.config
 
-        A = torch.empty(config.output_size, dtype=torch.float32).uniform_(config.A_init_min, config.A_init_max)
-        _copy_full_tensor_(self.A_log, torch.log(A))
+        # A ~ U(A_init_min, A_init_max)
+        self.A_log.uniform_(config.A_init_min, config.A_init_max).log_()
 
-        dt = torch.exp(
-            torch.rand(config.output_size) * (math.log(config.dt_init_max) - math.log(config.dt_init_min))
-            + math.log(config.dt_init_min)
-        )
-        dt = torch.clamp(dt, min=config.dt_init_floor)
-        # Inverse of softplus: https://github.com/pytorch/pytorch/issues/72759
-        inv_dt = dt + torch.log(-torch.expm1(-dt))
-
-        _copy_full_tensor_(self.dt_bias, inv_dt)
+        # dt is log-uniform in [dt_init_min, dt_init_max] and floored at dt_init_floor, dt_bias = softplus^-1(dt)
+        # (https://github.com/pytorch/pytorch/issues/72759)
+        dt = self.dt_bias.uniform_(math.log(config.dt_init_min), math.log(config.dt_init_max))
+        dt.exp_().clamp_(min=config.dt_init_floor)
+        dt.add_(torch.log(-torch.expm1(-dt)))
