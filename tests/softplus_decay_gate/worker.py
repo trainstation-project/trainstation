@@ -1,4 +1,4 @@
-"""Run under torchrun by softplus_decay_gate_test.py: the decay gate's in place initialization works on the DTensor
+"""Run under torchrun by test.py: the decay gate's in place initialization works on the DTensor
 parameters of a gate sharded with FSDP-2 and materialized from the meta device"""
 
 import torch

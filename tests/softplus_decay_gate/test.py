@@ -14,7 +14,7 @@ from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.softplus_decay_gate import SoftplusDecayGate
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_decay_gate_initialization() -> None:
@@ -110,7 +110,7 @@ def test_decay_gate_efficient_initialization_with_fsdp() -> None:
         "--nproc_per_node",
         "2",
         "-m",
-        "tests.softplus_decay_gate_worker",
+        "tests.softplus_decay_gate.worker",
     ]
 
     # hide GPUs so every worker runs the CPU (gloo) path
