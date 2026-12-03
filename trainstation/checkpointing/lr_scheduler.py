@@ -8,7 +8,6 @@ from torch.optim.lr_scheduler import LambdaLR
 
 from trainstation.arguments import TrainingArgs
 from trainstation.optimization import LRSchedulerContainer, OptimizerContainer, get_scheduler_container
-from trainstation.parallel import ProcessGroupManager
 
 
 class _LRSchedulerSaver(Stateful):
@@ -56,4 +55,4 @@ def _resume_learning_rate(
 
 
 def _get_lr_scheduler_path(path: str) -> str:
-    return os.path.join(path, "lr_scheduler", f"lr_scheduler-{ProcessGroupManager.get_global_rank()}.pt")
+    return os.path.join(path, "lr_scheduler.pt")
