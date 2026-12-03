@@ -251,7 +251,7 @@ _DISTRIBUTED_VARIANTS = {
     "bf16": {"mixed_precision_args": {"dtype": "bf16"}, "distributed_args": {"communication_dtype": "fp32"}},
     "torch-compile": {"distributed_args": {"torch_compile": True}},
     "efficient-initialization": {"model_args": {"efficient_initialization": True}},
-    "gradient-checkpointing": {"distributed_args": {"gradient_checkpointing_method": "block"}},
+    "activation-checkpointing": {"distributed_args": {"activation_checkpointing_method": "block"}},
     "cpu-offload": {"distributed_args": {"cpu_offload": True}},
 }
 

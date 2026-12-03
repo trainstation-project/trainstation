@@ -1,7 +1,7 @@
 from enum import Enum
 
 
-class GradientCheckpointingMethod(Enum):
+class ActivationCheckpointingMethod(Enum):
     block = "block"
 
 

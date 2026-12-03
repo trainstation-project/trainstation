@@ -5,8 +5,8 @@ from pydantic import field_validator
 
 from trainstation.arguments.base import BaseArgs, Buildable, BuildableArgs
 from trainstation.enums import (
+    ActivationCheckpointingMethod,
     ContextParallelLoadBalancerMethod,
-    GradientCheckpointingMethod,
     Kernel,
     LRDecaySchedule,
 )
@@ -280,10 +280,10 @@ class DistributedArgs(BaseArgs):
     stage: int = 3
     # train with CPU offloading to save accelerator memory
     cpu_offload: bool = False
-    # whether to use gradient checkpointing, enabling leads to lower memory usage with increased step time
-    gradient_checkpointing_method: GradientCheckpointingMethod | None = None
-    # gradient checkpointint args
-    gradient_checkpointing_args: dict = {}
+    # whether to use activation checkpointing, enabling leads to lower memory usage with increased step time
+    activation_checkpointing_method: ActivationCheckpointingMethod | None = None
+    # activation checkpointing args
+    activation_checkpointing_args: dict = {}
     # zero topology
     zero_topology: ZeroTopologyArgs = ZeroTopologyArgs()
     # dtype for the gradient reduction, fp32 by default so the gradients are not rounded during the reduction even

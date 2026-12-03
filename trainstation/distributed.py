@@ -8,9 +8,9 @@ from torch.distributed.fsdp import CPUOffloadPolicy, FSDPModule, MixedPrecisionP
 from torch.distributed.tensor import Shard
 
 from trainstation.accelerator import Accelerator
+from trainstation.activation_checkpointing import apply_activation_checkpointing
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
-from trainstation.gradient_checkpointing import apply_gradient_checkpointing
 from trainstation.logging_utils import log_rank_0
 from trainstation.parallel import ProcessGroupManager
 from trainstation.utils import string_to_torch_dtype
@@ -96,14 +96,14 @@ def wrap_model_container_for_distributed_training(
     device = Accelerator.get_current_device()
     dp_mesh = ProcessGroupManager.get_data_parallel_mesh()
 
-    if args.distributed_args.gradient_checkpointing_method is not None:
+    if args.distributed_args.activation_checkpointing_method is not None:
         log_rank_0(logging.INFO, "using activation checkpointing")
 
         for model in model_container:
-            apply_gradient_checkpointing(
+            apply_activation_checkpointing(
                 model,
-                args.distributed_args.gradient_checkpointing_method,
-                **args.distributed_args.gradient_checkpointing_args,
+                args.distributed_args.activation_checkpointing_method,
+                **args.distributed_args.activation_checkpointing_args,
             )
 
     sharding_function = _get_sharding_function(data_parallel_sharding_world_size)
