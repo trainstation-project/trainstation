@@ -264,6 +264,8 @@ _DISTRIBUTED_VARIANTS = {
     "efficient-initialization": {"model_args": {"efficient_initialization": True}},
     "activation-checkpointing": {"distributed_args": {"activation_checkpointing_method": "block"}},
     "selective-activation-checkpointing": {"distributed_args": {"activation_checkpointing_method": "selective"}},
+    # falls back to eager without NVIDIA GPUs (zeroes the gradients in place and reduces them every micro batch)
+    "cuda-graphs": {"distributed_args": {"cuda_graphs": True}},
     "selective-activation-checkpointing-torch-compile": {
         "distributed_args": {"activation_checkpointing_method": "selective", "torch_compile": True}
     },

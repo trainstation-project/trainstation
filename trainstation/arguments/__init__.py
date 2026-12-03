@@ -291,6 +291,10 @@ class DistributedArgs(BaseArgs):
     communication_dtype: str = "fp32"
     # whether to use torch.compile
     torch_compile: bool = False
+    # capture the forward and backward of a micro batch in a CUDA graph (after 2 eager optimizer steps) and replay it,
+    # NVIDIA GPUs only, the gradients are reduced after every micro batch and MoEs aren't supported (they synchronize
+    # with the CPU)
+    cuda_graphs: bool = False
     # tensor parallel world size
     tensor_parallel_world_size: int = 1
     # whether to use sequence parallel

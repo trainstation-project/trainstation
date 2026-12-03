@@ -35,9 +35,9 @@ _OPTIMIZER_CLASSES = {
 
 
 class OptimizerContainer(LRSchedulerContainer):
-    def zero_grad(self) -> None:
+    def zero_grad(self, set_to_none: bool = True) -> None:
         for optimizer in self:
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=set_to_none)
 
 
 def get_optimizer_container(

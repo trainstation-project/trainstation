@@ -1,12 +1,16 @@
 import logging
 import time
+from functools import partial
+from typing import Callable
 
 import torch
+import torch.nn as nn
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, get_args
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
+from trainstation.cuda_graph import cuda_graph_teardown, wrap_with_cuda_graph
 from trainstation.data import ResumableDataLoader, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
 from trainstation.logging_utils import (
@@ -20,6 +24,7 @@ from trainstation.logging_utils import (
     log_rank_0,
 )
 from trainstation.modeling_utils import (
+    MoE,
     get_autoregressive_language_modeling_loss,
     get_global_num_tokens,
     get_input_ids_and_labels,
@@ -36,6 +41,32 @@ from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import clip_grad_norm_, track_metrics
 
 
+def forward_backward(
+    input_ids: torch.Tensor,
+    labels: torch.Tensor,
+    lm_loss_multiplier: torch.Tensor,
+    model: nn.Module,
+    aux_loss_multiplier: float,
+    torch_compile: bool,
+) -> torch.Tensor:
+    # the loss applies the LM head to chunks of tokens, the logits of all the tokens never exist
+    output = model(input_ids, compute_logits=False)
+    loss = get_autoregressive_language_modeling_loss(
+        output.last_hidden_state,
+        model.get_lm_head_weight(),
+        labels,
+        lm_loss_multiplier,
+        torch_compile=torch_compile,
+    )
+
+    # the MoE losses are means over the micro batch, averaged across the gradient accumulation steps and the data
+    # parallel ranks (FSDP sums the gradients across the ranks)
+    aux_loss = output.extra_metrics.aggregate_loss() * aux_loss_multiplier
+    (loss + aux_loss).backward()
+
+    return loss.detach()
+
+
 def train_step(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer,
@@ -45,7 +76,8 @@ def train_step(
     sync_every_gradient_accumulation_step: bool,
     gradient_accumulation_steps: int,
     track_model_statistics: bool,
-    torch_compile: bool,
+    forward_backward_function: Callable[..., torch.Tensor],
+    cuda_graphs: bool,
 ) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
     assert len(model_container) == 1
     model = model_container[0]
@@ -58,7 +90,8 @@ def train_step(
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
 
-    optimizer_container.zero_grad()
+    # a CUDA graph accumulates the gradients in the same tensors at every replay, so they are zeroed (not freed)
+    optimizer_container.zero_grad(set_to_none=not cuda_graphs)
 
     # load every micro batch upfront to normalize the loss by the number of tokens in the whole step (across the
     # gradient accumulation steps and the data parallel ranks), FSDP sums the gradients across the ranks
@@ -66,29 +99,17 @@ def train_step(
     batches = [get_input_ids_and_labels(get_next_batch(train_dataloader)) for _ in range(gradient_accumulation_steps)]
     data_loading_time = time.perf_counter() - data_loading_start_time
     lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
-    aux_loss_multiplier = 1 / (gradient_accumulation_steps * ProcessGroupManager.get_data_parallel_world_size())
 
     for step, (input_ids, labels) in enumerate(batches):
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        # the loss applies the LM head to chunks of tokens, the logits of all the tokens never exist
-        output = model(input_ids, compute_logits=False)
-        loss = get_autoregressive_language_modeling_loss(
-            output.last_hidden_state,
-            model.get_lm_head_weight(),
-            labels,
-            lm_loss_multiplier,
-            torch_compile=torch_compile,
-        )
-
-        # the MoE losses are means over the micro batch, averaged across the gradient accumulation steps and the data
-        # parallel ranks (FSDP sums the gradients across the ranks)
-        aux_loss = output.extra_metrics.aggregate_loss() * aux_loss_multiplier
-        (loss + aux_loss).backward()
+        # with a CUDA graph, the loss is the graph's output (overwritten by the next replay), it is added to the
+        # tracker right away
+        loss = forward_backward_function(input_ids, labels, lm_loss_multiplier)
 
         with torch.inference_mode():
-            train_metrics_tracker = train_metrics_tracker + {"loss": loss.detach()}
+            train_metrics_tracker = train_metrics_tracker + {"loss": loss}
 
     if track_model_statistics:
         param_norm_tracker = param_norm_tracker + get_statistics_from_tensors(
@@ -309,6 +330,30 @@ def train(
     )
     cumulative_cost_usd = 0
 
+    cuda_graphs = args.distributed_args.cuda_graphs
+    model = model_container[0]
+
+    # the model and the constants are bound, the micro batch and the loss multiplier are the (tensor) inputs
+    forward_backward_function = partial(
+        forward_backward,
+        model=model,
+        aux_loss_multiplier=1 / (gradient_accumulation_steps * ProcessGroupManager.get_data_parallel_world_size()),
+        torch_compile=args.distributed_args.torch_compile,
+    )
+
+    # a CUDA graph replays the same work for every micro batch, so the gradients are reduced after every micro batch
+    sync_every_gradient_accumulation_step = args.distributed_args.sync_every_gradient_accumulation_step or cuda_graphs
+
+    if cuda_graphs:
+        assert not any(
+            isinstance(module, MoE) for module in model.modules()
+        ), "MoEs can't be captured in a CUDA graph, they synchronize with the CPU"
+
+        log_rank_0(logging.INFO, "using CUDA graphs")
+        forward_backward_function = wrap_with_cuda_graph(
+            forward_backward_function, gradient_accumulation_steps=gradient_accumulation_steps
+        )
+
     start_time = time.perf_counter()
     steps_since_start_time = 0
     data_loading_time = 0
@@ -328,10 +373,11 @@ def train(
             lr_scheduler_container=lr_scheduler_container,
             train_dataloader=train_dataloader,
             gradient_clipping=gradient_clipping,
-            sync_every_gradient_accumulation_step=args.distributed_args.sync_every_gradient_accumulation_step,
+            sync_every_gradient_accumulation_step=sync_every_gradient_accumulation_step,
             gradient_accumulation_steps=gradient_accumulation_steps,
             track_model_statistics=track_model_statistics,
-            torch_compile=args.distributed_args.torch_compile,
+            forward_backward_function=forward_backward_function,
+            cuda_graphs=cuda_graphs,
         )
 
         train_metrics_tracker = train_metrics_tracker + _train_metrics_tracker
@@ -418,6 +464,7 @@ def train(
         )
 
     torch_profiler.__exit__(None, None, None)
+    cuda_graph_teardown()
 
 
 def main() -> None:
