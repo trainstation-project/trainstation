@@ -22,7 +22,8 @@ from trainstation.containers import ModelContainer
 from trainstation.data import ResumableDataLoader
 from trainstation.logging_utils import ExperimentsTracker, log_rank_0
 from trainstation.modeling_utils import get_model_container
-from trainstation.optimization import LRSchedulerContainer, OptimizerContainer
+from trainstation.optimization import OptimizerContainer
+from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import ProcessGroupManager, run_rank_n
 from trainstation.utils import GarbageCollection, load_yaml
 

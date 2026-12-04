@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.generation_cache import GenerationCache, GenerationState, LinearCache
 from trainstation.math import divide_if_divisible
 from trainstation.modeling_utils.activations import sigmoid

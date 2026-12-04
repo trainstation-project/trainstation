@@ -1,30 +1,16 @@
 from __future__ import annotations
 
-from torch.optim.adadelta import Adadelta as TorchAdadelta
-from torch.optim.adagrad import Adagrad as TorchAdagrad
-from torch.optim.adam import Adam as TorchAdam
-from torch.optim.adamax import Adamax as TorchAdamax
-from torch.optim.adamw import AdamW as TorchAdamW
-from torch.optim.asgd import ASGD as TorchASGD
-from torch.optim.lbfgs import LBFGS as TorchLBFGS
-from torch.optim.nadam import NAdam as TorchNAdam
-from torch.optim.radam import RAdam as TorchRAdam
-from torch.optim.rmsprop import RMSprop as TorchRMSprop
-from torch.optim.rprop import Rprop as TorchRprop
-from torch.optim.sgd import SGD as TorchSGD
-
 from trainstation.arguments import OptimizerArgs
 from trainstation.containers import ModelContainer, _SteppableContainer
+from trainstation.optimization.optimizer.adamw import AdamW, adamw
+from trainstation.optimization.optimizer.base import Optimizer
+from trainstation.optimization.optimizer.sgd import SGD, sgd
 from trainstation.optimization.params_group import get_param_groups_list
 from trainstation.optimization.state_dict import (
     get_flat_optimizer_state_dict,
     init_optimizer_state,
     load_flat_optimizer_state_dict,
 )
-
-
-# https://pytorch.org/docs/stable/optim.html
-_OPTIMIZER_CLASSES = {"TorchAdamW": TorchAdamW, "TorchSGD": TorchSGD}
 
 
 class OptimizerContainer(_SteppableContainer):
@@ -61,20 +47,15 @@ def get_optimizer_container(
             didn't claim any parameter of a model are skipped for that model
     """
 
-    for optimizer_args in optimizer_args_list:
-        if optimizer_args.class_name not in _OPTIMIZER_CLASSES:
-            raise ValueError(f"invalid class_name ({optimizer_args.class_name}) for optimizer")
+    # the `type` key picks the optimizer (like the normalizations of the model)
+    configs = [Optimizer.Config.model_validate(optimizer_args.config) for optimizer_args in optimizer_args_list]
 
     optimizer_list = []
     for params_groups_list in get_param_groups_list(model_container, optimizer_args_list):
-        for optimizer_args, params_groups in zip(optimizer_args_list, params_groups_list):
+        for config, params_groups in zip(configs, params_groups_list):
             if len(params_groups) == 0:
                 continue
 
-            optimizer_list.append(
-                _OPTIMIZER_CLASSES[optimizer_args.class_name](
-                    params_groups.to_torch_compatible_params_groups(), **optimizer_args.class_args
-                )
-            )
+            optimizer_list.append(config(params=params_groups.to_torch_compatible_params_groups()))
 
     return OptimizerContainer(optimizer_list)

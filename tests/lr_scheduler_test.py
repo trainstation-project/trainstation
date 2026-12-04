@@ -4,7 +4,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from trainstation.optimization import (
+from trainstation.optimization.lr_scheduler import (
     ConstantScheduler,
     CosineScheduler,
     ExponentialScheduler,

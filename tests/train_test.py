@@ -23,11 +23,11 @@ from trainstation.modeling_utils import (
     get_model_container,
 )
 from trainstation.optimization import (
-    CosineScheduler,
     get_learning_rate,
     get_optimizer_container,
     get_scheduler_container,
 )
+from trainstation.optimization.lr_scheduler import CosineScheduler
 from trainstation.parallel import ProcessGroupManager
 from trainstation.utils import load_yaml
 
@@ -92,7 +92,9 @@ def test_get_model_container_only_supports_transformer() -> None:
 
 
 def _optimizers(num_models: int = 2):
-    optimizer_args = OptimizerArgs(class_args={"lr": 1.0}, param_groups=[{"name": "normal", "patterns": ["*"]}])
+    optimizer_args = OptimizerArgs(
+        config={"type": "AdamW", "lr": 1.0}, param_groups=[{"name": "normal", "patterns": ["*"]}]
+    )
     return get_optimizer_container(
         [optimizer_args], ModelContainer([torch.nn.Linear(2, 2) for _ in range(num_models)])
     )
@@ -157,7 +159,10 @@ def test_metrics_tracking_dict_all_reduce_is_a_no_op_without_data_parallel() -> 
 def _training_config(tmp_path, **training_parameters) -> dict:
     return {
         "model_args": {"pretrained_config": get_toy_transformer_config(_VOCAB_SIZE)},
-        "optimizer_args": {"class_args": {"lr": 1e-2}, "param_groups": [{"name": "normal", "patterns": ["*"]}]},
+        "optimizer_args": {
+            "config": {"type": "AdamW", "lr": 1e-2},
+            "param_groups": [{"name": "normal", "patterns": ["*"]}],
+        },
         "lr_scheduler_args": {"num_warmup_steps": 2, "lr_decay_style": "cosine"},
         "datasets": [
             {
@@ -298,7 +303,7 @@ def test_example_config_trains(tmp_path) -> None:
     config["datasets"] = toy_config["datasets"]
     config["model_args"]["pretrained_config"] = toy_config["model_args"]["pretrained_config"]
     config["training_parameters"].update(toy_config["training_parameters"])
-    config["optimizer_args"]["class_args"]["lr"] = toy_config["optimizer_args"]["class_args"]["lr"]
+    config["optimizer_args"]["config"]["lr"] = toy_config["optimizer_args"]["config"]["lr"]
     config["lr_scheduler_args"] = toy_config["lr_scheduler_args"]
     config["save_args"] = toy_config["save_args"]
 

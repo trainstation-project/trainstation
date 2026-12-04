@@ -3,7 +3,8 @@ import torch.nn as nn
 from torch.distributed.checkpoint.stateful import Stateful
 
 from trainstation.containers import ModelContainer
-from trainstation.optimization import LRSchedulerContainer, OptimizerContainer
+from trainstation.optimization import OptimizerContainer
+from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 
 
 def _models(n: int = 2) -> list[nn.Module]:

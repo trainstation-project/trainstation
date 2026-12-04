@@ -37,12 +37,12 @@ from trainstation.modeling_utils import (
     get_model_container,
 )
 from trainstation.optimization import (
-    LRSchedulerContainer,
     OptimizerContainer,
     get_learning_rate,
     get_optimizer_container,
     get_scheduler_container,
 )
+from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import clip_grad_norm_, track_metrics
 from trainstation.utils import GarbageCollection

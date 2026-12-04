@@ -86,7 +86,7 @@ def test_resume_learning_rate_restarts_the_schedule_from_the_loaded_learning_rat
     # the schedule continues from the iteration with the loaded learning rate as the peak (to resume a new phase)
     assert new_schedulers[0].last_epoch == 5
     assert new_schedulers[0].base_lrs == [get_learning_rate(schedulers)]
-    assert new_optimizers[0].param_groups[0]["initial_lr"] == args.optimizer_args[0].class_args["lr"]
+    assert new_optimizers[0].param_groups[0]["initial_lr"] == args.optimizer_args[0].config["lr"]
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")

@@ -5,7 +5,8 @@ import logging
 
 import torch.nn as nn
 
-from trainstation.arguments import BaseArgs, ModuleParameterMatch, OptimizerArgs, ParamsGroup
+from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
+from trainstation.config_utils import BaseArgs
 from trainstation.containers import ModelContainer, _Container
 from trainstation.logging_utils import log_rank_0
 
@@ -96,7 +97,7 @@ def _match_by_module_class(
 
 
 def _get_param_groups_with_names(
-    model: nn.Module, remaining_params: dict, optimizer_class_args: dict, param_groups: list[ParamsGroup]
+    model: nn.Module, remaining_params: dict, optimizer_config: dict, param_groups: list[ParamsGroup]
 ) -> ParamsGroupsContainer:
     """claims (pops) the parameters matched by param_groups from remaining_params"""
 
@@ -125,7 +126,7 @@ def _get_param_groups_with_names(
             assert lr_multiplier_method == _LR_MULTIPLIER_M_WIDTH_DIVIDE
             assert "lr" not in params_group_kwargs
 
-            params_group_kwargs["lr"] = optimizer_class_args["lr"] / model.config.m_width
+            params_group_kwargs["lr"] = optimizer_config["lr"] / model.config.m_width
 
         params_groups.append(
             _ParamsGroup(name=group.name, parameter_name_map=matched_params, params_group_kwargs=params_group_kwargs)
@@ -144,9 +145,9 @@ def get_param_groups_with_names(
 
     for optimizer_args in optimizer_args_list:
         params_groups = _get_param_groups_with_names(
-            model, remaining_params, optimizer_args.class_args, optimizer_args.param_groups
+            model, remaining_params, optimizer_args.config, optimizer_args.param_groups
         )
-        log_rank_0(logging.INFO, f"params groups for {optimizer_args.class_name}:\n{params_groups}")
+        log_rank_0(logging.INFO, f"params groups for {optimizer_args.config.get('type')}:\n{params_groups}")
         result.append(params_groups)
 
     if remaining_params:

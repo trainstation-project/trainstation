@@ -7,7 +7,8 @@ from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LambdaLR
 
 from trainstation.arguments import TrainingArgs
-from trainstation.optimization import LRSchedulerContainer, OptimizerContainer, get_scheduler_container
+from trainstation.optimization import OptimizerContainer, get_scheduler_container
+from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import run_rank_n
 
 

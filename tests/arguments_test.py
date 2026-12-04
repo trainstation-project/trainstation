@@ -6,8 +6,6 @@ import pytest
 from pydantic import ValidationError
 
 from trainstation.arguments import (
-    Buildable,
-    BuildableArgs,
     DatasetArgs,
     DistributedArgs,
     KernelArgs,
@@ -25,6 +23,7 @@ from trainstation.arguments import (
     ZeroTopologyArgs,
     get_args,
 )
+from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.enums import Kernel, LRDecaySchedule
 from trainstation.logging_utils import set_logger
 
@@ -136,16 +135,16 @@ def test_multiple_optimizers() -> None:
     config = _training_config()
     config["optimizer_args"] = [
         {
-            "class_name": "TorchSGD",
-            "class_args": {"lr": 0.1},
+            "config": {"type": "SGD", "lr": 0.1},
             "param_groups": [{"name": "w", "patterns": ["*.weight"]}],
         },
-        {"class_name": "TorchAdamW", "param_groups": [{"name": "normal", "patterns": ["*"]}]},
+        {"param_groups": [{"name": "normal", "patterns": ["*"]}]},
     ]
     args = TrainingArgs(**config)
 
-    assert [optimizer_args.class_name for optimizer_args in args.optimizer_args] == ["TorchSGD", "TorchAdamW"]
-    assert args.optimizer_args[0].class_args == {"lr": 0.1}
+    # the default optimizer is AdamW
+    assert [optimizer_args.config["type"] for optimizer_args in args.optimizer_args] == ["SGD", "AdamW"]
+    assert args.optimizer_args[0].config == {"type": "SGD", "lr": 0.1}
 
 
 def test_optimizer_args_cannot_be_empty() -> None:

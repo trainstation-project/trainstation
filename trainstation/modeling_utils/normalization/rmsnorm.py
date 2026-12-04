@@ -5,7 +5,7 @@ from typing import Callable
 import torch
 import torch.nn as nn
 
-from trainstation.arguments import Buildable
+from trainstation.config_utils import Buildable
 from trainstation.modeling_utils.normalization.base import Normalization
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 

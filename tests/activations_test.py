@@ -6,7 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import ValidationError
 
-from trainstation.arguments import BaseArgs
+from trainstation.config_utils import BaseArgs
 from trainstation.modeling_utils import (
     CELU,
     ELU,

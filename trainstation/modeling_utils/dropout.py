@@ -4,7 +4,7 @@ from typing import Any
 
 import torch.nn as nn
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import Buildable, BuildableArgs
 
 
 class Dropout(nn.Dropout, Buildable):
