@@ -33,6 +33,7 @@ class MLP(BaseModule):
     def __init__(self, config: Config) -> MLP:
         super().__init__()
 
+        self.config = config
         self.up_projection = config.up_projection()
         self.activation = config.activation()
         self.down_projection = config.down_projection()

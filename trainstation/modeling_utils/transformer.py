@@ -15,6 +15,7 @@ from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, r
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
+from trainstation.modeling_utils.init_utils import NormalLayerNormalizedInit
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE
 from trainstation.modeling_utils.normalization import Normalization

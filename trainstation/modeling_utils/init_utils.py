@@ -5,6 +5,7 @@ from typing import Literal
 
 import torch
 import torch.nn as nn
+from pydantic import PrivateAttr
 
 from trainstation.config_utils import Buildable, BuildableArgs
 
@@ -33,6 +34,27 @@ class NormalInit(BaseInit, Buildable):
     @torch.no_grad()
     def __call__(self, tensor: torch.Tensor) -> None:
         nn.init.normal_(tensor, mean=self.config.mean, std=self.config.std)
+
+
+class NormalLayerNormalizedInit(BaseInit, Buildable):
+    """normal initialization with the std divided by sqrt(2 * num_layers), GPT-2's initialization of the output
+    projections of the residual branches, building it gives the `NormalInit` of that std, the number of layers is
+    inferred by the Transformer"""
+
+    class Config(BaseInit.Config):
+        mean: float = 0
+        # std before the division by sqrt(2 * num_layers)
+        std: float = 1
+        # inferred by the Transformer
+        _num_layers: int | None = PrivateAttr(None)
+
+        def __call__(self) -> NormalInit:
+            # the initializer is the normal initializer of the scaled std
+            assert (
+                self._num_layers is not None
+            ), "the number of layers of NormalLayerNormalizedInit is inferred by the Transformer"
+
+            return NormalInit.Config(mean=self.mean, std=self.std / math.sqrt(2 * self._num_layers))()
 
 
 class UniformInit(BaseInit, Buildable):

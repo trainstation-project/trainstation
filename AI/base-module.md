@@ -28,7 +28,11 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
    of the child's config, `_layer_idx: int | None = PrivateAttr(None)`, so it can't be given in Python or YAML and
    isn't dumped. The parent sets it with `with_inferred`, which returns a
    copy (a config shared by every layer stays untouched): `block.with_inferred(layer_idx=i)()`. The module reads
-   it from `config._layer_idx`. Only make a value a config field if a user should choose it.
+   it from `config._layer_idx`. An initializer that depends on the whole model (`NormalLayerNormalizedInit`, scaled by
+   the number of layers) gets the value from the Transformer, which sets it on every such initializer in its blocks
+   before building them (`_with_num_layers` in `transformer.py`); the modules in between don't forward it. Building
+   `NormalLayerNormalizedInit` gives the plain `NormalInit` of the scaled std, and it fails outside the Transformer's
+   blocks. Only make a value a config field if a user should choose it.
 7. **Build by calling the config.** Construct modules as `Component.Config(...)()`, children included
    (`self.up_projection = config.up_projection()`), never `Component(config=...)` or `config(some_value=...)`.
    A config the parent fills in entirely from its own settings (`RoPE.Config` from the transformer's
