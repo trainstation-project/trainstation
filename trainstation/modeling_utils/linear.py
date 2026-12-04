@@ -12,6 +12,7 @@ from trainstation.modeling_utils.init_utils import (
     get_initializer,
     get_torch_linear_bias_initializer,
     get_torch_linear_weight_initializer,
+    get_width_scale,
 )
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
@@ -28,6 +29,8 @@ class ParameterizedLinear(nn.Linear, BaseModule):
         )
         # number of layers of the model (inferred by the Transformer), passed to the initializers
         _num_layers: int | None = PrivateAttr(None)
+        # m_width of the model (inferred by the Transformer), passed to the initializers
+        _m_width: float | None = PrivateAttr(None)
 
     def __init__(self, config: Config) -> ParameterizedLinear:
         self.config = config
@@ -35,10 +38,18 @@ class ParameterizedLinear(nn.Linear, BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        get_initializer(self.config.weight_initializer, scale=get_depth_scale(self.config._num_layers))(self.weight)
+        get_initializer(
+            self.config.weight_initializer,
+            depth_scale=get_depth_scale(self.config._num_layers),
+            width_scale=get_width_scale(self.config._m_width),
+        )(self.weight)
 
         if self.bias is not None:
-            get_initializer(self.config.bias_initializer, scale=get_depth_scale(self.config._num_layers))(self.bias)
+            get_initializer(
+                self.config.bias_initializer,
+                depth_scale=get_depth_scale(self.config._num_layers),
+                width_scale=get_width_scale(self.config._m_width),
+            )(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)
