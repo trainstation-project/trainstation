@@ -1,8 +1,5 @@
-from functools import partial
-
 import pytest
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import TypeAdapter, ValidationError
 
@@ -11,6 +8,7 @@ from trainstation.modeling_utils import (
     GLU,
     MLP,
     MoE,
+    NormalInit,
     ParameterizedLinear,
     SiLU,
     interleave_up_gate_tensor_for_mlp,
@@ -30,7 +28,7 @@ def _mlp_config(activation_function: str, intermediate_size: int = 12) -> MLP.Co
             in_features=_HIDDEN_SIZE,
             out_features=(2 if activation_function == "swiglu" else 1) * intermediate_size,
             bias=False,
-            weight_initializer=partial(nn.init.normal_, std=0.1),
+            weight_initializer=NormalInit.Config(std=0.1),
         ),
         down_projection=ParameterizedLinear.Config(
             in_features=intermediate_size, out_features=_HIDDEN_SIZE, bias=False

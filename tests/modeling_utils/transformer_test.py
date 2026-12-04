@@ -1,8 +1,5 @@
-from functools import partial
-
 import pytest
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import ValidationError
 
@@ -16,6 +13,7 @@ from trainstation.modeling_utils import (
     Dropout,
     LMHead,
     MoE,
+    NormalInit,
     ParameterizedEmbedding,
     ParameterizedExperts,
     ParameterizedLinear,
@@ -36,7 +34,7 @@ _NUM_KEY_VALUE_HEADS = 2
 _HEAD_DIM = 4
 _NUM_LAYERS = 2
 
-_NORMAL = partial(nn.init.normal_, std=0.1)
+_NORMAL = NormalInit.Config(std=0.1)
 
 
 def _attention_config(use_rope: bool = True, **kwargs) -> SoftmaxAttention.Config:

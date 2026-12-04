@@ -1,13 +1,11 @@
-from functools import partial
-
 import pytest
 import torch
-import torch.nn as nn
 from pydantic import ValidationError
 
 from trainstation.generation_cache import GenerationCache
 from trainstation.modeling_utils import (
     AttentionMaskInfo,
+    NormalInit,
     ParameterizedLinear,
     PositionInfo,
     RoPE,
@@ -30,7 +28,7 @@ def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) 
     return SoftmaxAttention.Config(
         **{
             "input_projection": ParameterizedLinear.Config(
-                in_features=_HIDDEN_SIZE, out_features=input_size, weight_initializer=partial(nn.init.normal_, std=0.3)
+                in_features=_HIDDEN_SIZE, out_features=input_size, weight_initializer=NormalInit.Config(std=0.3)
             ),
             "output_projection": ParameterizedLinear.Config(
                 in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE

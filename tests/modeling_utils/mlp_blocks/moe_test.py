@@ -1,13 +1,10 @@
-from functools import partial
-
 import pytest
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import ValidationError
 
 from trainstation.metrics import get_extra_metrics, reset_extra_metrics
-from trainstation.modeling_utils import GLU, MLP, MoE, ParameterizedExperts, ParameterizedLinear, SiLU
+from trainstation.modeling_utils import GLU, MLP, MoE, NormalInit, ParameterizedExperts, ParameterizedLinear, SiLU
 
 
 _HIDDEN_SIZE = 16
@@ -17,7 +14,7 @@ _SHARED_INTERMEDIATE_SIZE = 4
 
 
 def _moe_config(bias: bool = False, normalized_topk: bool = True, shared_expert: bool = True) -> dict:
-    normal = partial(nn.init.normal_, std=0.1)
+    normal = NormalInit.Config(std=0.1)
 
     return dict(
         router=ParameterizedLinear.Config(

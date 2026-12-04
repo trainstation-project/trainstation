@@ -1,5 +1,3 @@
-from functools import partial
-
 import pytest
 import torch
 import torch.nn as nn
@@ -8,6 +6,7 @@ from pydantic import ValidationError
 
 from trainstation.config_utils import BaseArgs
 from trainstation.modeling_utils import (
+    ConstantInit,
     LayerNorm,
     Normalization,
     ParameterizedLinear,
@@ -41,7 +40,7 @@ def test_rmsnorm_matches_pytorch() -> None:
 
 @pytest.mark.parametrize("p", [1, 2, 3])
 def test_p_norm(p: int) -> None:
-    norm = PNorm.Config(normalized_shape=8, p=p, weight_initializer=partial(nn.init.constant_, val=2))()
+    norm = PNorm.Config(normalized_shape=8, p=p, weight_initializer=ConstantInit.Config(value=2))()
     x = torch.randn(2, 3, 8)
 
     assert torch.allclose(norm(x), 2 * F.normalize(x, p=p, dim=-1, eps=1e-5))
@@ -74,8 +73,8 @@ def test_normalization_without_elementwise_affine(config, reference: nn.Module |
 def test_normalization_initializers() -> None:
     norm = LayerNorm.Config(
         normalized_shape=8,
-        weight_initializer=partial(nn.init.constant_, val=0.5),
-        bias_initializer=partial(nn.init.constant_, val=0.1),
+        weight_initializer=ConstantInit.Config(value=0.5),
+        bias_initializer=ConstantInit.Config(value=0.1),
     )()
 
     assert torch.equal(norm.weight, torch.full((8,), 0.5))
@@ -122,7 +121,7 @@ def test_normalization_config_rejects_other_types(type_name: str, match: str) ->
 
 
 def test_normalization_efficient_initialization() -> None:
-    config = LayerNorm.Config(normalized_shape=8, weight_initializer=partial(nn.init.constant_, val=0.5))
+    config = LayerNorm.Config(normalized_shape=8, weight_initializer=ConstantInit.Config(value=0.5))
 
     with torch.device("meta"):
         norm = config()

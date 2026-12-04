@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from functools import partial
-from typing import Any, Callable, Literal
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
@@ -9,6 +8,7 @@ import torch.nn.functional as F
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import BaseInit, ConstantInit
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
@@ -193,8 +193,8 @@ class PReLU(nn.PReLU, BaseModule):
     class Config(Activation.Config):
         # 1 slope for all channels, or the number of channels (the last dimension of the input)
         num_parameters: int = 1
-        # function that initializes the slopes in place, the default is PyTorch's initialization of nn.PReLU
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = partial(nn.init.constant_, val=0.25)
+        # initializer of the slopes, the default is PyTorch's initialization of nn.PReLU
+        weight_initializer: BaseInit.Config = ConstantInit.Config(value=0.25)
 
     def __init__(self, config: Config) -> PReLU:
         self.config = config
@@ -202,7 +202,7 @@ class PReLU(nn.PReLU, BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        self.config.weight_initializer(self.weight)
+        self.config.weight_initializer()(self.weight)
         mark_parameter_as_initialized(self.weight)
 
 
