@@ -10,7 +10,7 @@ from trainstation.modeling_utils import (
     GELU,
     GLU,
     MLP,
-    MLPBlockConfig,
+    MoE,
     ParameterizedLinear,
     SiLU,
     interleave_up_gate_tensor_for_mlp,
@@ -94,10 +94,10 @@ def test_glu_interleaving_round_trip() -> None:
     )
 
 
-def test_mlp_block_config_picked_by_mlp_type() -> None:
-    config = TypeAdapter(MLPBlockConfig).validate_python(
+def test_mlp_block_config_picked_by_type() -> None:
+    config = TypeAdapter(MLP.Config | MoE.Config).validate_python(
         {
-            "mlp_type": "MLP",
+            "type": "MLP",
             "up_projection": {"in_features": _HIDDEN_SIZE, "out_features": 16},
             "down_projection": {"in_features": 8, "out_features": _HIDDEN_SIZE},
             "activation": {"type": "GLU", "activation": {"type": "SiLU"}},

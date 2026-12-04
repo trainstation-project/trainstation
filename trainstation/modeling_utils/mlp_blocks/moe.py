@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from functools import partial
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 import torch
 import torch.nn as nn
@@ -84,7 +84,6 @@ class ParameterizedExperts(BaseModule):
 
 class MoE(BaseModule):
     class Config(BuildableArgs):
-        mlp_type: Literal["MoE"] = "MoE"
         router: ParameterizedLinear.Config
         up_projection: ParameterizedExperts.Config
         down_projection: ParameterizedExperts.Config

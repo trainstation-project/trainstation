@@ -23,9 +23,10 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
 5. **`__init__` takes only the config.** The signature is `def __init__(self, config: Config)`, with no other
    arguments. It stores `self.config = config`; when the torch class's `__init__` calls `reset_parameters` (which
    reads the config, like `nn.Linear`), set it before `super().__init__(...)`.
-6. **Inferred values aren't configuration.** A value the parent infers (the layer index of a block, attention
-   and MoE) is a private attribute of the child's config, `_layer_idx: int | None = PrivateAttr(None)`, so it
-   can't be given in Python or YAML and isn't dumped. The parent sets it with `with_inferred`, which returns a
+6. **Inferred values aren't configuration.** A value the parent infers or that the model fixes (the layer index
+   of a block, attention and MoE; the attention being causal in a causal language model) is a private attribute
+   of the child's config, `_layer_idx: int | None = PrivateAttr(None)`, so it can't be given in Python or YAML and
+   isn't dumped. The parent sets it with `with_inferred`, which returns a
    copy (a config shared by every layer stays untouched): `block.with_inferred(layer_idx=i)()`. The module reads
    it from `config._layer_idx`. Only make a value a config field if a user should choose it.
 7. **Build by calling the config.** Construct modules as `Component.Config(...)()`, children included

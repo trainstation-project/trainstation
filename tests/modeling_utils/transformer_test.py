@@ -264,7 +264,7 @@ def test_transformer_from_yaml() -> None:
         },
         "mlp_block_norm": norm,
         "mlp_block": {
-            "mlp_type": "MLP",
+            "type": "MLP",
             "up_projection": {"in_features": _HIDDEN_SIZE, "out_features": 24},
             "down_projection": {"in_features": 12, "out_features": _HIDDEN_SIZE},
             "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
@@ -323,7 +323,7 @@ def test_transformer_config_checks(kwargs: dict, match: str) -> None:
             {
                 # an MLP of size 8
                 "mlp_block": {
-                    "mlp_type": "MLP",
+                    "type": "MLP",
                     "up_projection": {"in_features": 8, "out_features": 24},
                     "down_projection": {"in_features": 12, "out_features": 8},
                     "activation": {"type": "GLU", "activation": {"type": "SiLU"}},

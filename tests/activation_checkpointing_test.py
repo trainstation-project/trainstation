@@ -30,7 +30,7 @@ def _toy_moe_transformer(num_layers: int) -> Transformer:
 
     block = dict(config["blocks"][0])
     block["mlp_block"] = {
-        "mlp_type": "MoE",
+        "type": "MoE",
         "router": {"in_features": 16, "out_features": 4, "bias": False},
         "up_projection": {"num_experts": 4, "in_features": 16, "out_features": 32},
         "down_projection": {"num_experts": 4, "in_features": 16, "out_features": 16},

@@ -23,7 +23,7 @@ _NUM_KEY_VALUE_HEADS = 2
 _HEAD_DIM = 4
 
 
-def _attention_config(layer_idx: int | None = 0, **kwargs) -> SoftmaxAttention.Config:
+def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) -> SoftmaxAttention.Config:
     attention_gate = kwargs.get("attention_gate", False)
     input_size = (_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS + (_NUM_HEADS if attention_gate else 0)) * _HEAD_DIM
 
@@ -39,7 +39,7 @@ def _attention_config(layer_idx: int | None = 0, **kwargs) -> SoftmaxAttention.C
             "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
             **kwargs,
         }
-    ).with_inferred(layer_idx=layer_idx)
+    ).with_inferred(layer_idx=layer_idx, causal=causal)
 
 
 def _get_position_info(sequence_length: int, offset: int = 0) -> PositionInfo:

@@ -32,7 +32,7 @@ def _toy_transformer(mlp_type: str = "MLP", **kwargs) -> Transformer:
     if mlp_type == "MoE":
         block = dict(config["blocks"][0])
         block["mlp_block"] = {
-            "mlp_type": "MoE",
+            "type": "MoE",
             "router": {"in_features": 16, "out_features": 4, "bias": False},
             "up_projection": {"num_experts": 4, "in_features": 16, "out_features": 32},
             "down_projection": {"num_experts": 4, "in_features": 16, "out_features": 16},
