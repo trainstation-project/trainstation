@@ -10,13 +10,12 @@ from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, UnshardingArgs
 from trainstation.checkpointing.dataloader import _load_dataloader, _save_dataloader
 from trainstation.checkpointing.lr_scheduler import _load_lr_scheduler, _resume_learning_rate, _save_lr_scheduler
-from trainstation.checkpointing.model import _load_model, _load_unsharded_model_state_dict, _save_model
 from trainstation.checkpointing.model_optimizer import (
     _async_save_model_optimizer,
     _load_model_optimizer,
-    _load_unsharded_model_state_dict_from_model_optimizer,
+    _load_unsharded_model_state_dict,
+    _save_model_optimizer,
 )
-from trainstation.checkpointing.optimizer import _load_optimizer, _save_optimizer
 from trainstation.checkpointing.rng_state import _load_rng_state, _save_rng_state
 from trainstation.containers import ModelContainer
 from trainstation.data import ResumableDataLoader
@@ -100,6 +99,7 @@ def save_checkpoint(
         )
         save_optimizer = False
 
+    # the sync and the async saves write the same checkpoint (the model and the optimizer in a single DCP checkpoint)
     if args.save_args.async_checkpointing:
         assert accelerator == Accelerator.cuda, "async checkpointing is only supported on CUDA"
 
@@ -118,11 +118,7 @@ def save_checkpoint(
             lambda _future: _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=True)
         )
     else:
-        _save_model(save_path, model_container)
-
-        if save_optimizer:
-            _save_optimizer(save_path, optimizer_container)
-
+        _save_model_optimizer(save_path, model_container, optimizer_container if save_optimizer else None)
         torch.distributed.barrier()
 
         _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=False)
@@ -166,17 +162,9 @@ def load_checkpoint_for_training(
         iteration = _get_latest_checkpointed_iteration(load_args.load_path)
 
     load_path = _get_base_path(load_args.load_path, iteration)
-    args_from_checkpoint = TrainingArgs(**load_yaml(os.path.join(load_path, f"{_TRAINING_CONFIG_PREFIX}.yml")))
-
     log_rank_0(logging.INFO, f"loading checkpoint saved at {load_path}")
 
-    if args_from_checkpoint.save_args.async_checkpointing:
-        _load_model_optimizer(load_path, model_container, optimizer_container if load_args.load_optimizer else None)
-    else:
-        _load_model(load_path, model_container)
-
-        if load_args.load_optimizer:
-            _load_optimizer(load_path, optimizer_container)
+    _load_model_optimizer(load_path, model_container, optimizer_container if load_args.load_optimizer else None)
 
     if load_args.load_lr_scheduler:
         _load_lr_scheduler(load_path, lr_scheduler_container)
@@ -237,11 +225,7 @@ def load_checkpoint_and_unshard(args: UnshardingArgs) -> tuple[nn.Module, Traini
     with args_from_checkpoint.model_args.temporary_argument_value("efficient_initialization", False):
         model = get_model_container(args_from_checkpoint)[0]
 
-    if args_from_checkpoint.save_args.async_checkpointing:
-        state = _load_unsharded_model_state_dict_from_model_optimizer(load_path)
-    else:
-        state = _load_unsharded_model_state_dict(load_path)
-
+    state = _load_unsharded_model_state_dict(load_path)
     model.load_state_dict(state)
 
     return model, args_from_checkpoint, state

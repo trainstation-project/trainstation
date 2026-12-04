@@ -9,6 +9,12 @@ from trainstation.containers import ModelContainer
 from trainstation.optimization import OptimizerContainer
 
 
+def _save_model_optimizer(
+    path: str, model_container: ModelContainer, optimizer_container: OptimizerContainer | None
+) -> None:
+    dcp.save(_get_state_dict(model_container, optimizer_container), checkpoint_id=_get_model_optimizer_path(path))
+
+
 def _async_save_model_optimizer(
     path: str,
     model_container: ModelContainer,
@@ -34,8 +40,8 @@ def _load_model_optimizer(
     dcp.load(_get_state_dict(model_container, optimizer_container), checkpoint_id=_get_model_optimizer_path(path))
 
 
-def _load_unsharded_model_state_dict_from_model_optimizer(path: str) -> dict:
-    return _load_without_distributed(_get_model_optimizer_path(path))["model"]
+def _load_unsharded_model_state_dict(path: str) -> dict:
+    return _load_without_distributed(_get_model_optimizer_path(path), keys={"model"})["model"]
 
 
 def _get_state_dict(model_container: ModelContainer, optimizer_container: OptimizerContainer | None) -> dict:
