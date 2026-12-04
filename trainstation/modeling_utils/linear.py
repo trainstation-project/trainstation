@@ -42,6 +42,7 @@ class ParameterizedLinear(nn.Linear, BaseModule):
             self.config.weight_initializer,
             depth_scale=get_depth_scale(self.config._num_layers),
             width_scale=get_width_scale(self.config._m_width),
+            fan_in=self.config.in_features,
         )(self.weight)
 
         if self.bias is not None:

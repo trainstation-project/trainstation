@@ -79,6 +79,23 @@ class DepthScaledMupNormalInit(ScaledNormalInit, Buildable):
         pass
 
 
+class FanInNormalInit(BaseInit, Buildable):
+    """normal initialization with std = 1 / sqrt(fan_in) (lm-engine's `init_method: fan_in`), building it gives the
+    `NormalInit` of that std, the fan-in is supplied by the module owning the parameter (`get_initializer`): the input
+    size of a linear (or experts), the embedding size of an embedding and the kernel size of a depthwise convolution"""
+
+    class Config(BaseInit.Config):
+        mean: float = 0
+        # fan-in of the parameter, passed by the module owning it (`get_initializer`)
+        _fan_in: int | None = PrivateAttr(None)
+
+        def __call__(self) -> NormalInit:
+            assert (
+                self._fan_in is not None
+            ), "the fan-in of FanInNormalInit is supplied by the module owning the parameter"
+            return NormalInit.Config(mean=self.mean, std=1 / math.sqrt(self._fan_in))()
+
+
 class UniformInit(BaseInit, Buildable):
     class Config(BaseInit.Config):
         # lower and upper bounds
@@ -138,7 +155,10 @@ def get_width_scale(m_width: float | None) -> float | None:
 
 
 def get_initializer(
-    config: BaseInit.Config, depth_scale: float | None = None, width_scale: float | None = None
+    config: BaseInit.Config,
+    depth_scale: float | None = None,
+    width_scale: float | None = None,
+    fan_in: int | None = None,
 ) -> BaseInit:
     """builds the initializer of a parameter, a `DepthScaledNormalInit` gets the depth scale, a `MupNormalInit` the
     width scale and a `DepthScaledMupNormalInit` both
@@ -149,6 +169,8 @@ def get_initializer(
             Transformer's blocks). Defaults to None.
         width_scale (float | None): 1 / sqrt(m_width), None for the modules that don't know it (outside a
             Transformer's blocks, or without m_width). Defaults to None.
+        fan_in (int | None): fan-in of the parameter, used by `FanInNormalInit`, None for the modules without one.
+            Defaults to None.
 
     Returns:
         BaseInit: the initializer
@@ -158,8 +180,12 @@ def get_initializer(
         config = config.with_inferred(scale=depth_scale)
     elif isinstance(config, MupNormalInit.Config):
         config = config.with_inferred(scale=width_scale)
+    elif isinstance(config, FanInNormalInit.Config):
+        config = config.with_inferred(fan_in=fan_in)
     elif isinstance(config, DepthScaledMupNormalInit.Config):
-        config = config.with_inferred(scale=depth_scale * width_scale)
+        # without one of the scales, building the initializer fails with the reason
+        scale = None if depth_scale is None or width_scale is None else depth_scale * width_scale
+        config = config.with_inferred(scale=scale)
 
     return config()
 

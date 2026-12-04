@@ -37,6 +37,7 @@ from trainstation.modeling_utils.init_utils import (
     ConstantInit,
     DepthScaledMupNormalInit,
     DepthScaledNormalInit,
+    FanInNormalInit,
     KaimingUniformInit,
     MupNormalInit,
     NormalInit,
