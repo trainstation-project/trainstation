@@ -11,10 +11,14 @@ from trainstation.modeling_utils import (
     ConstantInit,
     DepthScaledMupNormalInit,
     DepthScaledNormalInit,
+    DepthwiseCausalConvolution,
+    FanInNormalInit,
     KaimingUniformInit,
     MupNormalInit,
     NormalInit,
     OnesInit,
+    ParameterizedEmbedding,
+    ParameterizedExperts,
     ParameterizedLinear,
     UniformInit,
     ZerosInit,
@@ -168,3 +172,42 @@ def test_scaled_normal_init_is_a_base() -> None:
     # it builds nothing, a subclass picks the scale
     with pytest.raises(ValidationError, match="unexpected type"):
         BaseInit.Config.model_validate({"type": "ScaledNormalInit", "std": 0.1})
+
+
+@pytest.mark.parametrize(
+    "config,parameter_name,fan_in",
+    [
+        (ParameterizedLinear.Config(in_features=64, out_features=16), "weight", 64),
+        (ParameterizedExperts.Config(num_experts=4, in_features=64, out_features=16), "weight", 64),
+        (ParameterizedEmbedding.Config(num_embeddings=16, embedding_dim=64), "weight", 64),
+        (DepthwiseCausalConvolution.Config(hidden_size=8, kernel_size=4), "weight", 4),
+    ],
+    ids=["linear", "experts", "embedding", "convolution"],
+)
+def test_fan_in_normal_init(config, parameter_name: str, fan_in: int) -> None:
+    config = config.model_copy(update={"weight_initializer": FanInNormalInit.Config(mean=1)})
+
+    torch.manual_seed(0)
+    parameter = getattr(config(), parameter_name)
+
+    expected = torch.empty_like(parameter)
+    torch.manual_seed(0)
+    nn.init.normal_(expected, mean=1, std=1 / math.sqrt(fan_in))
+
+    assert torch.equal(parameter, expected)
+
+
+def test_fan_in_normal_init_needs_the_fan_in() -> None:
+    # supplied by the module owning the parameter, it can't be set
+    with pytest.raises(ValidationError):
+        FanInNormalInit.Config(_fan_in=4)
+
+    initializer = get_initializer(FanInNormalInit.Config(mean=1), fan_in=16)
+    assert isinstance(initializer, NormalInit)
+    assert initializer.config == NormalInit.Config(mean=1, std=0.25)
+
+    assert FanInNormalInit.Config.model_validate({"type": "FanInNormalInit"}) == FanInNormalInit.Config()
+
+    # the bias of a linear and the weight of a norm have no fan-in
+    with pytest.raises(AssertionError, match="supplied by the module"):
+        ParameterizedLinear.Config(in_features=8, out_features=4, bias_initializer=FanInNormalInit.Config())()

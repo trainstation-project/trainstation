@@ -142,7 +142,8 @@ class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        get_initializer(self.config.weight_initializer)(self.weight)
+        # every channel has its own kernel
+        get_initializer(self.config.weight_initializer, fan_in=self.config.kernel_size)(self.weight)
 
         if self.bias is not None:
             get_initializer(self.config.bias_initializer)(self.bias)

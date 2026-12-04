@@ -30,7 +30,7 @@ class ParameterizedEmbedding(BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        get_initializer(self.config.weight_initializer)(self.weight)
+        get_initializer(self.config.weight_initializer, fan_in=self.config.embedding_dim)(self.weight)
         mark_parameter_as_initialized(self.weight)
 
     def extra_repr(self) -> str:
