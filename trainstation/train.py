@@ -45,6 +45,7 @@ from trainstation.optimization import (
 )
 from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import clip_grad_norm_, track_metrics
+from trainstation.utils import GarbageCollection
 
 
 def forward_backward(
@@ -372,11 +373,13 @@ def train(
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
     stopped_by_killswitch = False
+    garbage_collection = GarbageCollection(args.garbage_collection_args.interval)
 
     while global_step < num_training_steps:
         global_step += 1
         steps_since_start_time += 1
         global_step_in_tokens += tokens_per_batch
+        garbage_collection.step(global_step)
 
         _train_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = train_step(
             model_container=model_container,

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import time
 
 import torch
 import torch.nn as nn
@@ -23,7 +24,7 @@ from trainstation.logging_utils import ExperimentsTracker, log_rank_0
 from trainstation.modeling_utils import get_model_container
 from trainstation.optimization import LRSchedulerContainer, OptimizerContainer
 from trainstation.parallel import ProcessGroupManager, run_rank_n
-from trainstation.utils import load_yaml
+from trainstation.utils import GarbageCollection, load_yaml
 
 
 _TRAINING_CONFIG_PREFIX = "training_config"
@@ -68,6 +69,9 @@ def save_checkpoint(
 
     ensure_last_checkpoint_is_saved()
 
+    # includes the time to save the LR scheduler, the RNG states etc
+    start_time = time.perf_counter()
+
     if lr_scheduler_container is None:
         log_rank_0(logging.WARN, "lr_scheduler_container is not passed to save_checkpoint, it isn't saved")
     else:
@@ -107,6 +111,9 @@ def save_checkpoint(
         if _ASYNC_PROCESS_GROUP is None:
             _ASYNC_PROCESS_GROUP = torch.distributed.new_group(backend="gloo")
 
+        # like torchtitan, the garbage is collected before the async save copies the state dict to the CPU and after
+        GarbageCollection.collect("garbage collection before the async checkpoint")
+
         _FUTURE = _async_save_model_optimizer(
             save_path,
             model_container,
@@ -114,14 +121,24 @@ def save_checkpoint(
             process_group=_ASYNC_PROCESS_GROUP,
         )
 
+        GarbageCollection.collect("garbage collection after the async checkpoint")
+        log_rank_0(
+            logging.INFO,
+            f"training blocked for {time.perf_counter() - start_time:.2f} seconds by the async checkpoint at "
+            f"{iteration}",
+        )
+
         _FUTURE.add_done_callback(
-            lambda _future: _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=True)
+            lambda _future: _mark_checkpoint_as_saved(
+                args.save_args.save_path, iteration, start_time=start_time, asynchronous=True
+            )
         )
     else:
         _save_model_optimizer(save_path, model_container, optimizer_container if save_optimizer else None)
         torch.distributed.barrier()
 
-        _mark_checkpoint_as_saved(args.save_args.save_path, iteration, asynchronous=False)
+        GarbageCollection.collect("garbage collection after the checkpoint")
+        _mark_checkpoint_as_saved(args.save_args.save_path, iteration, start_time=start_time, asynchronous=False)
 
 
 def killswitch_exists(save_path: str) -> bool:
@@ -164,6 +181,8 @@ def load_checkpoint_for_training(
     load_path = _get_base_path(load_args.load_path, iteration)
     log_rank_0(logging.INFO, f"loading checkpoint saved at {load_path}")
 
+    start_time = time.perf_counter()
+
     _load_model_optimizer(load_path, model_container, optimizer_container if load_args.load_optimizer else None)
 
     if load_args.load_lr_scheduler:
@@ -195,6 +214,9 @@ def load_checkpoint_for_training(
     experiments_tracker_json = None
     if load_args.load_experiments_tracker_state and os.path.exists(_get_experiments_tracker_path(load_path)):
         experiments_tracker_json = json.load(open(_get_experiments_tracker_path(load_path), "r"))
+
+    GarbageCollection.collect("garbage collection after loading the checkpoint")
+    log_rank_0(logging.INFO, f"checkpoint loaded in {time.perf_counter() - start_time:.2f} seconds")
 
     if not load_args.load_starting_iteration:
         iteration = 0
@@ -249,11 +271,15 @@ def _dump_json(value: dict, path: str) -> None:
         json.dump(value, f, indent=4)
 
 
-def _mark_checkpoint_as_saved(path: str, iteration: int, asynchronous: bool) -> None:
+def _mark_checkpoint_as_saved(path: str, iteration: int, start_time: float, asynchronous: bool) -> None:
     run_rank_n(_dump_json)(
         {"latest_checkpointed_iteration": iteration}, _get_latest_checkpointed_iterations_path(path)
     )
-    log_rank_0(logging.INFO, f"checkpoint saved {'asynchronously ' if asynchronous else ''}at {iteration}")
+    log_rank_0(
+        logging.INFO,
+        f"checkpoint saved {'asynchronously ' if asynchronous else ''}at {iteration} in "
+        f"{time.perf_counter() - start_time:.2f} seconds",
+    )
 
 
 def _get_latest_checkpointed_iteration(path: str) -> int:

@@ -130,6 +130,8 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
     resumed_train_losses = _get_losses(resumed_output, "train")
 
     assert "loading checkpoint saved at" in resumed_output
+    assert "checkpoint loaded in" in resumed_output
+    assert "checkpoint saved at 40 in" in resumed_output
     assert len(resumed_train_losses) == 2
     assert resumed_train_losses == pytest.approx(train_losses[2:], abs=1e-3)
 
