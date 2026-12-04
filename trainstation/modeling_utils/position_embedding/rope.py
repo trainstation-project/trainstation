@@ -5,10 +5,11 @@ import math
 import torch
 import torch.nn as nn
 
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
-class RoPE(nn.Module):
+class RoPE(BaseModule):
     def __init__(self, head_dim: int, max_position_embeddings: int, base: int) -> RoPE:
         super().__init__()
 

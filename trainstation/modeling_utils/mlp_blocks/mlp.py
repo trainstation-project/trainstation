@@ -3,15 +3,15 @@ from __future__ import annotations
 from typing import Any, Literal
 
 import torch
-import torch.nn as nn
 
-from trainstation.config_utils import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.linear import ParameterizedLinear
 
 
-class MLP(nn.Module, Buildable):
+class MLP(BaseModule):
     class Config(BuildableArgs):
         mlp_type: Literal["MLP"] = "MLP"
         up_projection: ParameterizedLinear.Config

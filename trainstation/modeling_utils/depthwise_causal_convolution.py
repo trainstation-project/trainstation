@@ -9,8 +9,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import Field
 
-from trainstation.config_utils import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
@@ -38,7 +39,7 @@ def _get_last_state(x: torch.Tensor, kernel_size: int) -> torch.Tensor:
     return x[..., -kernel_size:]
 
 
-class DepthwiseCausalConvolution(nn.Conv1d, Buildable):
+class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
     class Config(BuildableArgs):
         hidden_size: int
         kernel_size: int

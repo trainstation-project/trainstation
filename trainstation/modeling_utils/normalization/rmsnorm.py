@@ -5,12 +5,12 @@ from typing import Callable
 import torch
 import torch.nn as nn
 
-from trainstation.config_utils import Buildable
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.normalization.base import Normalization
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
-class RMSNorm(nn.RMSNorm, Buildable):
+class RMSNorm(nn.RMSNorm, BaseModule):
     class Config(Normalization.Config):
         elementwise_affine: bool = True
         weight_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.ones_
