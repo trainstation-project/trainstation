@@ -14,7 +14,12 @@ from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
-from trainstation.modeling_utils.init_utils import BaseInit, get_initializer, get_torch_linear_bias_initializer
+from trainstation.modeling_utils.init_utils import (
+    BaseInit,
+    get_depth_scale,
+    get_initializer,
+    get_torch_linear_bias_initializer,
+)
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
@@ -69,10 +74,10 @@ class ParameterizedExperts(BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        get_initializer(self.config.weight_initializer, num_layers=self.config._num_layers)(self.weight)
+        get_initializer(self.config.weight_initializer, scale=get_depth_scale(self.config._num_layers))(self.weight)
 
         if self.bias is not None:
-            get_initializer(self.config.bias_initializer, num_layers=self.config._num_layers)(self.bias)
+            get_initializer(self.config.bias_initializer, scale=get_depth_scale(self.config._num_layers))(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)

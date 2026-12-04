@@ -28,12 +28,13 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
    of the child's config, `_layer_idx: int | None = PrivateAttr(None)`, so it can't be given in Python or YAML and
    isn't dumped. The parent sets it with `with_inferred`, which returns a
    copy (a config shared by every layer stays untouched): `block.with_inferred(layer_idx=i)()`. The module reads
-   it from `config._layer_idx`. A value needed deeper down (the number of layers of `NormalLayerNormalizedInit`) is
-   passed the same way at every hop: the Transformer to the blocks, each block to its attention and MLP block, each
-   of those to its linears, each linear to a `NormalLayerNormalizedInit` initializer (`get_initializer`, the other
-   initializers don't have it). `with_inferred` fails on a config that doesn't declare
-   the value, so a missing hop is an error, never a silent default. Building `NormalLayerNormalizedInit` gives the
-   plain `NormalInit` of the scaled std. Only make a value a config field if a user should choose it.
+   it from `config._layer_idx`. A value needed deeper down (the number of layers) is passed the same way at every
+   hop: the Transformer to the blocks, each block to its attention and MLP block, each of those to its linears.
+   `with_inferred` fails on a config that doesn't declare the value, so a missing hop is an error, never a silent
+   default. The linears build their initializers with `get_initializer`, passing the scale of the std of a
+   `ScaledNormalInit`, 1 / sqrt(2 * num_layers) (`get_depth_scale`, the other initializers have no scale); building
+   `ScaledNormalInit` gives the plain `NormalInit` of the scaled std. Only make a value a config field if a user
+   should choose it.
 7. **Build by calling the config.** Construct modules as `Component.Config(...)()`, children included
    (`self.up_projection = config.up_projection()`), never `Component(config=...)` or `config(some_value=...)`.
    A config the parent fills in entirely from its own settings (`RoPE.Config` from the transformer's
