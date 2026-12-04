@@ -8,11 +8,12 @@ import torch
 import torch.nn as nn
 from pydantic import Field
 
-from trainstation.config_utils import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
-class ParameterizedLinear(nn.Linear, Buildable):
+class ParameterizedLinear(nn.Linear, BaseModule):
     class Config(BuildableArgs):
         in_features: int
         out_features: int

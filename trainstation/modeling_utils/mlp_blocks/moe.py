@@ -10,10 +10,11 @@ import torch.nn.functional as F
 from pydantic import Field
 from torch.distributed._functional_collectives import all_reduce
 
-from trainstation.config_utils import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
 from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
@@ -37,7 +38,7 @@ def _get_default_initializer(data: dict) -> Callable[[torch.Tensor], torch.Tenso
     return partial(nn.init.uniform_, a=-bound, b=bound)
 
 
-class ParameterizedExperts(nn.Module, Buildable):
+class ParameterizedExperts(BaseModule):
     class Config(BuildableArgs):
         num_experts: int
         in_features: int
@@ -81,7 +82,7 @@ class ParameterizedExperts(nn.Module, Buildable):
         )
 
 
-class MoE(nn.Module, Buildable):
+class MoE(BaseModule):
     class Config(BuildableArgs):
         mlp_type: Literal["MoE"] = "MoE"
         router: ParameterizedLinear.Config

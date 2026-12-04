@@ -4,10 +4,9 @@ import math
 from typing import Any, Literal
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.config_utils import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.generation_cache import GenerationCache, GenerationState, LinearCache
 from trainstation.math import divide_if_divisible
 from trainstation.modeling_utils.activations import sigmoid
@@ -16,6 +15,7 @@ from trainstation.modeling_utils.attention_mask_info import (
     _prepare_causal_attention_mask,
     resolve_attention_and_position_info,
 )
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.position_embedding import PositionInfo, apply_rotary_pos_emb
@@ -25,7 +25,7 @@ ATTENTION_MULTIPLIER_INVERSE_SQRT_METHOD = "1 / sqrt(head_dim)"
 ATTENTION_MULTIPLIER_INVERSE_METHOD = "1 / head_dim"
 
 
-class SoftmaxAttention(nn.Module, Buildable):
+class SoftmaxAttention(BaseModule):
     class Config(BuildableArgs):
         sequence_mixer_type: Literal["softmax_attention"] = "softmax_attention"
         # query, key and value projection (and the attention gate's if `attention_gate`), the query heads of a group

@@ -3,13 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 import torch
-import torch.nn as nn
 
-from trainstation.config_utils import Buildable
 from trainstation.modeling_utils.activations.base import Activation
+from trainstation.modeling_utils.base import BaseModule
 
 
-class GLU(nn.Module, Buildable):
+class GLU(BaseModule):
     class Config(Activation.Config):
         activation: Activation.Config
 

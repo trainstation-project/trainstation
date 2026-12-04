@@ -6,11 +6,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.config_utils import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
-class ParameterizedEmbedding(nn.Module, Buildable):
+class ParameterizedEmbedding(BaseModule):
     class Config(BuildableArgs):
         num_embeddings: int
         embedding_dim: int

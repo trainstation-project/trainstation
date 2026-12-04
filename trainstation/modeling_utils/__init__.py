@@ -28,6 +28,7 @@ from trainstation.modeling_utils.activations import (
     clip_gradients,
 )
 from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, resolve_attention_and_position_info
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.depthwise_causal_convolution import DepthwiseCausalConvolution
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
