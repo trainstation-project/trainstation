@@ -378,6 +378,15 @@ class KernelArgs(BaseArgs):
         Kernel.validate_enabled(self.kernels)
 
 
+class GarbageCollectionArgs(BaseArgs):
+    # interval (in steps) for Python's garbage collection, the automatic garbage collection is disabled to avoid
+    # stragglers
+    interval: int = 50
+
+    def model_post_init(self, __context: Any) -> None:
+        assert self.interval > 0, "interval should be a positive integer"
+
+
 class TrainingArgs(BaseArgs):
     # randomization related arguments
     random_args: RandomArgs = RandomArgs()
@@ -405,6 +414,8 @@ class TrainingArgs(BaseArgs):
     distributed_args: DistributedArgs = DistributedArgs()
     # kernel args
     kernel_args: KernelArgs = KernelArgs()
+    # garbage collection related arguments
+    garbage_collection_args: GarbageCollectionArgs = GarbageCollectionArgs()
 
     @field_validator("optimizer_args", mode="before")
     @classmethod
