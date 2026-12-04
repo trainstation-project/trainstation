@@ -127,13 +127,13 @@ class BuildableArgs(BaseArgs):
 
         return self._owner(config=self, **kwargs)
 
-    def with_inferred(self, **values) -> BuildableArgs:
-        """copy of the config with the values the parent infers (like the layer index of a block), they are private
-        attributes (`_layer_idx: int | None = PrivateAttr(None)`) so they can't be set from the data and aren't dumped,
-        the config itself is unchanged (it can be shared by every layer)
+    def with_inferred(self, **values) -> BaseArgs:
+        """copy of the config with the values the parent infers (like the number of layers of an initializer), they are
+        private attributes (`_num_layers: int | None = PrivateAttr(None)`) so they can't be set from the data and aren't
+        dumped, the config itself is unchanged (it can be shared by every layer)
 
         Returns:
-            BuildableArgs: the copy
+            BaseArgs: the copy
         """
 
         config = self.model_copy()

@@ -15,6 +15,7 @@ from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, r
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
+from trainstation.modeling_utils.init_utils import NormalLayerNormalizedInit
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE
 from trainstation.modeling_utils.normalization import Normalization
@@ -44,6 +45,8 @@ class TransformerBlock(BaseModule):
         m_residual: float | None = None
         # index of the layer (inferred by the Transformer, the config can be shared by every block)
         _layer_idx: int | None = PrivateAttr(None)
+        # number of layers of the model (inferred by the Transformer), passed to the initializers
+        _num_layers: int | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.get_hidden_size()
@@ -74,13 +77,15 @@ class TransformerBlock(BaseModule):
 
         self.sequence_mixer_norm = config.sequence_mixer_norm()
         # the layer index picks the layer's state in the generation cache
-        self.sequence_mixer = config.sequence_mixer.with_inferred(layer_idx=self.layer_idx)()
+        self.sequence_mixer = config.sequence_mixer.with_inferred(
+            layer_idx=self.layer_idx, num_layers=config._num_layers
+        )()
         self.mlp_block_norm = config.mlp_block_norm()
         # the layer index names the router metrics of a MoE
         self.mlp_block = (
-            config.mlp_block.with_inferred(layer_idx=self.layer_idx)()
+            config.mlp_block.with_inferred(layer_idx=self.layer_idx, num_layers=config._num_layers)()
             if isinstance(config.mlp_block, MoE.Config)
-            else config.mlp_block()
+            else config.mlp_block.with_inferred(num_layers=config._num_layers)()
         )
 
     def forward(
@@ -201,7 +206,12 @@ class Transformer(BaseModule):
 
         self.embedding_dropout = config.embedding_dropout()
 
-        self.blocks = nn.ModuleList([block.with_inferred(layer_idx=i)() for i, block in enumerate(config.blocks)])
+        self.blocks = nn.ModuleList(
+            [
+                block.with_inferred(layer_idx=i, num_layers=len(config.blocks))()
+                for i, block in enumerate(config.blocks)
+            ]
+        )
         self.norm = config.norm()
 
         if config.lm_head is not None:

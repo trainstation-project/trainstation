@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from typing import Callable
-
 import torch
 import torch.nn as nn
 
 from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import BaseInit, OnesInit, ZerosInit, get_initializer
 from trainstation.modeling_utils.normalization.base import Normalization
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
@@ -14,8 +13,8 @@ class LayerNorm(nn.LayerNorm, BaseModule):
     class Config(Normalization.Config):
         elementwise_affine: bool = True
         bias: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.ones_
-        bias_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.zeros_
+        weight_initializer: BaseInit.Config = OnesInit.Config()
+        bias_initializer: BaseInit.Config = ZerosInit.Config()
 
     def __init__(self, config: Config) -> LayerNorm:
         self.config = config
@@ -26,10 +25,10 @@ class LayerNorm(nn.LayerNorm, BaseModule):
     @torch.no_grad()
     def reset_parameters(self) -> None:
         if self.weight is not None:
-            self.config.weight_initializer(self.weight)
+            get_initializer(self.config.weight_initializer)(self.weight)
 
         if self.bias is not None:
-            self.config.bias_initializer(self.bias)
+            get_initializer(self.config.bias_initializer)(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)

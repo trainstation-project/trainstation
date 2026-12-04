@@ -1,5 +1,3 @@
-from functools import partial
-
 import pytest
 import torch
 import torch.nn as nn
@@ -14,6 +12,7 @@ from trainstation.modeling_utils import (
     GLU,
     SELU,
     Activation,
+    ConstantInit,
     Hardshrink,
     Hardsigmoid,
     Hardswish,
@@ -90,7 +89,7 @@ def test_prelu() -> None:
     assert torch.allclose(prelu(x), F.prelu(x, prelu.weight))
     assert [name for name, _ in prelu.named_parameters()] == ["weight"]
 
-    prelu = PReLU.Config(weight_initializer=partial(nn.init.constant_, val=0.1))()
+    prelu = PReLU.Config(weight_initializer=ConstantInit.Config(value=0.1))()
     assert torch.equal(prelu.weight, torch.full((1,), 0.1))
 
     # meta-device initialization re-runs the initializer

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import math
-from functools import partial
-from typing import Any, Callable
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -12,6 +10,12 @@ from pydantic import Field
 from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
 from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import (
+    BaseInit,
+    get_initializer,
+    get_torch_linear_bias_initializer,
+    get_torch_linear_weight_initializer,
+)
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
@@ -45,11 +49,10 @@ class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
         kernel_size: int
         activation: Activation.Config | None = None
         bias: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = partial(nn.init.kaiming_uniform_, a=math.sqrt(5))
-        bias_initializer: Callable[[torch.Tensor], torch.Tensor] = Field(
-            default_factory=lambda data: partial(
-                nn.init.uniform_, a=-1 / math.sqrt(data["kernel_size"]), b=1 / math.sqrt(data["kernel_size"])
-            )
+        # the defaults are PyTorch's initialization of nn.Conv1d (the fan-in of a depthwise kernel is its size)
+        weight_initializer: BaseInit.Config = Field(default_factory=get_torch_linear_weight_initializer)
+        bias_initializer: BaseInit.Config = Field(
+            default_factory=lambda data: get_torch_linear_bias_initializer(data["kernel_size"])
         )
 
         def model_post_init(self, __context: Any) -> None:
@@ -139,10 +142,10 @@ class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        self.config.weight_initializer(self.weight)
+        get_initializer(self.config.weight_initializer)(self.weight)
 
         if self.bias is not None:
-            self.config.bias_initializer(self.bias)
+            get_initializer(self.config.bias_initializer)(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)

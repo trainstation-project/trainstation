@@ -1,12 +1,10 @@
-from functools import partial
-
 import pytest
 import torch
 import torch.nn as nn
 from pydantic import ValidationError
 from torch.testing import assert_close
 
-from trainstation.modeling_utils import GELU, GLU, DepthwiseCausalConvolution, SiLU
+from trainstation.modeling_utils import GELU, GLU, ConstantInit, DepthwiseCausalConvolution, SiLU, ZerosInit
 
 
 _ACTIVATIONS = {"silu": SiLU.Config(), "gelu": GELU.Config()}
@@ -232,8 +230,8 @@ def test_initializers() -> None:
     config = DepthwiseCausalConvolution.Config(
         hidden_size=_HIDDEN_SIZE,
         kernel_size=4,
-        weight_initializer=partial(nn.init.constant_, val=0.5),
-        bias_initializer=nn.init.zeros_,
+        weight_initializer=ConstantInit.Config(value=0.5),
+        bias_initializer=ZerosInit.Config(),
     )
     assert torch.equal(config().bias, torch.zeros(_HIDDEN_SIZE))
 
