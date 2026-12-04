@@ -102,8 +102,9 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
     save_path = config["save_args"]["save_path"]
     for iteration in [20, 40]:
         checkpoint = os.path.join(save_path, f"global_step{iteration}")
-        assert os.path.isdir(os.path.join(checkpoint, "model"))
-        assert os.path.isdir(os.path.join(checkpoint, "optimizer"))
+        # the model and the optimizer in a single DCP checkpoint (like the async save)
+        assert os.path.isfile(os.path.join(checkpoint, "model_optimizer", ".metadata"))
+        assert not os.path.exists(os.path.join(checkpoint, "model"))
         assert os.path.isfile(os.path.join(checkpoint, "lr_scheduler.pt"))
         assert os.path.isfile(os.path.join(checkpoint, "training_config.yml"))
         assert sorted(os.listdir(os.path.join(checkpoint, "rng_state"))) == [
@@ -184,3 +185,23 @@ def test_killswitch_stops_training_after_the_checkpoint(tmp_path) -> None:
     assert not os.path.exists(os.path.join(save_path, "global_step40"))
     with open(os.path.join(save_path, "latest_checkpointed_iteration.json")) as f:
         assert json.load(f)["latest_checkpointed_iteration"] == 20
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_resume_loads_only_the_model_from_a_checkpoint_with_the_optimizer(tmp_path) -> None:
+    config = _training_config(tmp_path)
+    config["save_args"]["save_interval"] = 20
+    _run_pretraining(tmp_path, nproc=2, config=config)
+
+    config["load_args"] = {
+        "load_path": config["save_args"]["save_path"],
+        "iteration": 20,
+        "load_optimizer": False,
+        "load_lr_scheduler": False,
+    }
+    config["save_args"]["save_path"] = f"{tmp_path}/resumed-checkpoints"
+
+    output = _run_pretraining(tmp_path, nproc=2, config=config)
+
+    assert "loading checkpoint saved at" in output
+    assert len(_get_losses(output, "train")) == 2
