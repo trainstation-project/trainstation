@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from tests.utils import get_toy_transformer_config
+from tests.helpers import get_toy_transformer_config
 from trainstation.modeling_utils import (
     LMHead,
     MoE,

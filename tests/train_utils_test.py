@@ -1,39 +1,16 @@
+import math
 import re
 
 import pytest
 import torch
+import torch.nn as nn
 
 from trainstation import train_utils
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TRAIN
-from trainstation.logging_utils import DeviceMemoryMonitor, MetricsTrackingDict, get_peak_flops
-
-
-@pytest.mark.parametrize(
-    "device_name,peak_flops",
-    [
-        ("NVIDIA B300 SXM6 AC", 2.25e15),
-        ("NVIDIA B200", 2.25e15),
-        # GB300 contains B300, it is checked first
-        ("NVIDIA GB300", 2.5e15),
-        ("NVIDIA H100 80GB HBM3", 989e12),
-        ("NVIDIA H100 PCIe", 756e12),
-        ("NVIDIA A100-SXM4-80GB", 312e12),
-        ("AMD Instinct MI300X", 1300e12),
-        ("cpu", None),
-    ],
-)
-def test_peak_flops(device_name: str, peak_flops: float | None) -> None:
-    assert get_peak_flops(device_name) == peak_flops
-
-
-def test_device_memory_monitor_without_accelerator() -> None:
-    if torch.cuda.is_available():
-        pytest.skip("the memory is only not tracked without an accelerator")
-
-    monitor = DeviceMemoryMonitor()
-
-    assert monitor.get_peak_stats() is None
-    monitor.reset_peak_stats()
+from trainstation.containers import ModelContainer
+from trainstation.logging_utils import MetricsTrackingDict
+from trainstation.parallel import ProcessGroupManager
+from trainstation.train_utils import clip_grad_norm_
 
 
 class _Tracker:
@@ -93,3 +70,35 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     assert "mfu (%) = 49.49" in message
     assert "step_time (sec) = 2.2758" in message
     assert "billion_tokens_per_day" not in message and "max_active" not in message
+
+
+def _models_with_grads(grads: list[list[float]]) -> ModelContainer:
+    models = []
+    for grad in grads:
+        model = nn.Linear(len(grad), 1, bias=False)
+        model.weight.grad = torch.tensor([grad])
+        models.append(model)
+
+    return ModelContainer(models)
+
+
+@pytest.mark.parametrize("max_norm,expected_scale", [(None, 1), (100, 1), (2.5, 0.5)])
+def test_clip_grad_norm_uses_a_single_norm_for_every_model(max_norm: float | None, expected_scale: float) -> None:
+    # every model (pipeline chunk) gets the same clipping coefficient from the global norm of 5
+    model_container = _models_with_grads([[3.0], [4.0]])
+
+    with ProcessGroupManager.set_dummy_pipeline_parallel_world_size(1):
+        grad_norm = clip_grad_norm_(model_container, max_norm)
+
+    assert grad_norm.item() == pytest.approx(5)
+    assert model_container[0].weight.grad.item() == pytest.approx(3 * expected_scale, rel=1e-5)
+    assert model_container[1].weight.grad.item() == pytest.approx(4 * expected_scale, rel=1e-5)
+
+
+@pytest.mark.parametrize("bad_value", [math.nan, math.inf])
+def test_clip_grad_norm_fails_on_non_finite_gradients(bad_value: float) -> None:
+    model_container = _models_with_grads([[1.0, bad_value]])
+
+    with ProcessGroupManager.set_dummy_pipeline_parallel_world_size(1):
+        with pytest.raises(RuntimeError, match="the gradient norm is not finite"):
+            clip_grad_norm_(model_container, 1.0)

@@ -1,8 +1,16 @@
+import math
+
 import pytest
 import torch
 import torch.nn.functional as F
 
-from trainstation.modeling_utils import IGNORE_INDEX, get_autoregressive_language_modeling_loss
+from trainstation.modeling_utils import (
+    IGNORE_INDEX,
+    get_autoregressive_language_modeling_loss,
+    get_global_num_tokens,
+    get_input_ids_and_labels,
+)
+from trainstation.parallel import ProcessGroupManager
 
 
 _VOCAB_SIZE = 11
@@ -94,3 +102,58 @@ def test_compiled_chunked_loss_in_bf16() -> None:
     torch.testing.assert_close(loss, reference_loss)
     torch.testing.assert_close(hidden_states.grad, reference_hidden_states.grad)
     torch.testing.assert_close(weight.grad, reference_weight.grad)
+
+
+def test_global_num_tokens_skips_ignored_labels() -> None:
+    labels = [torch.tensor([[1, IGNORE_INDEX, 2]]), torch.tensor([[IGNORE_INDEX, IGNORE_INDEX, 3]])]
+
+    with ProcessGroupManager.set_dummy_data_parallel_world_size(1):
+        assert get_global_num_tokens(labels) == 3
+
+
+def test_loss_skips_ignored_labels() -> None:
+    hidden_states = torch.randn(1, 3, 4)
+    lm_head_weight = torch.randn(5, 4)
+    labels = torch.tensor([[1, IGNORE_INDEX, 2]])
+
+    expected = get_autoregressive_language_modeling_loss(hidden_states[:, [0, 2]], lm_head_weight, labels[:, [0, 2]])
+    torch.testing.assert_close(
+        get_autoregressive_language_modeling_loss(hidden_states, lm_head_weight, labels), expected
+    )
+
+
+def test_input_ids_and_labels_are_shifted_by_one() -> None:
+    input_ids, labels = get_input_ids_and_labels({"text": torch.arange(10).view(2, 5).int()})
+
+    assert input_ids.dtype == labels.dtype == torch.long
+    assert input_ids.tolist() == [[0, 1, 2, 3], [5, 6, 7, 8]]
+    assert labels.tolist() == [[1, 2, 3, 4], [6, 7, 8, 9]]
+
+
+def test_loss_is_summed_and_scaled_by_lm_loss_multiplier() -> None:
+    hidden_states = torch.randn(2, 4, 8)
+    lm_head_weight = torch.randn(_VOCAB_SIZE, 8)
+    labels = torch.randint(0, _VOCAB_SIZE, (2, 4))
+
+    summed = get_autoregressive_language_modeling_loss(hidden_states, lm_head_weight, labels)
+    mean = get_autoregressive_language_modeling_loss(hidden_states, lm_head_weight, labels, lm_loss_multiplier=1 / 8)
+
+    logits = torch.nn.functional.linear(hidden_states, lm_head_weight)
+
+    assert summed.dim() == 0
+    assert summed.item() == pytest.approx(
+        torch.nn.functional.cross_entropy(logits.flatten(0, 1), labels.flatten(), reduction="sum").item()
+    )
+    assert mean.item() == pytest.approx(summed.item() / 8)
+
+
+def test_uniform_logits_give_log_vocab_size_loss() -> None:
+    # a zero LM head gives the same logit to every token
+    loss = get_autoregressive_language_modeling_loss(
+        torch.randn(1, 3, 8),
+        torch.zeros(_VOCAB_SIZE, 8),
+        torch.zeros(1, 3, dtype=torch.long),
+        lm_loss_multiplier=1 / 3,
+    )
+
+    assert loss.item() == pytest.approx(math.log(_VOCAB_SIZE))

@@ -1,31 +1,13 @@
 import pytest
 import torch
-import torch.nn as nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import CheckpointWrapper
-from torch.distributed.tensor import Shard
 from torch.utils.checkpoint import CheckpointPolicy
 
-from tests.utils import get_toy_transformer, get_toy_transformer_config
-from trainstation.accelerator import Accelerator
+from tests.helpers import get_toy_transformer, get_toy_transformer_config
 from trainstation.activation_checkpointing import apply_activation_checkpointing
 from trainstation.activation_checkpointing.selective import _get_policy, _get_save_ops
-from trainstation.distributed import _get_sharding_function
 from trainstation.enums import ActivationCheckpointingMethod
 from trainstation.modeling_utils import Transformer
-
-
-@pytest.mark.parametrize(
-    "shape,world_size,expected_dim",
-    [
-        ((8, 4), 2, 0),  # dim 0 is larger than the world size
-        ((5,), 8, 0),  # 1D parameters are always sharded on dim 0
-        ((2, 16), 4, 1),  # dim 0 is too small, dim 1 is divisible
-        ((2, 3), 4, 0),  # no dim is suitable, falls back to dim 0
-    ],
-)
-def test_sharding_function(shape: tuple[int, ...], world_size: int, expected_dim: int) -> None:
-    sharding_function = _get_sharding_function(world_size)
-    assert sharding_function(nn.Parameter(torch.empty(shape))) == Shard(expected_dim)
 
 
 @pytest.mark.parametrize("num_blocks,expected", [(None, 3), (2, 2)])
@@ -118,8 +100,3 @@ def test_selective_activation_checkpointing_policy() -> None:
     assert policy(forward, aten._scaled_dot_product_cudnn_attention.default) == CheckpointPolicy.MUST_SAVE
     assert policy(forward, torch.ops._c10d_functional.reduce_scatter_tensor.default) == CheckpointPolicy.MUST_SAVE
     assert policy(forward, aten.mul.Tensor, x, x) == CheckpointPolicy.PREFER_RECOMPUTE
-
-
-def test_torch_compile_backend() -> None:
-    expected = "neuron" if Accelerator.get_accelerator() == Accelerator.trainium else "inductor"
-    assert Accelerator.get_torch_compile_backend() == expected

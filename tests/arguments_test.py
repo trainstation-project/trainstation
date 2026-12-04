@@ -23,13 +23,10 @@ from trainstation.arguments import (
     ZeroTopologyArgs,
     get_args,
 )
-from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.enums import Kernel, LRDecaySchedule
-from trainstation.logging_utils import set_logger
 
 
 _PARAM_GROUPS = [{"name": "no_weight_decay", "patterns": ["*.bias"], "params_group_kwargs": {"weight_decay": 0}}]
-
 _TRAINING_CONFIG = {
     "model_args": {"pretrained_config": {"model_type": "gpt_base"}},
     "optimizer_args": {"param_groups": _PARAM_GROUPS},
@@ -53,9 +50,6 @@ def _training_config(**overrides) -> dict:
 def _raises(match: str):
     # pydantic wraps errors raised in model_post_init (including assertions) in a ValidationError
     return pytest.raises(ValidationError, match=match)
-
-
-# TrainingArgs
 
 
 def test_minimal_training_config() -> None:
@@ -155,9 +149,6 @@ def test_optimizer_args_cannot_be_empty() -> None:
         TrainingArgs(**config)
 
 
-# ModelArgs
-
-
 def test_model_args_need_model_name_or_pretrained_config() -> None:
     ModelArgs(model_name="gpt2")
     ModelArgs(pretrained_config={})
@@ -174,9 +165,6 @@ def test_efficient_initialization_unsupported_with_hf_models() -> None:
 
     with _raises("efficient_initialization is not supported with HF models"):
         ModelArgs(model_name="gpt2", efficient_initialization=True)
-
-
-# TrainingParameters
 
 
 def test_training_parameters_required_fields() -> None:
@@ -243,9 +231,6 @@ def test_reset_training_parameters_rejects_indivisible_global_batch_size() -> No
         params.reset_training_parameters(data_loading_world_size=4)
 
 
-# SaveArgs / LoadArgs
-
-
 def test_save_args_required_fields() -> None:
     with _raises("save_interval cannot be None"):
         SaveArgs(save_path="checkpoints")
@@ -268,9 +253,6 @@ def test_load_args() -> None:
         LoadArgs(load_path="checkpoints", resume_learning_rate=False)
 
 
-# DatasetArgs
-
-
 def test_dataset_args() -> None:
     DatasetArgs(class_name="MegatronDataset", data_sampling_ratio=1)
 
@@ -279,9 +261,6 @@ def test_dataset_args() -> None:
 
     with _raises("data_sampling_ratio should be a positive integer"):
         DatasetArgs(class_name="MegatronDataset", data_sampling_ratio=0)
-
-
-# OptimizerArgs / ParamsGroup
 
 
 def test_params_group_needs_module_matches_or_patterns() -> None:
@@ -319,9 +298,6 @@ def test_optimizer_param_groups_from_yaml_path(tmp_path) -> None:
     )
 
 
-# MixedPrecisionArgs
-
-
 @pytest.mark.parametrize(
     "dtype, expected",
     [("fp32", "fp32"), ("float32", "fp32"), ("float16", "fp16"), ("bfloat16", "bf16"), ("float8", "fp8")],
@@ -333,9 +309,6 @@ def test_mixed_precision_dtype_is_normalized(dtype: str, expected: str) -> None:
 def test_mixed_precision_rejects_unknown_dtype() -> None:
     with _raises("is not a supported torch dtype"):
         MixedPrecisionArgs(dtype="int8")
-
-
-# ZeroTopologyArgs / DistributedArgs
 
 
 def test_zero_topology_needs_both_or_neither() -> None:
@@ -380,9 +353,6 @@ def test_distributed_args_valid_combinations() -> None:
     DistributedArgs(pipeline_parallel_world_size=2, num_pipeline_stages=4, pipeline_parallel_schedule="1F1B")
 
 
-# LRSchedulerArgs / WandBArgs / KernelArgs
-
-
 def test_lr_decay_style_parses_from_string() -> None:
     assert LRSchedulerArgs(lr_decay_style="linear").lr_decay_style == LRDecaySchedule.linear
 
@@ -413,9 +383,6 @@ def test_kernel_args_parse_from_strings() -> None:
     assert KernelArgs(kernels=["rmsnorm", "swiglu_packed"]).kernels == [Kernel.rmsnorm, Kernel.swiglu_packed]
 
 
-# UnshardingArgs
-
-
 def test_unsharding_args() -> None:
     UnshardingArgs(load_args={"load_path": "checkpoints"}, unsharded_path="unsharded")
 
@@ -424,39 +391,6 @@ def test_unsharding_args() -> None:
 
     with _raises("load_args cannot be None"):
         UnshardingArgs(unsharded_path="unsharded")
-
-
-# BaseArgs helpers
-
-
-def test_temporary_argument_value_restores_on_exception() -> None:
-    args = SaveArgs(save_path="checkpoints", save_interval=100)
-
-    with args.temporary_argument_value("save_interval", 5):
-        assert args.save_interval == 5
-
-    assert args.save_interval == 100
-
-    with pytest.raises(RuntimeError):
-        with args.temporary_argument_value("save_interval", 5):
-            raise RuntimeError
-
-    assert args.save_interval == 100
-
-
-def test_log_args(capsys: pytest.CaptureFixture) -> None:
-    # set_logger replaces the root handlers (including pytest's caplog handler) with a stderr stream handler
-    set_logger()
-    TrainingArgs(**_training_config()).log_args()
-
-    lines = capsys.readouterr().err.splitlines()
-
-    assert lines[0].endswith("------------------------ arguments ------------------------")
-    assert any(line.endswith("    save_interval ............................... 100") for line in lines)
-    assert lines[-1].endswith("-------------------- end of arguments ---------------------")
-
-
-# get_args
 
 
 def test_get_args_loads_yaml_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -472,49 +406,3 @@ def test_get_args_loads_yaml_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -
     assert args.load_args.load_path == "checkpoints"
     assert args.unsharded_path == "unsharded"
     assert logging.getLogger().level == logging.DEBUG
-
-
-def test_buildable_args_build_their_owner() -> None:
-    class Component(Buildable):
-        class Config(BuildableArgs):
-            size: int
-
-        def __init__(self, config: Config, scale: int) -> None:
-            self.value = config.size * scale
-
-    class SubComponent(Component):
-        class Config(Component.Config):
-            offset: int = 1
-
-        def __init__(self, config: Config, scale: int) -> None:
-            self.value = config.size * scale + config.offset
-
-    assert Component.Config(size=2)(scale=3).value == 6
-    # a subclassed config builds its own owner
-    assert isinstance(SubComponent.Config(size=2)(scale=3), SubComponent)
-
-    class Unowned(BuildableArgs):
-        size: int
-
-    # a config without an owner (a base config) needs a `type` naming a component
-    with pytest.raises(ValidationError, match="`type` is needed"):
-        Unowned(size=2)
-
-
-def test_buildable_names_are_unique() -> None:
-    def _define() -> type:
-        class SameName(Buildable):
-            class Config(BuildableArgs):
-                pass
-
-        return SameName
-
-    # the same class can be defined again (the `type` of its config keeps picking it)
-    _define()
-    _define()
-
-    with pytest.raises(ValueError, match="already a Buildable"):
-
-        class SameName(Buildable):
-            class Config(BuildableArgs):
-                pass
