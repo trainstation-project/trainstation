@@ -56,7 +56,7 @@ def _toy_transformer(mlp_type: str = "MLP", **kwargs) -> Transformer:
         lambda: PReLU.Config(num_parameters=4)(),
         lambda: SoftplusDecayGate.Config(output_size=4)(),
         lambda: DepthwiseCausalConvolution.Config(hidden_size=4, kernel_size=3)(),
-        lambda: RoPE(4, max_position_embeddings=8, base=10000),
+        lambda: RoPE.Config(head_dim=4, max_position_embeddings=8, base=10000)(),
     ],
     ids=["embedding", "lm-head", "layernorm", "rmsnorm", "p-norm", "prelu", "decay-gate", "convolution", "rope"],
 )
@@ -84,7 +84,7 @@ def test_transformer_is_initialized(kwargs: dict) -> None:
 
 
 def test_rope_marks_a_grown_cache() -> None:
-    rope = RoPE(4, max_position_embeddings=8, base=10000)
+    rope = RoPE.Config(head_dim=4, max_position_embeddings=8, base=10000)()
     rope(16)
 
     assert rope.max_seq_len_cached == 16

@@ -109,8 +109,8 @@ _BUILDABLE_CONFIGS: dict[str, type[BuildableArgs]] = {}
 class BuildableArgs(BaseArgs):
     """config of a component, defined as the nested `Config` of the component's class (which subclasses `Buildable`)
 
-    calling the config constructs the component as `owner(config=self, **kwargs)`, the kwargs are runtime values that
-    aren't part of the configuration (like the sizes and the initialization of the parent model)
+    calling the config constructs the component as `owner(config=self, **kwargs)`, modules take only the config, the
+    kwargs are for components built around objects that aren't configuration (like the parameters of an optimizer)
 
     configs of different components can share a base config (e.g. `PNorm.Config` subclasses `RMSNorm.Config`, both
     subclass `Normalization.Config`), a field typed with the base accepts any of them: a config object as is, or data
@@ -126,6 +126,22 @@ class BuildableArgs(BaseArgs):
             )
 
         return self._owner(config=self, **kwargs)
+
+    def with_inferred(self, **values) -> BuildableArgs:
+        """copy of the config with the values the parent infers (like the layer index of a block), they are private
+        attributes (`_layer_idx: int | None = PrivateAttr(None)`) so they can't be set from the data and aren't dumped,
+        the config itself is unchanged (it can be shared by every layer)
+
+        Returns:
+            BuildableArgs: the copy
+        """
+
+        config = self.model_copy()
+        for name, value in values.items():
+            assert f"_{name}" in self.__private_attributes__, f"{name} isn't inferred by {type(self).__qualname__}"
+            setattr(config, f"_{name}", value)
+
+        return config
 
     @model_validator(mode="wrap")
     @classmethod

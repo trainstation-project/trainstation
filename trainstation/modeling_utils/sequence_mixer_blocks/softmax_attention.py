@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 import torch
 import torch.nn.functional as F
+from pydantic import PrivateAttr
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.generation_cache import GenerationCache, GenerationState, LinearCache
@@ -47,8 +48,8 @@ class SoftmaxAttention(BaseModule):
         causal: bool = True
         # rotate the queries and keys with the cos / sin of `position_info`
         use_rope: bool = True
-        # index of the layer in the generation cache, only needed to generate with a cache
-        layer_idx: int | None = None
+        # index of the layer in the generation cache (inferred by the Transformer), only needed to generate with a cache
+        _layer_idx: int | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             assert self.attention_multiplier_method in [
@@ -114,7 +115,7 @@ class SoftmaxAttention(BaseModule):
         self.attention_gate = config.attention_gate
         self.exclusive_self_attention = config.exclusive_self_attention
         self.use_rope = config.use_rope
-        self.layer_idx = config.layer_idx
+        self.layer_idx = config._layer_idx
 
         if config.attention_multiplier_method == ATTENTION_MULTIPLIER_INVERSE_SQRT_METHOD:
             self.attention_multiplier = 1 / math.sqrt(self.head_dim)
