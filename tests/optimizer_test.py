@@ -1,6 +1,9 @@
+import copy
+
 import pytest
 import torch
 import torch.nn as nn
+from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoint_wrapper
 
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.containers import ModelContainer
@@ -226,3 +229,74 @@ def test_earlier_optimizer_claims_params_first() -> None:
 def test_params_unmatched_by_every_optimizer_raise() -> None:
     with pytest.raises(ValueError, match=r"didn't match any params group.*\.bias"):
         _param_names(_Model(), _two_optimizers()[0])
+
+
+# state dict
+
+
+def _train_step(models: ModelContainer, optimizers: OptimizerContainer) -> None:
+    for model in models:
+        model(torch.ones(1, 2)).sum().backward()
+
+    optimizers.step()
+    optimizers.zero_grad()
+
+
+def test_optimizer_container_state_dict_round_trip_with_multiple_optimizers_per_model() -> None:
+    torch.manual_seed(0)
+    models = ModelContainer([_Model()])
+    optimizers = get_optimizer_container(_two_optimizers(), models)
+    _train_step(models, optimizers)
+
+    # copied, like a save to disk (the state dict holds the optimizers' own state tensors)
+    state_dict = copy.deepcopy(optimizers.state_dict())
+
+    # flattened and keyed by the parameter names, the 2 optimizers of a model don't collide
+    assert "param_groups.block.linear.weight.lr" in state_dict
+    assert "state.head.bias.exp_avg" in state_dict
+    assert "state.head.bias.step" in state_dict
+
+    new_models = ModelContainer([_Model()])
+    new_models.load_state_dict(models.state_dict())
+    new_optimizers = get_optimizer_container(_two_optimizers(), new_models)
+    new_optimizers.load_state_dict(state_dict)
+
+    for optimizer, new_optimizer in zip(optimizers, new_optimizers):
+        for param, new_param in zip(optimizer.param_groups[0]["params"], new_optimizer.param_groups[0]["params"]):
+            for key, value in optimizer.state[param].items():
+                assert torch.equal(value, new_optimizer.state[new_param][key]), key
+
+    # the same next step
+    _train_step(models, optimizers)
+    _train_step(new_models, new_optimizers)
+
+    for model, new_model in zip(models, new_models):
+        for param, new_param in zip(model.parameters(), new_model.parameters()):
+            assert torch.equal(param, new_param)
+
+
+def test_param_groups_have_the_canonical_parameter_names() -> None:
+    # torch compile and activation checkpointing add segments to the parameter names, the model's state dict doesn't
+    # have them
+    model = _Model()
+    model.block = checkpoint_wrapper(model.block)
+    compiled_model = torch.compile(model)
+
+    (optimizer,) = get_optimizer_container([_optimizer_args()], ModelContainer([compiled_model]))
+
+    assert optimizer.param_groups[0]["param_names"] == sorted(model.state_dict().keys())
+    assert "_orig_mod.block._checkpoint_wrapped_module.linear.weight" in dict(compiled_model.named_parameters())
+
+
+def test_optimizer_container_state_dict_before_the_first_step() -> None:
+    model = _Model()
+    initial = {name: param.detach().clone() for name, param in model.named_parameters()}
+    optimizers = get_optimizer_container(_two_optimizers(), ModelContainer([model]))
+
+    state_dict = optimizers.state_dict()
+
+    # the state is created without changing the parameters, Adam's first real update is still step 1
+    assert all(torch.equal(param, initial[name]) for name, param in model.named_parameters())
+    assert state_dict["state.head.bias.step"] == 0
+    assert torch.equal(state_dict["state.head.bias.exp_avg"], torch.zeros(1))
+    assert all(param.grad is None for param in model.parameters())

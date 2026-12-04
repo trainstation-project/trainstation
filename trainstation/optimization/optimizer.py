@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from torch.optim.adadelta import Adadelta as TorchAdadelta
 from torch.optim.adagrad import Adagrad as TorchAdagrad
 from torch.optim.adam import Adam as TorchAdam
@@ -12,9 +14,13 @@ from torch.optim.rprop import Rprop as TorchRprop
 from torch.optim.sgd import SGD as TorchSGD
 
 from trainstation.arguments import OptimizerArgs
-from trainstation.containers import ModelContainer
-from trainstation.optimization.lr_scheduler import LRSchedulerContainer
+from trainstation.containers import ModelContainer, _SteppableContainer
 from trainstation.optimization.params_group import get_param_groups_list
+from trainstation.optimization.state_dict import (
+    get_flat_optimizer_state_dict,
+    init_optimizer_state,
+    load_flat_optimizer_state_dict,
+)
 
 
 # https://pytorch.org/docs/stable/optim.html
@@ -34,10 +40,23 @@ _OPTIMIZER_CLASSES = {
 }
 
 
-class OptimizerContainer(LRSchedulerContainer):
+class OptimizerContainer(_SteppableContainer):
     def zero_grad(self, set_to_none: bool = True) -> None:
         for optimizer in self:
             optimizer.zero_grad(set_to_none=set_to_none)
+
+    def state_dict(self) -> dict:
+        state_dict = {}
+        for optimizer in self:
+            init_optimizer_state(optimizer)
+            state_dict.update(get_flat_optimizer_state_dict(optimizer))
+
+        return state_dict
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        for optimizer in self:
+            init_optimizer_state(optimizer)
+            load_flat_optimizer_state_dict(optimizer, state_dict)
 
 
 def get_optimizer_container(
