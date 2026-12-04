@@ -6,6 +6,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from pydantic import PrivateAttr
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.generation_cache import GenerationCache
@@ -40,6 +41,8 @@ class TransformerBlock(BaseModule):
         mlp_block: MLPBlockConfig
         # multiplier of the sequence mixer and MLP block outputs before they are added to the residual
         m_residual: float | None = None
+        # index of the layer (inferred by the Transformer, the config can be shared by every block)
+        _layer_idx: int | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.get_hidden_size()
@@ -61,22 +64,22 @@ class TransformerBlock(BaseModule):
         def get_hidden_size(self) -> int:
             return self.sequence_mixer.input_projection.in_features
 
-    def __init__(self, config: Config, layer_idx: int) -> TransformerBlock:
+    def __init__(self, config: Config) -> TransformerBlock:
         super().__init__()
 
         self.config = config
-        self.layer_idx = layer_idx
+        self.layer_idx = config._layer_idx
         self.m_residual = config.m_residual
 
-        assert config.sequence_mixer.layer_idx in (None, layer_idx), "the sequence mixer is of another layer"
-
         self.sequence_mixer_norm = config.sequence_mixer_norm()
-        # the layer index picks the layer's state in the generation cache, the config can be shared by every block
-        self.sequence_mixer = config.sequence_mixer.model_copy(update={"layer_idx": layer_idx})()
+        # the layer index picks the layer's state in the generation cache
+        self.sequence_mixer = config.sequence_mixer.with_inferred(layer_idx=self.layer_idx)()
         self.mlp_block_norm = config.mlp_block_norm()
         # the layer index names the router metrics of a MoE
         self.mlp_block = (
-            config.mlp_block(layer_idx=layer_idx) if isinstance(config.mlp_block, MoE.Config) else config.mlp_block()
+            config.mlp_block.with_inferred(layer_idx=self.layer_idx)()
+            if isinstance(config.mlp_block, MoE.Config)
+            else config.mlp_block()
         )
 
     def forward(
@@ -197,7 +200,7 @@ class Transformer(BaseModule):
 
         self.embedding_dropout = config.embedding_dropout()
 
-        self.blocks = nn.ModuleList([block(layer_idx=i) for i, block in enumerate(config.blocks)])
+        self.blocks = nn.ModuleList([block.with_inferred(layer_idx=i)() for i, block in enumerate(config.blocks)])
         self.norm = config.norm()
 
         if config.lm_head is not None:
@@ -206,17 +209,17 @@ class Transformer(BaseModule):
         rope_dim = config.get_rope_dim()
         if rope_dim is not None:
             if config.rope_scaling is None:
-                self.rope = RoPE(
-                    rope_dim, max_position_embeddings=config.max_position_embeddings, base=config.rope_theta
-                )
+                self.rope = RoPE.Config(
+                    head_dim=rope_dim, max_position_embeddings=config.max_position_embeddings, base=config.rope_theta
+                )()
             else:
-                self.rope = YaRNScaledRoPE(
-                    rope_dim,
+                self.rope = YaRNScaledRoPE.Config(
+                    head_dim=rope_dim,
                     max_position_embeddings=config.max_position_embeddings,
                     base=config.rope_theta,
                     scale=config.rope_scaling["factor"],
                     original_max_position_embeddings=config.rope_scaling["original_max_position_embeddings"],
-                )
+                )()
 
     def get_num_flops_per_token(self, sequence_length: int) -> int:
         """training FLOPs per token, with torchtitan's (and PaLM's) MFU convention: 6 times the parameters every

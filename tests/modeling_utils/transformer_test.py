@@ -230,14 +230,26 @@ def test_transformer_blocks_get_their_layer_idx() -> None:
     assert [block.sequence_mixer.layer_idx for block in transformer.blocks] == list(range(_NUM_LAYERS))
 
     # the shared block config is untouched
-    assert transformer.config.blocks[0].sequence_mixer.layer_idx is None
+    assert transformer.config.blocks[0]._layer_idx is None
+    assert transformer.config.blocks[0].sequence_mixer._layer_idx is None
 
     # the MoE's losses are named by the layer
     extra_metrics = transformer(torch.randint(0, _VOCAB_SIZE, (2, 5))).extra_metrics
     assert {f"{MOE_ROUTER_AUX_LOSS}/{i}" for i in range(_NUM_LAYERS)} <= set(extra_metrics)
 
-    with pytest.raises(AssertionError, match="another layer"):
-        _transformer_config(block=_block_config(layer_idx=1))()
+
+def test_layer_idx_cant_be_specified() -> None:
+    # inferred by the Transformer, not part of the configuration
+    with pytest.raises(ValidationError):
+        _attention_config(layer_idx=1)
+
+    with pytest.raises(ValidationError):
+        SoftmaxAttention.Config.model_validate({**_attention_config().model_dump(), "_layer_idx": 1})
+
+    assert "layer_idx" not in str(_transformer_config(block=_block_config(mlp_block=_moe_config())).model_dump())
+
+    with pytest.raises(AssertionError, match="isn't inferred"):
+        _mlp_config().with_inferred(layer_idx=0)
 
 
 def test_transformer_from_yaml() -> None:

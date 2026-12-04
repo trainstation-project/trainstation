@@ -1,6 +1,6 @@
 ---
 name: base-module
-description: Use whenever adding or changing an nn.Module in trainstation/. Every module subclasses BaseModule (nn.Module + Buildable), is configured by a nested Config and is built by calling that config.
+description: Use whenever adding or changing an nn.Module in trainstation/. Every module subclasses BaseModule (nn.Module + Buildable), takes only its nested Config and is built by calling that config.
 ---
 
 # Modules: subclass BaseModule
@@ -17,15 +17,22 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
 3. **Import path.** Inside `trainstation/modeling_utils` import it from its submodule
    (`from trainstation.modeling_utils.base import BaseModule`) to avoid import cycles; elsewhere use
    `from trainstation.modeling_utils import BaseModule`.
-4. **Configured by a nested `Config`.** A configurable module defines `class Config(BuildableArgs)` (or a
-   subclass of a shared base config like `Normalization.Config` or `Activation.Config`, so a `type` key can
-   pick it). Its `__init__` takes `config: Config` plus only runtime values that aren't configuration, and
-   stores `self.config = config`. When the torch class's `__init__` calls `reset_parameters` (which reads the
-   config, like `nn.Linear`), set it before `super().__init__(...)`.
-5. **Build by calling the config.** Construct modules as `Component.Config(...)()`, children included
-   (`self.up_projection = config.up_projection()`), never `Component(config=...)`. A module without a `Config`
-   (like `RoPE`) is constructed directly.
-6. **Unique class names.** Configs are registered by the class name for the `type` key, so two modules can't
+4. **Every module has a nested `Config`.** It defines `class Config(BuildableArgs)` (or a subclass of a shared
+   base config like `Normalization.Config` or `Activation.Config`, so a `type` key can pick it), even a module
+   with few settings (`RoPE.Config(head_dim=..., max_position_embeddings=..., base=...)`).
+5. **`__init__` takes only the config.** The signature is `def __init__(self, config: Config)`, with no other
+   arguments. It stores `self.config = config`; when the torch class's `__init__` calls `reset_parameters` (which
+   reads the config, like `nn.Linear`), set it before `super().__init__(...)`.
+6. **Inferred values aren't configuration.** A value the parent infers (the layer index of a block, attention
+   and MoE) is a private attribute of the child's config, `_layer_idx: int | None = PrivateAttr(None)`, so it
+   can't be given in Python or YAML and isn't dumped. The parent sets it with `with_inferred`, which returns a
+   copy (a config shared by every layer stays untouched): `block.with_inferred(layer_idx=i)()`. The module reads
+   it from `config._layer_idx`. Only make a value a config field if a user should choose it.
+7. **Build by calling the config.** Construct modules as `Component.Config(...)()`, children included
+   (`self.up_projection = config.up_projection()`), never `Component(config=...)` or `config(some_value=...)`.
+   A config the parent fills in entirely from its own settings (`RoPE.Config` from the transformer's
+   `rope_theta`) is built inside the parent and isn't a field of the parent's config.
+8. **Unique class names.** Configs are registered by the class name for the `type` key, so two modules can't
    share a name.
 
 ## Example
@@ -59,7 +66,9 @@ class ParameterizedLinear(nn.Linear, BaseModule):
 ## Checklist
 
 - [ ] The module subclasses `BaseModule` (torch class first if it extends one).
-- [ ] Its `Config` subclasses `BuildableArgs` or the shared base config of its kind.
+- [ ] It has a `Config` subclassing `BuildableArgs` or the shared base config of its kind.
+- [ ] `__init__(self, config: Config)` takes nothing else.
+- [ ] Values the parent infers are private attributes of the config set with `with_inferred`, not fields.
 - [ ] It is built by calling its config, children too.
 - [ ] `tests/modeling_utils/base_test.py` passes (it fails for any `nn.Module` in `trainstation/` that isn't a
-      `BaseModule`).
+      `BaseModule`, has no `Config` or whose `__init__` takes more than the config).

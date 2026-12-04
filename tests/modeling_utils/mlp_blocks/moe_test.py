@@ -56,8 +56,8 @@ def test_moe_matches_dense_computation(bias: bool, normalized_topk: bool) -> Non
     torch.manual_seed(0)
     reset_extra_metrics()
 
-    config = MoE.Config(**_moe_config(bias=bias, normalized_topk=normalized_topk))
-    moe = config(layer_idx=3)
+    config = MoE.Config(**_moe_config(bias=bias, normalized_topk=normalized_topk)).with_inferred(layer_idx=3)
+    moe = config()
 
     x = torch.randn(2, 5, _HIDDEN_SIZE)
     y = moe(x)
@@ -96,7 +96,7 @@ def test_moe_matches_dense_computation(bias: bool, normalized_topk: bool) -> Non
 
 
 def test_moe_without_shared_expert() -> None:
-    moe = MoE.Config(**_moe_config(shared_expert=False))(layer_idx=0)
+    moe = MoE.Config(**_moe_config(shared_expert=False)).with_inferred(layer_idx=0)()
 
     assert not hasattr(moe, "shared_expert") and not hasattr(moe, "shared_expert_gate")
     assert moe(torch.randn(2, 5, _HIDDEN_SIZE)).size() == (2, 5, _HIDDEN_SIZE)
@@ -136,8 +136,8 @@ def test_experts_default_initialization_matches_linear() -> None:
 
 @pytest.mark.parametrize("bias,shared_expert", [(False, False), (True, True)])
 def test_moe_active_parameters(bias: bool, shared_expert: bool) -> None:
-    config = MoE.Config(**_moe_config(bias=bias, shared_expert=shared_expert))
-    moe = config(layer_idx=0)
+    config = MoE.Config(**_moe_config(bias=bias, shared_expert=shared_expert)).with_inferred(layer_idx=0)
+    moe = config()
 
     expert_parameters = sum(p.numel() for p in [*moe.up_projection.parameters(), *moe.down_projection.parameters()])
     other_parameters = sum(p.numel() for p in moe.parameters()) - expert_parameters

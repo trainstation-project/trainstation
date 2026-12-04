@@ -7,7 +7,7 @@ from typing import Any, Callable, Literal
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 from torch.distributed._functional_collectives import all_reduce
 
 from trainstation.config_utils import BuildableArgs
@@ -96,6 +96,8 @@ class MoE(BaseModule):
         router_aux_loss_coefficient: float = 0.001
         z_loss_coefficient: float = 0.0001
         normalized_topk: bool = True
+        # index of the layer (inferred by the Transformer), names the router metrics
+        _layer_idx: int | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.router.in_features
@@ -146,11 +148,11 @@ class MoE(BaseModule):
 
             return num_parameters
 
-    def __init__(self, config: Config, layer_idx: int) -> MoE:
+    def __init__(self, config: Config) -> MoE:
         super().__init__()
 
         self.config = config
-        self.layer_idx = layer_idx
+        self.layer_idx = config._layer_idx
 
         self.hidden_size = config.router.in_features
         self.num_experts = config.router.out_features

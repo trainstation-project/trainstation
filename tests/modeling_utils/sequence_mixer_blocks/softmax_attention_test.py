@@ -23,7 +23,7 @@ _NUM_KEY_VALUE_HEADS = 2
 _HEAD_DIM = 4
 
 
-def _attention_config(**kwargs) -> SoftmaxAttention.Config:
+def _attention_config(layer_idx: int | None = 0, **kwargs) -> SoftmaxAttention.Config:
     attention_gate = kwargs.get("attention_gate", False)
     input_size = (_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS + (_NUM_HEADS if attention_gate else 0)) * _HEAD_DIM
 
@@ -37,14 +37,13 @@ def _attention_config(**kwargs) -> SoftmaxAttention.Config:
             ),
             "num_attention_heads": _NUM_HEADS,
             "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
-            "layer_idx": 0,
             **kwargs,
         }
-    )
+    ).with_inferred(layer_idx=layer_idx)
 
 
 def _get_position_info(sequence_length: int, offset: int = 0) -> PositionInfo:
-    cos, sin = RoPE(_HEAD_DIM, max_position_embeddings=32, base=10000)(offset + sequence_length)
+    cos, sin = RoPE.Config(head_dim=_HEAD_DIM, max_position_embeddings=32, base=10000)()(offset + sequence_length)
     return PositionInfo(rope_cos_sin=(cos[offset:].double(), sin[offset:].double()))
 
 
@@ -226,7 +225,6 @@ def test_query_key_value_weight_loading_and_saving() -> None:
         num_attention_heads=_NUM_HEADS,
         num_key_value_heads=_NUM_KEY_VALUE_HEADS,
         use_rope=False,
-        layer_idx=1,
     )()
 
     state_dict = attention.state_dict()
