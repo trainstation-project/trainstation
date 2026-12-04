@@ -5,7 +5,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from trainstation.arguments import Buildable
+from trainstation.config_utils import Buildable
 from trainstation.modeling_utils.activations.base import Activation
 
 

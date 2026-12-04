@@ -9,8 +9,8 @@ from torch.optim import Optimizer
 
 def init_optimizer_state(optimizer: Optimizer) -> None:
     """creates the (lazily created) state of the optimizer with a zero gradient and zero lr step, DCP needs the state
-    tensors to exist to save them and to load into them, the parameters, the gradients and the existing state don't
-    change (Adam's step counter and moments are reset after the step)
+    tensors to exist to save them and to load into them, the parameters, the gradients, the existing state and the
+    settings of the param groups don't change
 
     Args:
         optimizer (Optimizer): optimizer
@@ -27,28 +27,20 @@ def init_optimizer_state(optimizer: Optimizer) -> None:
     for param in params_to_initialize:
         param.grad = torch.zeros_like(param)
 
+    # the settings of the param groups are restored after the step (like the step count of our SGD)
+    param_group_settings = [
+        {key: value for key, value in param_group.items() if key != "params"} for param_group in optimizer.param_groups
+    ]
+
     # some optimizers update the parameters without gradients (like weight decay), a zero lr keeps them unchanged
-    lrs = []
     for param_group in optimizer.param_groups:
         if "lr" in param_group:
-            lrs.append(param_group["lr"])
             param_group["lr"] = torch.tensor(0.0) if isinstance(param_group["lr"], torch.Tensor) else 0.0
 
-    optimizer.step(closure=None)
+    optimizer.step()
 
-    # Adam's step counter advances even with a zero lr, the first real update should still be step 1
-    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
-        for param in params_to_initialize:
-            state = optimizer.state[param]
-            state["step"].zero_()
-            state["exp_avg"].zero_()
-            state["exp_avg_sq"].zero_()
-            if "max_exp_avg_sq" in state:
-                state["max_exp_avg_sq"].zero_()
-
-    for param_group in optimizer.param_groups:
-        if "lr" in param_group:
-            param_group["lr"] = lrs.pop(0)
+    for param_group, settings in zip(optimizer.param_groups, param_group_settings):
+        param_group.update(settings)
 
     for param, gradient in zip(params, gradients):
         param.grad = gradient

@@ -80,9 +80,9 @@ training_parameters:
   eval_during_training: true
 
 optimizer_args:
-  class_name: TorchAdamW
   param_groups: configs/param-groups/normal.yml
-  class_args:
+  config:
+    type: AdamW
     lr: 3e-4
     weight_decay: 0.1
     betas:

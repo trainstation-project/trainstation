@@ -3,7 +3,7 @@ from typing import Any
 
 from pydantic import field_validator
 
-from trainstation.arguments.base import BaseArgs, Buildable, BuildableArgs
+from trainstation.config_utils import BaseArgs
 from trainstation.enums import (
     ActivationCheckpointingMethod,
     ContextParallelLoadBalancerMethod,
@@ -207,8 +207,6 @@ class ParamsGroup(BaseArgs):
 
 
 class OptimizerArgs(BaseArgs):
-    # optimizer class
-    class_name: str = "TorchAdamW"
     # custom params groups checked (in order) before the catch-all "normal" group
     param_groups: list[ParamsGroup]
 
@@ -217,16 +215,15 @@ class OptimizerArgs(BaseArgs):
     def _resolve_param_groups_path(cls, value: Any) -> Any:
         return load_yaml(value) if isinstance(value, str) else value
 
-    # class args for optimizer
-    class_args: dict = {
+    # config of the optimizer, the `type` key picks the optimizer (like the normalizations of the model), validated
+    # when the optimizer is built (the optimizers import the arguments)
+    config: dict = {
+        "type": "AdamW",
         "lr": 1e-5,
         "weight_decay": 0.1,
         "betas": [0.9, 0.95],
         "eps": 1e-10,
     }
-
-    def model_post_init(self, __context: Any) -> None:
-        _check_not_None([(self.class_name, "optimizer class_name")])
 
 
 class LRSchedulerArgs(BaseArgs):

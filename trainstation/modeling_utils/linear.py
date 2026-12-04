@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 from pydantic import Field
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 

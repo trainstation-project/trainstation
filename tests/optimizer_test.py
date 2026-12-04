@@ -7,13 +7,14 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoi
 
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.containers import ModelContainer
+from trainstation.modeling_utils import RMSNorm
 from trainstation.optimization import (
     OptimizerContainer,
     ParamsGroupsContainer,
     get_optimizer_container,
     get_param_groups_list,
 )
-from trainstation.optimization.optimizer import _OPTIMIZER_CLASSES
+from trainstation.optimization.optimizer import SGD, AdamW
 
 
 class _Block(nn.Module):
@@ -37,10 +38,8 @@ _CATCH_ALL = ParamsGroup(name="normal", patterns=["*"])
 _LR = 1e-3
 
 
-def _optimizer_args(
-    param_groups: list[ParamsGroup] = (_CATCH_ALL,), class_name: str = "TorchSGD", **class_args
-) -> OptimizerArgs:
-    return OptimizerArgs(class_name=class_name, class_args={"lr": _LR, **class_args}, param_groups=list(param_groups))
+def _optimizer_args(param_groups: list[ParamsGroup] = (_CATCH_ALL,), type: str = "SGD", **config) -> OptimizerArgs:
+    return OptimizerArgs(config={"type": type, "lr": _LR, **config}, param_groups=list(param_groups))
 
 
 def _param_ids(group: dict) -> set[int]:
@@ -55,24 +54,29 @@ def _param_names(model: nn.Module, *optimizer_args: OptimizerArgs) -> list[dict[
 # single optimizer
 
 
-@pytest.mark.parametrize("class_name", ["TorchAdamW", "TorchSGD"])
-def test_one_optimizer_per_model(class_name: str) -> None:
+@pytest.mark.parametrize("optimizer_class", [AdamW, SGD])
+def test_one_optimizer_per_model(optimizer_class: type) -> None:
     models = ModelContainer([_Model(), _Model()])
-    optimizers = get_optimizer_container([_optimizer_args(class_name=class_name)], models)
+    optimizers = get_optimizer_container([_optimizer_args(type=optimizer_class.__name__)], models)
 
     assert isinstance(optimizers, OptimizerContainer)
     assert len(optimizers) == 2
 
     for model, optimizer in zip(models, optimizers):
-        assert isinstance(optimizer, _OPTIMIZER_CLASSES[class_name])
+        assert isinstance(optimizer, optimizer_class)
         assert len(optimizer.param_groups) == 1
         assert _param_ids(optimizer.param_groups[0]) == {id(p) for p in model.parameters()}
         assert optimizer.param_groups[0]["lr"] == _LR
 
 
 def test_rejects_unknown_optimizer() -> None:
-    with pytest.raises(ValueError, match="invalid class_name"):
-        get_optimizer_container([_optimizer_args(class_name="Muon")], ModelContainer([_Model()]))
+    with pytest.raises(ValueError, match=r"unexpected type \(Muon\)"):
+        get_optimizer_container([_optimizer_args(type="Muon")], ModelContainer([_Model()]))
+
+
+def test_rejects_a_component_that_isnt_an_optimizer() -> None:
+    with pytest.raises(ValueError, match=r"type \(RMSNorm\) is not a Optimizer.Config"):
+        get_optimizer_container([_optimizer_args(type=RMSNorm.__name__)], ModelContainer([_Model()]))
 
 
 def test_params_group_kwargs_are_passed_to_the_optimizer() -> None:
@@ -81,7 +85,7 @@ def test_params_group_kwargs_are_passed_to_the_optimizer() -> None:
         name="no_weight_decay", patterns=["*.bias", "block.norm.*"], params_group_kwargs={"weight_decay": 0}
     )
     (optimizer,) = get_optimizer_container(
-        [_optimizer_args([no_weight_decay, _CATCH_ALL], class_name="TorchAdamW", weight_decay=0.1)],
+        [_optimizer_args([no_weight_decay, _CATCH_ALL], type="AdamW", weight_decay=0.1)],
         ModelContainer([model]),
     )
 
@@ -173,15 +177,15 @@ def test_params_groups_container_behaves_like_a_list() -> None:
 
 def _two_optimizers() -> list[OptimizerArgs]:
     matrices = ParamsGroup(name="matrices", patterns=["*.weight"])
-    return [_optimizer_args([matrices], class_name="TorchSGD"), _optimizer_args(class_name="TorchAdamW")]
+    return [_optimizer_args([matrices], type="SGD"), _optimizer_args(type="AdamW")]
 
 
 def test_multiple_optimizers_split_the_parameters() -> None:
     model = _Model()
     sgd, adamw = get_optimizer_container(_two_optimizers(), ModelContainer([model]))
 
-    assert isinstance(sgd, torch.optim.SGD)
-    assert isinstance(adamw, torch.optim.AdamW)
+    assert isinstance(sgd, SGD)
+    assert isinstance(adamw, AdamW)
     assert _param_ids(sgd.param_groups[0]) == {
         id(model.block.linear.weight),
         id(model.block.norm.weight),
@@ -198,12 +202,7 @@ def test_multiple_optimizers_for_multiple_models_are_ordered_by_model() -> None:
     models = ModelContainer([_Model(), _Model()])
     optimizers = get_optimizer_container(_two_optimizers(), models)
 
-    assert [type(optimizer) for optimizer in optimizers] == [
-        torch.optim.SGD,
-        torch.optim.AdamW,
-        torch.optim.SGD,
-        torch.optim.AdamW,
-    ]
+    assert [type(optimizer) for optimizer in optimizers] == [SGD, AdamW, SGD, AdamW]
     assert optimizers[2].param_groups[0]["params"][0] is models[1].block.linear.weight
 
 
@@ -211,11 +210,11 @@ def test_optimizer_without_params_is_skipped() -> None:
     # e.g. an optimizer that only owns parameters living on a different pipeline stage
     embeddings = ParamsGroup(name="embeddings", patterns=["embedding.*"])
     optimizers = get_optimizer_container(
-        [_optimizer_args([embeddings], class_name="TorchSGD"), _optimizer_args(class_name="TorchAdamW")],
+        [_optimizer_args([embeddings], type="SGD"), _optimizer_args(type="AdamW")],
         ModelContainer([_Model()]),
     )
 
-    assert [type(optimizer) for optimizer in optimizers] == [torch.optim.AdamW]
+    assert [type(optimizer) for optimizer in optimizers] == [AdamW]
 
 
 def test_earlier_optimizer_claims_params_first() -> None:

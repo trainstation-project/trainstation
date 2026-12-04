@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.generation_cache import GenerationCache
 from trainstation.metrics import ExtraMetrics, get_extra_metrics, reset_extra_metrics
 from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, resolve_attention_and_position_info

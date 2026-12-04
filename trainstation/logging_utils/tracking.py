@@ -12,7 +12,7 @@ from trainstation.parallel import is_tracking_rank
 
 
 if TYPE_CHECKING:
-    from trainstation.arguments import BaseArgs
+    from trainstation.config_utils import BaseArgs
 
 
 if is_wandb_available():
