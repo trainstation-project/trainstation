@@ -121,7 +121,7 @@ def save_checkpoint(
         _save_model(save_path, model_container)
 
         if save_optimizer:
-            _save_optimizer(save_path, model_container, optimizer_container)
+            _save_optimizer(save_path, optimizer_container)
 
         torch.distributed.barrier()
 
@@ -176,7 +176,7 @@ def load_checkpoint_for_training(
         _load_model(load_path, model_container)
 
         if load_args.load_optimizer:
-            _load_optimizer(load_path, model_container, optimizer_container)
+            _load_optimizer(load_path, optimizer_container)
 
     if load_args.load_lr_scheduler:
         _load_lr_scheduler(load_path, lr_scheduler_container)

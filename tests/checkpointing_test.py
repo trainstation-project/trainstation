@@ -10,7 +10,7 @@ from torch.utils.cpp_extension import is_ninja_available
 from tests.train_test import _get_losses, _run_pretraining, _training_config
 from trainstation.arguments import TrainingArgs, UnshardingArgs
 from trainstation.checkpointing import load_checkpoint_and_unshard
-from trainstation.checkpointing.lr_scheduler import _LRSchedulerSaver, _resume_learning_rate
+from trainstation.checkpointing.lr_scheduler import _resume_learning_rate
 from trainstation.checkpointing.rng_state import _load_rng_state, _save_rng_state
 from trainstation.modeling_utils import get_model_container
 from trainstation.optimization import get_learning_rate, get_optimizer_container, get_scheduler_container
@@ -58,7 +58,7 @@ def test_lr_scheduler_saver_round_trip(tmp_path) -> None:
         schedulers.step()
 
     new_optimizers, new_schedulers = _optimizers_and_schedulers(args)
-    _LRSchedulerSaver(new_schedulers).load_state_dict(_LRSchedulerSaver(schedulers).state_dict())
+    new_schedulers.load_state_dict(schedulers.state_dict())
 
     assert get_learning_rate(new_schedulers) == get_learning_rate(schedulers)
 

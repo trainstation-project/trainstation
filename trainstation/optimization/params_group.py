@@ -11,6 +11,13 @@ from trainstation.logging_utils import log_rank_0
 
 
 _LR_MULTIPLIER_M_WIDTH_DIVIDE = "1 / m_width"
+# segments added to the parameter names by wrappers (torch compile and activation checkpointing), they aren't in the
+# model's state dict
+_WRAPPER_NAME_SEGMENTS = {"_orig_mod", "_checkpoint_wrapped_module"}
+
+
+def _get_canonical_parameter_name(name: str) -> str:
+    return ".".join(segment for segment in name.split(".") if segment not in _WRAPPER_NAME_SEGMENTS)
 
 
 class _ParamsGroup(BaseArgs):
@@ -28,6 +35,9 @@ class _ParamsGroup(BaseArgs):
         result["params"] = []
         for param_name in param_names:
             result["params"].append(self.parameter_name_map[param_name])
+
+        # the optimizer's state dict is keyed by the parameter names (like the model's state dict)
+        result["param_names"] = [_get_canonical_parameter_name(param_name) for param_name in param_names]
 
         return result
 
