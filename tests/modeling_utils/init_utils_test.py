@@ -11,12 +11,13 @@ from trainstation.modeling_utils import (
     ConstantInit,
     KaimingUniformInit,
     NormalInit,
-    NormalLayerNormalizedInit,
     OnesInit,
     ParameterizedLinear,
+    ScaledNormalInit,
     UniformInit,
     ZerosInit,
 )
+from trainstation.modeling_utils.init_utils import get_initializer
 
 
 @pytest.mark.parametrize(
@@ -68,26 +69,28 @@ def test_initializer_picked_by_type() -> None:
     assert linear.weight_initializer == NormalInit.Config(std=0.02)
 
 
-def test_normal_layer_normalized_init_builds_a_normal_init() -> None:
-    config = NormalLayerNormalizedInit.Config(mean=1, std=0.5)
+def test_scaled_normal_init_builds_a_normal_init() -> None:
+    config = ScaledNormalInit.Config(mean=1, std=0.5)
 
     # inferred by the Transformer, it can't be set and isn't dumped
     with pytest.raises(ValidationError):
-        NormalLayerNormalizedInit.Config(std=0.5, _num_layers=8)
+        ScaledNormalInit.Config(std=0.5, _scale=0.25)
 
-    assert config.model_dump() == {"type": "NormalLayerNormalizedInit", "mean": 1, "std": 0.5}
+    assert config.model_dump() == {"type": "ScaledNormalInit", "mean": 1, "std": 0.5}
 
     # a linear built outside a Transformer doesn't know the number of layers
     with pytest.raises(AssertionError, match="inferred by the Transformer"):
         ParameterizedLinear.Config(in_features=8, out_features=4, weight_initializer=config)()
 
-    initializer = config.with_inferred(num_layers=8)()
+    initializer = config.with_inferred(scale=0.25)()
     assert isinstance(initializer, NormalInit)
-    assert initializer.config == NormalInit.Config(mean=1, std=0.5 / 4)
+    assert initializer.config == NormalInit.Config(mean=1, std=0.5 * 0.25)
+
+    assert get_initializer(config, scale=0.25).config == NormalInit.Config(mean=1, std=0.5 * 0.25)
 
 
 def test_transformer_infers_the_number_of_layers_of_the_initializers() -> None:
-    initializer = NormalLayerNormalizedInit.Config(std=0.02)
+    initializer = ScaledNormalInit.Config(std=0.02)
 
     block = _block_config()
     attention = block.sequence_mixer
@@ -112,7 +115,7 @@ def test_transformer_infers_the_number_of_layers_of_the_initializers() -> None:
     # the config is unchanged
     assert config.blocks[0]._num_layers is None
     assert config.blocks[0].sequence_mixer.output_projection._num_layers is None
-    assert initializer._num_layers is None
+    assert initializer._scale is None
 
     weights = torch.stack([block.sequence_mixer.output_projection.weight for block in transformer.blocks])
     assert weights.std().item() == pytest.approx(0.02 / math.sqrt(12), rel=0.1)

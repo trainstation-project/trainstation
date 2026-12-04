@@ -36,25 +36,22 @@ class NormalInit(BaseInit, Buildable):
         nn.init.normal_(tensor, mean=self.config.mean, std=self.config.std)
 
 
-class NormalLayerNormalizedInit(BaseInit, Buildable):
-    """normal initialization with the std divided by sqrt(2 * num_layers), GPT-2's initialization of the output
-    projections of the residual branches, building it gives the `NormalInit` of that std, the number of layers is
-    inferred by the Transformer"""
+class ScaledNormalInit(BaseInit, Buildable):
+    """normal initialization with the std multiplied by a scale inferred by the Transformer, 1 / sqrt(2 * num_layers)
+    (GPT-2's initialization of the output projections of the residual branches), building it gives the `NormalInit`
+    of the scaled std"""
 
     class Config(BaseInit.Config):
         mean: float = 0
-        # std before the division by sqrt(2 * num_layers)
+        # std before the multiplication by the scale
         std: float = 1
-        # inferred by the Transformer, passed down by the modules to the linear owning the parameter
-        _num_layers: int | None = PrivateAttr(None)
+        # multiplier of the std, passed by the module owning the parameter (`get_initializer`)
+        _scale: float | None = PrivateAttr(None)
 
         def __call__(self) -> NormalInit:
             # the initializer is the normal initializer of the scaled std
-            assert (
-                self._num_layers is not None
-            ), "the number of layers of NormalLayerNormalizedInit is inferred by the Transformer"
-
-            return NormalInit.Config(mean=self.mean, std=self.std / math.sqrt(2 * self._num_layers))()
+            assert self._scale is not None, "the scale of ScaledNormalInit is inferred by the Transformer"
+            return NormalInit.Config(mean=self.mean, std=self.std * self._scale)()
 
 
 class UniformInit(BaseInit, Buildable):
@@ -107,20 +104,24 @@ class KaimingUniformInit(BaseInit, Buildable):
         nn.init.kaiming_uniform_(tensor, a=self.config.a, mode=self.config.mode, nonlinearity=self.config.nonlinearity)
 
 
-def get_initializer(config: BaseInit.Config, num_layers: int | None = None) -> BaseInit:
-    """builds the initializer of a parameter, a `NormalLayerNormalizedInit` gets the number of layers of the model
+def get_depth_scale(num_layers: int | None) -> float | None:
+    return None if num_layers is None else 1 / math.sqrt(2 * num_layers)
+
+
+def get_initializer(config: BaseInit.Config, scale: float | None = None) -> BaseInit:
+    """builds the initializer of a parameter, a `ScaledNormalInit` gets the scale of its std
 
     Args:
         config (BaseInit.Config): config of the initializer
-        num_layers (int | None): number of layers of the model, None for the modules that don't know it (outside a
-            Transformer's blocks). Defaults to None.
+        scale (float | None): multiplier of the std of a `ScaledNormalInit`, None for the modules that don't know it
+            (outside a Transformer's blocks). Defaults to None.
 
     Returns:
         BaseInit: the initializer
     """
 
-    if isinstance(config, NormalLayerNormalizedInit.Config):
-        config = config.with_inferred(num_layers=num_layers)
+    if isinstance(config, ScaledNormalInit.Config) and scale is not None:
+        config = config.with_inferred(scale=scale)
 
     return config()
 
