@@ -8,6 +8,9 @@ from torch.utils.cpp_extension import is_ninja_available
 from tests.train_test import _get_losses, _run_pretraining, _training_config
 from trainstation.arguments import UnshardingArgs
 from trainstation.checkpointing import load_checkpoint_and_unshard
+from trainstation.model_conversion import export_to_huggingface, load_pretrained
+from trainstation.packages import is_transformers_available
+from trainstation.unshard import unshard
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
@@ -65,6 +68,18 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
     assert state.keys() == model.state_dict().keys()
     for key, value in model.state_dict().items():
         assert torch.equal(value, state[key]), key
+
+    # the unsharded model is saved as a trainstation model, the toy model can be exported to llama
+    unshard(UnshardingArgs(load_args={"load_path": save_path}, unsharded_path=f"{tmp_path}/unsharded"))
+    unsharded_config, unsharded_state = load_pretrained(f"{tmp_path}/unsharded")
+
+    assert unsharded_config == config["model_args"]["pretrained_config"]
+    assert unsharded_state.keys() == state.keys()
+    for key, value in state.items():
+        assert torch.equal(unsharded_state[key], value), key
+
+    if is_transformers_available():
+        export_to_huggingface(f"{tmp_path}/unsharded", "llama", f"{tmp_path}/hf")
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
