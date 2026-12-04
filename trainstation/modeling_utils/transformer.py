@@ -16,7 +16,7 @@ from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
 from trainstation.modeling_utils.lm_head import LMHead
-from trainstation.modeling_utils.mlp_blocks import MLPBlockConfig, MoE
+from trainstation.modeling_utils.mlp_blocks import MLP, MoE
 from trainstation.modeling_utils.normalization import Normalization
 from trainstation.modeling_utils.position_embedding import PositionInfo, RoPE, YaRNScaledRoPE
 from trainstation.modeling_utils.sequence_mixer_blocks import SoftmaxAttention
@@ -38,7 +38,8 @@ class TransformerBlock(BaseModule):
         sequence_mixer: SoftmaxAttention.Config
         # pre-norm of the MLP block and the MLP block (an MLP or a MoE)
         mlp_block_norm: Normalization.Config
-        mlp_block: MLPBlockConfig
+        # the `type` key picks the block in the data
+        mlp_block: MLP.Config | MoE.Config
         # multiplier of the sequence mixer and MLP block outputs before they are added to the residual
         m_residual: float | None = None
         # index of the layer (inferred by the Transformer, the config can be shared by every block)

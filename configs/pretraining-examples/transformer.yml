@@ -39,7 +39,7 @@ model_args:
           num_key_value_heads: 12
         mlp_block_norm: *norm
         mlp_block:
-          mlp_type: MLP
+          type: MLP
           up_projection:
             in_features: 768
             out_features: 4096

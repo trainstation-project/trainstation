@@ -42,7 +42,6 @@ from trainstation.modeling_utils.loss import (
 )
 from trainstation.modeling_utils.mlp_blocks import (
     MLP,
-    MLPBlockConfig,
     MoE,
     ParameterizedExperts,
     interleave_up_gate_tensor_for_mlp,

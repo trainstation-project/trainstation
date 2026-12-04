@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Literal
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -28,7 +28,6 @@ ATTENTION_MULTIPLIER_INVERSE_METHOD = "1 / head_dim"
 
 class SoftmaxAttention(BaseModule):
     class Config(BuildableArgs):
-        sequence_mixer_type: Literal["softmax_attention"] = "softmax_attention"
         # query, key and value projection (and the attention gate's if `attention_gate`), the query heads of a group
         # are stored next to the key and value heads of the group (see `interleave_query_key_value_tensor_for_attention`)
         input_projection: ParameterizedLinear.Config
@@ -45,11 +44,12 @@ class SoftmaxAttention(BaseModule):
         attention_gate: bool = False
         exclusive_self_attention: bool = False
         sliding_window: int | None = None
-        causal: bool = True
         # rotate the queries and keys with the cos / sin of `position_info`
         use_rope: bool = True
         # index of the layer in the generation cache (inferred by the Transformer), only needed to generate with a cache
         _layer_idx: int | None = PrivateAttr(None)
+        # the Transformer is a causal language model, a bidirectional attention is only built by the tests
+        _causal: bool = PrivateAttr(True)
 
         def model_post_init(self, __context: Any) -> None:
             assert self.attention_multiplier_method in [
@@ -106,7 +106,7 @@ class SoftmaxAttention(BaseModule):
 
         self.config = config
 
-        self.causal = config.causal
+        self.causal = config._causal
         self.hidden_size = config.input_projection.in_features
         self.num_heads = config.num_attention_heads
         self.num_key_value_heads = config.num_key_value_heads

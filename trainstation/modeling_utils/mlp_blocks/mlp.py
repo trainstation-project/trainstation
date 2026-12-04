@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 import torch
 
@@ -13,7 +13,6 @@ from trainstation.modeling_utils.linear import ParameterizedLinear
 
 class MLP(BaseModule):
     class Config(BuildableArgs):
-        mlp_type: Literal["MLP"] = "MLP"
         up_projection: ParameterizedLinear.Config
         down_projection: ParameterizedLinear.Config
         activation: Activation.Config

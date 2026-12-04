@@ -50,7 +50,7 @@ def get_toy_transformer_config(vocab_size: int, hidden_size: int = 16, num_layer
         },
         "mlp_block_norm": norm,
         "mlp_block": {
-            "mlp_type": "MLP",
+            "type": "MLP",
             "up_projection": {"in_features": hidden_size, "out_features": 4 * hidden_size, "bias": False},
             "down_projection": {"in_features": 2 * hidden_size, "out_features": hidden_size, "bias": False},
             "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
