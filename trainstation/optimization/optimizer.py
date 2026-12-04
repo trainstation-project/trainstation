@@ -24,20 +24,7 @@ from trainstation.optimization.state_dict import (
 
 
 # https://pytorch.org/docs/stable/optim.html
-_OPTIMIZER_CLASSES = {
-    "TorchAdadelta": TorchAdadelta,
-    "TorchAdagrad": TorchAdagrad,
-    "TorchAdam": TorchAdam,
-    "TorchAdamax": TorchAdamax,
-    "TorchAdamW": TorchAdamW,
-    "TorchASGD": TorchASGD,
-    "TorchLBFGS": TorchLBFGS,
-    "TorchNAdam": TorchNAdam,
-    "TorchRAdam": TorchRAdam,
-    "TorchRMSprop": TorchRMSprop,
-    "TorchRprop": TorchRprop,
-    "TorchSGD": TorchSGD,
-}
+_OPTIMIZER_CLASSES = {"TorchAdamW": TorchAdamW, "TorchSGD": TorchSGD}
 
 
 class OptimizerContainer(_SteppableContainer):
