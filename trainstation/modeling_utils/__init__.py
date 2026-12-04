@@ -32,6 +32,15 @@ from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.depthwise_causal_convolution import DepthwiseCausalConvolution
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
+from trainstation.modeling_utils.init_utils import (
+    BaseInit,
+    ConstantInit,
+    KaimingUniformInit,
+    NormalInit,
+    OnesInit,
+    UniformInit,
+    ZerosInit,
+)
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.loss import (
