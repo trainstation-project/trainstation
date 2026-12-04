@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.init_utils import (
     BaseInit,
+    get_initializer,
     get_torch_linear_bias_initializer,
     get_torch_linear_weight_initializer,
 )
@@ -24,6 +25,8 @@ class ParameterizedLinear(nn.Linear, BaseModule):
         bias_initializer: BaseInit.Config = Field(
             default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
         )
+        # number of layers of the model (inferred by the Transformer), passed to the initializers
+        _num_layers: int | None = PrivateAttr(None)
 
     def __init__(self, config: Config) -> ParameterizedLinear:
         self.config = config
@@ -31,10 +34,10 @@ class ParameterizedLinear(nn.Linear, BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        self.config.weight_initializer()(self.weight)
+        get_initializer(self.config.weight_initializer, num_layers=self.config._num_layers)(self.weight)
 
         if self.bias is not None:
-            self.config.bias_initializer()(self.bias)
+            get_initializer(self.config.bias_initializer, num_layers=self.config._num_layers)(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)

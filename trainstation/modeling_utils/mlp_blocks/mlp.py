@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import torch
+from pydantic import PrivateAttr
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
@@ -17,6 +18,8 @@ class MLP(BaseModule):
         down_projection: ParameterizedLinear.Config
         activation: Activation.Config
         dropout: Dropout.Config = Dropout.Config()
+        # number of layers of the model (inferred by the Transformer), passed to the initializers
+        _num_layers: int | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             intermediate_size = self.down_projection.in_features
@@ -34,9 +37,9 @@ class MLP(BaseModule):
         super().__init__()
 
         self.config = config
-        self.up_projection = config.up_projection()
+        self.up_projection = config.up_projection.with_inferred(num_layers=config._num_layers)()
         self.activation = config.activation()
-        self.down_projection = config.down_projection()
+        self.down_projection = config.down_projection.with_inferred(num_layers=config._num_layers)()
         self.dropout = config.dropout()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

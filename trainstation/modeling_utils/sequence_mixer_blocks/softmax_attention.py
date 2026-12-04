@@ -48,6 +48,8 @@ class SoftmaxAttention(BaseModule):
         use_rope: bool = True
         # index of the layer in the generation cache (inferred by the Transformer), only needed to generate with a cache
         _layer_idx: int | None = PrivateAttr(None)
+        # number of layers of the model (inferred by the Transformer), passed to the initializers
+        _num_layers: int | None = PrivateAttr(None)
         # the Transformer is a causal language model, a bidirectional attention is only built by the tests
         _causal: bool = PrivateAttr(True)
 
@@ -124,8 +126,8 @@ class SoftmaxAttention(BaseModule):
         else:
             self.attention_multiplier = config.attention_multiplier
 
-        self.input_projection = config.input_projection()
-        self.output_projection = config.output_projection()
+        self.input_projection = config.input_projection.with_inferred(num_layers=config._num_layers)()
+        self.output_projection = config.output_projection.with_inferred(num_layers=config._num_layers)()
 
         self.softmax_dropout_p = config.softmax_dropout
         self.dropout = config.dropout()

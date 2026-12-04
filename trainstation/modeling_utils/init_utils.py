@@ -13,7 +13,7 @@ from trainstation.config_utils import Buildable, BuildableArgs
 class BaseInit:
     """initializer of a parameter, configured by a `BaseInit.Config` subclass picked by the `type` key, calling the
     config builds the initializer and calling the initializer fills a tensor in place
-    (`config.weight_initializer()(self.weight)`)"""
+    (`get_initializer(config.weight_initializer)(self.weight)`)"""
 
     class Config(BuildableArgs):
         pass
@@ -45,7 +45,7 @@ class NormalLayerNormalizedInit(BaseInit, Buildable):
         mean: float = 0
         # std before the division by sqrt(2 * num_layers)
         std: float = 1
-        # inferred by the Transformer
+        # inferred by the Transformer, passed down by the modules to the linear owning the parameter
         _num_layers: int | None = PrivateAttr(None)
 
         def __call__(self) -> NormalInit:
@@ -105,6 +105,24 @@ class KaimingUniformInit(BaseInit, Buildable):
     @torch.no_grad()
     def __call__(self, tensor: torch.Tensor) -> None:
         nn.init.kaiming_uniform_(tensor, a=self.config.a, mode=self.config.mode, nonlinearity=self.config.nonlinearity)
+
+
+def get_initializer(config: BaseInit.Config, num_layers: int | None = None) -> BaseInit:
+    """builds the initializer of a parameter, a `NormalLayerNormalizedInit` gets the number of layers of the model
+
+    Args:
+        config (BaseInit.Config): config of the initializer
+        num_layers (int | None): number of layers of the model, None for the modules that don't know it (outside a
+            Transformer's blocks). Defaults to None.
+
+    Returns:
+        BaseInit: the initializer
+    """
+
+    if isinstance(config, NormalLayerNormalizedInit.Config):
+        config = config.with_inferred(num_layers=num_layers)
+
+    return config()
 
 
 def get_torch_linear_weight_initializer() -> KaimingUniformInit.Config:

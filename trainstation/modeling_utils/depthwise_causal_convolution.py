@@ -12,6 +12,7 @@ from trainstation.modeling_utils.activations import GLU, Activation
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.init_utils import (
     BaseInit,
+    get_initializer,
     get_torch_linear_bias_initializer,
     get_torch_linear_weight_initializer,
 )
@@ -141,10 +142,10 @@ class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        self.config.weight_initializer()(self.weight)
+        get_initializer(self.config.weight_initializer)(self.weight)
 
         if self.bias is not None:
-            self.config.bias_initializer()(self.bias)
+            get_initializer(self.config.bias_initializer)(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)

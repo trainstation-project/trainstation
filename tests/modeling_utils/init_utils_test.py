@@ -103,13 +103,15 @@ def test_transformer_infers_the_number_of_layers_of_the_initializers() -> None:
 
     assert len(transformer.blocks) == 6
     for block in transformer.blocks:
-        assert block.sequence_mixer.output_projection.config.weight_initializer._num_layers == 6
-        # the configs without a depth-scaled initializer aren't copied
-        assert block.sequence_mixer.input_projection.config is config.blocks[0].sequence_mixer.input_projection
-        assert block.mlp_block.config is config.blocks[0].mlp_block
+        # passed down by the block and the attention, the linear passes it to its initializers
+        assert block.config._num_layers == 6
+        assert block.sequence_mixer.config._num_layers == 6
+        assert block.sequence_mixer.output_projection.config._num_layers == 6
+        assert block.mlp_block.down_projection.config._num_layers == 6
 
     # the config is unchanged
-    assert config.blocks[0].sequence_mixer.output_projection.weight_initializer is initializer
+    assert config.blocks[0]._num_layers is None
+    assert config.blocks[0].sequence_mixer.output_projection._num_layers is None
     assert initializer._num_layers is None
 
     weights = torch.stack([block.sequence_mixer.output_projection.weight for block in transformer.blocks])
