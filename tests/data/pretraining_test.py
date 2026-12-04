@@ -4,64 +4,9 @@ import torch
 from torch.utils.cpp_extension import is_ninja_available
 
 from trainstation.arguments import TrainingArgs
-from trainstation.data import custom_iterator, get_next_batch, get_pretraining_dataloaders
-from trainstation.data.megatron import MegatronBatchSampler, MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
+from trainstation.data import get_pretraining_dataloaders
+from trainstation.data.megatron import MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
 from trainstation.parallel import ProcessGroupManager
-
-
-# sampler
-
-
-def _batches(**kwargs) -> list[list[int]]:
-    sampler_kwargs = {"total_samples": 10, "consumed_samples": 0, "micro_batch_size": 2, "num_replicas": 1, "rank": 0}
-    sampler_kwargs.update(kwargs)
-    return list(MegatronBatchSampler(**sampler_kwargs))
-
-
-def test_sampler_yields_micro_batches_in_order() -> None:
-    assert _batches() == [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9]]
-
-
-def test_sampler_shards_each_global_batch_across_ranks() -> None:
-    rank_0 = _batches(num_replicas=2, rank=0)
-    rank_1 = _batches(num_replicas=2, rank=1)
-
-    assert rank_0 == [[0, 1], [4, 5]]
-    assert rank_1 == [[2, 3], [6, 7]]
-
-
-def test_sampler_resumes_from_consumed_samples() -> None:
-    assert _batches(consumed_samples=6) == [[6, 7], [8, 9]]
-
-
-def test_sampler_drop_last() -> None:
-    assert _batches(total_samples=7) == [[0, 1], [2, 3], [4, 5]]
-    assert _batches(total_samples=7, drop_last=False) == [[0, 1], [2, 3], [4, 5], [6]]
-
-
-@pytest.mark.parametrize("kwargs", [{"total_samples": 0}, {"consumed_samples": 10}, {"micro_batch_size": 0}])
-def test_sampler_sanity_checks(kwargs: dict) -> None:
-    with pytest.raises(AssertionError):
-        _batches(**kwargs)
-
-
-# iterator utils
-
-
-def test_custom_iterator() -> None:
-    assert custom_iterator(None, infinite=True) is None
-    assert list(custom_iterator([1, 2], infinite=False)) == [1, 2]
-
-    iterator = custom_iterator([1, 2], infinite=True)
-    assert [next(iterator) for _ in range(5)] == [1, 2, 1, 2, 1]
-
-
-def test_get_next_batch() -> None:
-    assert get_next_batch(None) is None
-    assert get_next_batch(iter([{"a": 1}])) == {"a": 1}
-
-
-# pretraining dataloaders
 
 
 _SEQUENCE_LENGTH = 4

@@ -4,6 +4,14 @@ import pytest
 import torch
 import torch.nn as nn
 
+from trainstation.arguments import OptimizerArgs
+from trainstation.containers import ModelContainer
+from trainstation.enums import LRDecaySchedule
+from trainstation.optimization import (
+    get_learning_rate,
+    get_optimizer_container,
+    get_scheduler_container,
+)
 from trainstation.optimization.lr_scheduler import (
     ConstantScheduler,
     CosineScheduler,
@@ -45,9 +53,6 @@ _WARMUP_SCHEDULERS = [ConstantScheduler, LinearScheduler, CosineScheduler, Expon
 _DECAYING_SCHEDULERS = [LinearScheduler, CosineScheduler, ExponentialScheduler]
 
 
-# warmup and constant phases (shared by every scheduler except power)
-
-
 @pytest.mark.parametrize("scheduler_class", _WARMUP_SCHEDULERS)
 def test_linear_warmup(scheduler_class: type) -> None:
     scheduler = _scheduler(scheduler_class)
@@ -69,9 +74,6 @@ def test_constant_phase_after_warmup(scheduler_class: type) -> None:
 
     for step in range(_WARMUP, _WARMUP + _CONSTANT + 1):
         assert _factor(scheduler, step) == pytest.approx(1)
-
-
-# decay phase
 
 
 @pytest.mark.parametrize("scheduler_class", _DECAYING_SCHEDULERS)
@@ -122,9 +124,6 @@ def test_exponential_keeps_decaying_after_decay_steps() -> None:
     assert _factor(scheduler, decay_end + 1) < _DECAY_FACTOR
 
 
-# constant scheduler
-
-
 def test_constant_scheduler_holds_after_warmup() -> None:
     scheduler = _scheduler(ConstantScheduler)
 
@@ -135,9 +134,6 @@ def test_constant_scheduler_holds_after_warmup() -> None:
 def test_constant_scheduler_rejects_decay_steps() -> None:
     with pytest.raises(AssertionError, match="num_decay_steps should be 0 for constant schedule"):
         _scheduler(ConstantScheduler, num_decay_steps=4)
-
-
-# power scheduler
 
 
 _POWER_ARGS = {"num_constant_steps": 0, "a": 1e-3, "b": -0.5, "c": 1}
@@ -174,9 +170,6 @@ def test_power_scheduler_rejects_constant_steps() -> None:
         _scheduler(PowerScheduler, **{**_POWER_ARGS, "num_constant_steps": 2})
 
 
-# integration with torch optimizers
-
-
 @pytest.mark.parametrize("scheduler_class", _WARMUP_SCHEDULERS)
 def test_optimizer_lr_follows_schedule_for_every_param_group(scheduler_class: type) -> None:
     optimizer = _optimizer(lrs=(_LR, 2 * _LR))
@@ -210,3 +203,45 @@ def test_resume_from_state_dict(scheduler_class: type) -> None:
         for opt, sched in [(optimizer, scheduler), (resumed_optimizer, resumed_scheduler)]:
             opt.step()
             sched.step()
+
+
+def _optimizers(num_models: int = 2):
+    optimizer_args = OptimizerArgs(
+        config={"type": "AdamW", "lr": 1.0}, param_groups=[{"name": "normal", "patterns": ["*"]}]
+    )
+    return get_optimizer_container(
+        [optimizer_args], ModelContainer([torch.nn.Linear(2, 2) for _ in range(num_models)])
+    )
+
+
+def _scheduler_kwargs(**overrides) -> dict:
+    kwargs = dict(
+        num_warmup_steps=2,
+        num_constant_steps=0,
+        num_decay_steps=None,
+        num_training_steps=10,
+        lr_decay_style=LRDecaySchedule.cosine,
+        lr_decay_factor=0.1,
+        extra_lr_scheduler_args={},
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_get_scheduler_container_creates_one_scheduler_per_optimizer() -> None:
+    optimizers = _optimizers()
+    schedulers = get_scheduler_container(optimizer_container=optimizers, **_scheduler_kwargs())
+
+    assert len(schedulers) == len(optimizers)
+    assert all(isinstance(scheduler, CosineScheduler) for scheduler in schedulers)
+    assert [scheduler.optimizer for scheduler in schedulers] == list(optimizers)
+
+    assert get_learning_rate(schedulers) == 0
+    optimizers.step()
+    schedulers.step()
+    assert get_learning_rate(schedulers) == pytest.approx(0.5)
+
+
+def test_get_scheduler_container_rejects_unknown_schedule() -> None:
+    with pytest.raises(ValueError, match="invalid lr_decay_style"):
+        get_scheduler_container(optimizer_container=_optimizers(), **_scheduler_kwargs(lr_decay_style="step"))

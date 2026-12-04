@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch.distributed.fsdp import FSDPModule
 from torch.distributed.tensor import DTensor
 
-from tests.utils import get_toy_transformer_config
+from tests.helpers import get_toy_transformer_config
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
 from trainstation.distributed import wrap_model_container_for_distributed_training
