@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import math
-from functools import partial
-from typing import Any, Callable
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -16,6 +14,7 @@ from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
+from trainstation.modeling_utils.init_utils import BaseInit, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
@@ -33,19 +32,19 @@ def _(x: torch.Tensor, minlength: int) -> torch.Tensor:
     return torch.empty(minlength, device=x.device, dtype=torch.uint32)
 
 
-def _get_default_initializer(data: dict) -> Callable[[torch.Tensor], torch.Tensor]:
-    bound = 1 / math.sqrt(data["in_features"])
-    return partial(nn.init.uniform_, a=-bound, b=bound)
-
-
 class ParameterizedExperts(BaseModule):
     class Config(BuildableArgs):
         num_experts: int
         in_features: int
         out_features: int
         bias: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = Field(default_factory=_get_default_initializer)
-        bias_initializer: Callable[[torch.Tensor], torch.Tensor] = Field(default_factory=_get_default_initializer)
+        # uniform in +- 1 / sqrt(in_features), like the bias of nn.Linear
+        weight_initializer: BaseInit.Config = Field(
+            default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
+        )
+        bias_initializer: BaseInit.Config = Field(
+            default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
+        )
 
     def __init__(self, config: Config) -> ParameterizedExperts:
         super().__init__()
@@ -68,10 +67,10 @@ class ParameterizedExperts(BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        self.config.weight_initializer(self.weight)
+        self.config.weight_initializer()(self.weight)
 
         if self.bias is not None:
-            self.config.bias_initializer(self.bias)
+            self.config.bias_initializer()(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)
