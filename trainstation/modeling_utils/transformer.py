@@ -46,6 +46,8 @@ class TransformerBlock(BaseModule):
         _layer_idx: int | None = PrivateAttr(None)
         # number of layers of the model (inferred by the Transformer), passed to the initializers
         _num_layers: int | None = PrivateAttr(None)
+        # m_width of the model (inferred by the Transformer), passed to the initializers
+        _m_width: float | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.get_hidden_size()
@@ -77,14 +79,16 @@ class TransformerBlock(BaseModule):
         self.sequence_mixer_norm = config.sequence_mixer_norm()
         # the layer index picks the layer's state in the generation cache
         self.sequence_mixer = config.sequence_mixer.with_inferred(
-            layer_idx=self.layer_idx, num_layers=config._num_layers
+            layer_idx=self.layer_idx, num_layers=config._num_layers, m_width=config._m_width
         )()
         self.mlp_block_norm = config.mlp_block_norm()
         # the layer index names the router metrics of a MoE
         self.mlp_block = (
-            config.mlp_block.with_inferred(layer_idx=self.layer_idx, num_layers=config._num_layers)()
+            config.mlp_block.with_inferred(
+                layer_idx=self.layer_idx, num_layers=config._num_layers, m_width=config._m_width
+            )()
             if isinstance(config.mlp_block, MoE.Config)
-            else config.mlp_block.with_inferred(num_layers=config._num_layers)()
+            else config.mlp_block.with_inferred(num_layers=config._num_layers, m_width=config._m_width)()
         )
 
     def forward(
@@ -207,7 +211,7 @@ class Transformer(BaseModule):
 
         self.blocks = nn.ModuleList(
             [
-                block.with_inferred(layer_idx=i, num_layers=len(config.blocks))()
+                block.with_inferred(layer_idx=i, num_layers=len(config.blocks), m_width=config.m_width)()
                 for i, block in enumerate(config.blocks)
             ]
         )

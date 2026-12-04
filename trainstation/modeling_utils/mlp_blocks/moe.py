@@ -19,6 +19,7 @@ from trainstation.modeling_utils.init_utils import (
     get_depth_scale,
     get_initializer,
     get_torch_linear_bias_initializer,
+    get_width_scale,
 )
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
@@ -52,6 +53,8 @@ class ParameterizedExperts(BaseModule):
         )
         # number of layers of the model (inferred by the Transformer), passed to the initializers
         _num_layers: int | None = PrivateAttr(None)
+        # m_width of the model (inferred by the Transformer), passed to the initializers
+        _m_width: float | None = PrivateAttr(None)
 
     def __init__(self, config: Config) -> ParameterizedExperts:
         super().__init__()
@@ -74,10 +77,18 @@ class ParameterizedExperts(BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        get_initializer(self.config.weight_initializer, scale=get_depth_scale(self.config._num_layers))(self.weight)
+        get_initializer(
+            self.config.weight_initializer,
+            depth_scale=get_depth_scale(self.config._num_layers),
+            width_scale=get_width_scale(self.config._m_width),
+        )(self.weight)
 
         if self.bias is not None:
-            get_initializer(self.config.bias_initializer, scale=get_depth_scale(self.config._num_layers))(self.bias)
+            get_initializer(
+                self.config.bias_initializer,
+                depth_scale=get_depth_scale(self.config._num_layers),
+                width_scale=get_width_scale(self.config._m_width),
+            )(self.bias)
 
         mark_parameter_as_initialized(self.weight)
         mark_parameter_as_initialized(self.bias)
@@ -105,6 +116,8 @@ class MoE(BaseModule):
         _layer_idx: int | None = PrivateAttr(None)
         # number of layers of the model (inferred by the Transformer), passed to the initializers
         _num_layers: int | None = PrivateAttr(None)
+        # m_width of the model (inferred by the Transformer), passed to the initializers
+        _m_width: float | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.router.in_features
@@ -166,17 +179,18 @@ class MoE(BaseModule):
         self.top_k = config.num_experts_per_tok
 
         num_layers = config._num_layers
+        m_width = config._m_width
 
-        self.router = config.router.with_inferred(num_layers=num_layers)()
-        self.up_projection = config.up_projection.with_inferred(num_layers=num_layers)()
+        self.router = config.router.with_inferred(num_layers=num_layers, m_width=m_width)()
+        self.up_projection = config.up_projection.with_inferred(num_layers=num_layers, m_width=m_width)()
         self.activation = config.activation()
-        self.down_projection = config.down_projection.with_inferred(num_layers=num_layers)()
+        self.down_projection = config.down_projection.with_inferred(num_layers=num_layers, m_width=m_width)()
 
         if config.shared_expert is not None:
-            self.shared_expert = config.shared_expert.with_inferred(num_layers=num_layers)()
+            self.shared_expert = config.shared_expert.with_inferred(num_layers=num_layers, m_width=m_width)()
 
         if config.shared_expert_gate is not None:
-            self.shared_expert_gate = config.shared_expert_gate.with_inferred(num_layers=num_layers)()
+            self.shared_expert_gate = config.shared_expert_gate.with_inferred(num_layers=num_layers, m_width=m_width)()
 
         self.dropout = config.dropout()
 

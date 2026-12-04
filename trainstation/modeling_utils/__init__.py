@@ -35,7 +35,10 @@ from trainstation.modeling_utils.embedding import ParameterizedEmbedding
 from trainstation.modeling_utils.init_utils import (
     BaseInit,
     ConstantInit,
+    DepthScaledMupNormalInit,
+    DepthScaledNormalInit,
     KaimingUniformInit,
+    MupNormalInit,
     NormalInit,
     OnesInit,
     ScaledNormalInit,

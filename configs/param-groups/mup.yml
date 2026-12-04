@@ -1,0 +1,30 @@
+# μP param groups (lm-engine's `params_group_method: mup`), point a training config at this file with:
+#   optimizer_args:
+#     param_groups: configs/param-groups/mup.yml
+# the model config needs `m_width`
+- name: no_weight_decay
+  module_matches:
+    - class_name: RMSNorm
+      parameter_names:
+        - weight
+  patterns:
+    - "*.bias"
+  params_group_kwargs:
+    weight_decay: 0
+
+# the weights of the hidden linears (attention, MLP and MoE) are trained with lr / m_width
+- name: mup
+  module_matches:
+    - class_name: ParameterizedLinear
+      parameter_names:
+        - weight
+    - class_name: ParameterizedExperts
+      parameter_names:
+        - weight
+  params_group_kwargs:
+    lr_multiplier_method: 1 / m_width
+
+# the embedding (and the LM head tied to it) is trained with lr
+- name: normal
+  patterns:
+    - "*"

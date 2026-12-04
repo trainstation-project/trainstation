@@ -20,6 +20,8 @@ class MLP(BaseModule):
         dropout: Dropout.Config = Dropout.Config()
         # number of layers of the model (inferred by the Transformer), passed to the initializers
         _num_layers: int | None = PrivateAttr(None)
+        # m_width of the model (inferred by the Transformer), passed to the initializers
+        _m_width: float | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             intermediate_size = self.down_projection.in_features
@@ -37,9 +39,13 @@ class MLP(BaseModule):
         super().__init__()
 
         self.config = config
-        self.up_projection = config.up_projection.with_inferred(num_layers=config._num_layers)()
+        self.up_projection = config.up_projection.with_inferred(
+            num_layers=config._num_layers, m_width=config._m_width
+        )()
         self.activation = config.activation()
-        self.down_projection = config.down_projection.with_inferred(num_layers=config._num_layers)()
+        self.down_projection = config.down_projection.with_inferred(
+            num_layers=config._num_layers, m_width=config._m_width
+        )()
         self.dropout = config.dropout()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

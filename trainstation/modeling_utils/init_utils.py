@@ -36,10 +36,9 @@ class NormalInit(BaseInit, Buildable):
         nn.init.normal_(tensor, mean=self.config.mean, std=self.config.std)
 
 
-class ScaledNormalInit(BaseInit, Buildable):
-    """normal initialization with the std multiplied by a scale inferred by the Transformer, 1 / sqrt(2 * num_layers)
-    (GPT-2's initialization of the output projections of the residual branches), building it gives the `NormalInit`
-    of the scaled std"""
+class ScaledNormalInit(BaseInit):
+    """normal initialization with the std multiplied by a scale inferred from the model, building it gives the
+    `NormalInit` of the scaled std, the subclasses pick the scale (`get_initializer`)"""
 
     class Config(BaseInit.Config):
         mean: float = 0
@@ -49,9 +48,35 @@ class ScaledNormalInit(BaseInit, Buildable):
         _scale: float | None = PrivateAttr(None)
 
         def __call__(self) -> NormalInit:
-            # the initializer is the normal initializer of the scaled std
-            assert self._scale is not None, "the scale of ScaledNormalInit is inferred by the Transformer"
+            assert (
+                self._scale is not None
+            ), f"the scale of {self._owner.__name__} is inferred by the Transformer (from its number of layers or m_width)"
+
             return NormalInit.Config(mean=self.mean, std=self.std * self._scale)()
+
+
+class DepthScaledNormalInit(ScaledNormalInit, Buildable):
+    """normal initialization with the std multiplied by 1 / sqrt(2 * num_layers) (GPT-2's initialization of the
+    output projections of the residual branches)"""
+
+    class Config(ScaledNormalInit.Config):
+        pass
+
+
+class MupNormalInit(ScaledNormalInit, Buildable):
+    """normal initialization with the std multiplied by 1 / sqrt(m_width) (μP's initialization of the hidden
+    linears)"""
+
+    class Config(ScaledNormalInit.Config):
+        pass
+
+
+class DepthScaledMupNormalInit(ScaledNormalInit, Buildable):
+    """normal initialization with the std multiplied by 1 / sqrt(2 * num_layers) and 1 / sqrt(m_width) (μP's
+    initialization of the output projections of the residual branches)"""
+
+    class Config(ScaledNormalInit.Config):
+        pass
 
 
 class UniformInit(BaseInit, Buildable):
@@ -108,20 +133,33 @@ def get_depth_scale(num_layers: int | None) -> float | None:
     return None if num_layers is None else 1 / math.sqrt(2 * num_layers)
 
 
-def get_initializer(config: BaseInit.Config, scale: float | None = None) -> BaseInit:
-    """builds the initializer of a parameter, a `ScaledNormalInit` gets the scale of its std
+def get_width_scale(m_width: float | None) -> float | None:
+    return None if m_width is None else 1 / math.sqrt(m_width)
+
+
+def get_initializer(
+    config: BaseInit.Config, depth_scale: float | None = None, width_scale: float | None = None
+) -> BaseInit:
+    """builds the initializer of a parameter, a `DepthScaledNormalInit` gets the depth scale, a `MupNormalInit` the
+    width scale and a `DepthScaledMupNormalInit` both
 
     Args:
         config (BaseInit.Config): config of the initializer
-        scale (float | None): multiplier of the std of a `ScaledNormalInit`, None for the modules that don't know it
-            (outside a Transformer's blocks). Defaults to None.
+        depth_scale (float | None): 1 / sqrt(2 * num_layers), None for the modules that don't know it (outside a
+            Transformer's blocks). Defaults to None.
+        width_scale (float | None): 1 / sqrt(m_width), None for the modules that don't know it (outside a
+            Transformer's blocks, or without m_width). Defaults to None.
 
     Returns:
         BaseInit: the initializer
     """
 
-    if isinstance(config, ScaledNormalInit.Config) and scale is not None:
-        config = config.with_inferred(scale=scale)
+    if isinstance(config, DepthScaledNormalInit.Config):
+        config = config.with_inferred(scale=depth_scale)
+    elif isinstance(config, MupNormalInit.Config):
+        config = config.with_inferred(scale=width_scale)
+    elif isinstance(config, DepthScaledMupNormalInit.Config):
+        config = config.with_inferred(scale=depth_scale * width_scale)
 
     return config()
 
