@@ -186,10 +186,6 @@ def load_checkpoint_for_training(
 
     _load_model_optimizer(load_path, model_container, optimizer_container if load_args.load_optimizer else None)
 
-    # without the optimizer's state, the state starts from the loaded model (like the radii of AdamHyperball)
-    if not load_args.load_optimizer:
-        optimizer_container.reset_parameters()
-
     if load_args.load_lr_scheduler:
         _load_lr_scheduler(load_path, lr_scheduler_container)
     elif load_args.resume_learning_rate:

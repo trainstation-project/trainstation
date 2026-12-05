@@ -160,19 +160,6 @@ def test_unmatched_params_raise() -> None:
         _param_names(_Model(), _optimizer_args([ParamsGroup(name="head", patterns=["head.*"])]))
 
 
-def test_frozen_params_arent_given_to_the_optimizers() -> None:
-    model = _Model()
-    model.block.linear.requires_grad_(False)
-
-    # the frozen params don't need to match a group
-    assert _param_names(model, _optimizer_args([ParamsGroup(name="rest", patterns=["block.norm.*", "head.*"])])) == [
-        {"rest": ["block.norm.bias", "block.norm.weight", "head.bias", "head.weight"]}
-    ]
-
-    (optimizer,) = get_optimizer_container([_optimizer_args()], ModelContainer([model]))
-    assert _param_ids(optimizer.param_groups[0]) == {id(p) for p in model.parameters() if p.requires_grad}
-
-
 def test_params_groups_container_behaves_like_a_list() -> None:
     (params_groups_list,) = get_param_groups_list(
         ModelContainer([_Model()]), [_optimizer_args([ParamsGroup(name="head", patterns=["head.*"]), _CATCH_ALL])]

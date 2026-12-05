@@ -45,17 +45,10 @@ class SGD(Optimizer, Buildable):
             ),
         )
 
-        self.reset_parameters()
-
-    @torch.no_grad()
-    def reset_parameters(self) -> None:
         for group in self.param_groups:
-            group["step"] = 0
-
             if group["momentum"] == 0:
                 continue
 
-            # the buffer of every trainable parameter exists from the start
             for param in group["params"]:
                 if param.requires_grad:
                     self.state[param]["momentum_buffer"] = torch.zeros_like(param)
@@ -66,6 +59,12 @@ class SGD(Optimizer, Buildable):
             params = [param for param in group["params"] if param.grad is not None]
             if len(params) == 0:
                 continue
+
+            if group["momentum"] != 0:
+                for param in params:
+                    # a parameter that wasn't trainable when the optimizer was created
+                    if "momentum_buffer" not in self.state[param]:
+                        self.state[param]["momentum_buffer"] = torch.zeros_like(param)
 
             sgd(
                 params=params,

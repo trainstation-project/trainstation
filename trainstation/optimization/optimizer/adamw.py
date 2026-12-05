@@ -42,25 +42,9 @@ class AdamW(Optimizer, Buildable):
             ),
         )
 
-        self.reset_parameters()
-
-    @torch.no_grad()
-    def reset_parameters(self) -> None:
-        # the state of every trainable parameter exists from the start (the same state as torch's AdamW)
+        # the state exists from the start (the same state as torch's AdamW)
         for group in self.param_groups:
-            for param in group["params"]:
-                if not param.requires_grad:
-                    continue
-
-                state = self.state[param] = {}
-                # the step counts are on the CPU (like torch's AdamW), reading them for the bias corrections doesn't
-                # synchronize with the accelerator
-                state["step"] = torch.zeros((), dtype=torch.float32)
-                state["exp_avg"] = torch.zeros_like(param)
-                state["exp_avg_sq"] = torch.zeros_like(param)
-
-                if group["amsgrad"]:
-                    state["max_exp_avg_sq"] = torch.zeros_like(param)
+            self._init_missing_state([param for param in group["params"] if param.requires_grad], group["amsgrad"])
 
     @torch.no_grad()
     def step(self) -> None:
@@ -68,6 +52,9 @@ class AdamW(Optimizer, Buildable):
             params = [param for param in group["params"] if param.grad is not None]
             if len(params) == 0:
                 continue
+
+            # parameters that weren't trainable when the optimizer was created
+            self._init_missing_state(params, group["amsgrad"])
 
             states = [self.state[param] for param in params]
             beta1, beta2 = group["betas"]
@@ -86,6 +73,21 @@ class AdamW(Optimizer, Buildable):
                 weight_decay=group["weight_decay"],
                 maximize=group["maximize"],
             )
+
+    def _init_missing_state(self, params: list[torch.Tensor], amsgrad: bool) -> None:
+        for param in params:
+            state = self.state[param]
+            if len(state) > 0:
+                continue
+
+            # the step counts are on the CPU (like torch's AdamW), reading them for the bias corrections doesn't
+            # synchronize with the accelerator
+            state["step"] = torch.zeros((), dtype=torch.float32)
+            state["exp_avg"] = torch.zeros_like(param)
+            state["exp_avg_sq"] = torch.zeros_like(param)
+
+            if amsgrad:
+                state["max_exp_avg_sq"] = torch.zeros_like(param)
 
 
 @torch.no_grad()
