@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 import torch
-from torch.distributed._functional_collectives import AsyncCollectiveTensor
 from torch.distributed.tensor import DTensor, Replicate
 
 from trainstation.config_utils import Buildable
@@ -49,8 +48,8 @@ class AdamHyperball(Optimizer, Buildable):
             ),
         )
 
-        # the state of every trainable parameter exists from the start, the radius is set at the first step (after a
-        # checkpoint is loaded)
+        # the state of every trainable parameter exists from the start, the radius is the norm of the parameter when the
+        # optimizer is created (a loaded checkpoint replaces it)
         for group in self.param_groups:
             for param in group["params"]:
                 if not param.requires_grad:
@@ -94,12 +93,6 @@ class AdamHyperball(Optimizer, Buildable):
             )
 
             if group["hyperball"]:
-                # the radius is the norm of the parameter at its first step
-                first_step = [i for i, state in enumerate(states) if state["step"].item() == 0]
-                if len(first_step) > 0:
-                    for i, norm in zip(first_step, _get_norms([params[i] for i in first_step])):
-                        states[i]["radius"].copy_(norm)
-
                 adam_hyperball(**kwargs, radii=[state["radius"] for state in states])
             else:
                 adamw(**kwargs, max_exp_avg_sqs=None, weight_decay=group["weight_decay"])
@@ -183,13 +176,13 @@ def adam_hyperball(
 
 @torch.no_grad()
 def _get_norms(tensors: list[torch.Tensor]) -> list[torch.Tensor]:
-    """float32 norms of whole tensors, the norms of sharded tensors (DTensors) are reduced over the shards and are plain
-    tensors on every rank"""
+    """norms of whole tensors, the norms of sharded tensors (DTensors) are reduced over the shards and are replicated
+    DTensors"""
 
     # DTensor's foreach norm doesn't take a dtype, the norms are in the dtype of the tensors
     norms = torch._foreach_norm(tensors)
 
-    # the partial norms of all the sharded tensors are reduced together (asynchronously) before waiting on any of them
+    # the partial norms of all the sharded tensors are reduced together (asynchronously), they are waited on when used
     norms = [
         (
             norm.redistribute(placements=[Replicate()] * norm.device_mesh.ndim, async_op=True)

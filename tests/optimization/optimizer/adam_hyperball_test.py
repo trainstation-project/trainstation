@@ -56,15 +56,11 @@ def test_adam_hyperball_moves_along_the_normalized_adam_update(param: list, grad
         torch.testing.assert_close(W, W_reference)
 
 
-def test_adam_hyperball_keeps_the_norm_of_the_first_step() -> None:
+def test_adam_hyperball_keeps_the_norm_the_parameter_had_when_the_optimizer_was_created() -> None:
     torch.manual_seed(0)
-    W = torch.randn(8, 4)
-    optimizer = _optimizer([W])
-
-    # the radius is the norm at the first step, after a checkpoint would be loaded
-    with torch.no_grad():
-        W.mul_(3)
+    W = 3 * torch.randn(8, 4)
     R = W.norm()
+    optimizer = _optimizer([W])
 
     for _ in range(20):
         W.grad = torch.randn_like(W)
