@@ -138,9 +138,10 @@ def _get_param_groups_with_names(
 def get_param_groups_with_names(
     model: nn.Module, optimizer_args_list: list[OptimizerArgs]
 ) -> list[ParamsGroupsContainer]:
-    """returns one ParamsGroupsContainer per optimizer, optimizers claim parameters in list order"""
+    """returns one ParamsGroupsContainer per optimizer, optimizers claim parameters in list order, only the trainable
+    parameters (requires_grad) are given to the optimizers"""
 
-    remaining_params = dict(model.named_parameters())
+    remaining_params = {name: param for name, param in model.named_parameters() if param.requires_grad}
     result = []
 
     for optimizer_args in optimizer_args_list:
