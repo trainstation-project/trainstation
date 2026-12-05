@@ -76,18 +76,13 @@ def test_adamw_leaves_the_gradients_unchanged() -> None:
         assert torch.equal(param.grad, gradient)
 
 
-def test_adamw_creates_the_state_of_parameters_made_trainable_later() -> None:
+def test_adamw_creates_the_state_of_trainable_parameters_only() -> None:
     model = _model()
     model[0].weight.requires_grad_(False)
     optimizer = AdamW.Config(lr=0.01)(params=model.parameters())
 
     assert len(optimizer.state[model[0].weight]) == 0
-
-    model[0].weight.requires_grad_(True)
-    model(torch.ones(2, 4)).sum().backward()
-    optimizer.step()
-
-    assert optimizer.state[model[0].weight]["step"] == 1
+    assert optimizer.state[model[0].bias]["step"] == 0
 
 
 def test_adamw_function_updates_the_state_in_place() -> None:

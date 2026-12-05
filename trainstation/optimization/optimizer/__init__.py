@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from trainstation.arguments import OptimizerArgs
 from trainstation.containers import ModelContainer, _SteppableContainer
+from trainstation.optimization.optimizer.adam_hyperball import AdamHyperball, adam_hyperball
 from trainstation.optimization.optimizer.adamw import AdamW, adamw
 from trainstation.optimization.optimizer.base import Optimizer
 from trainstation.optimization.optimizer.sgd import SGD, sgd
