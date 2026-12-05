@@ -65,7 +65,10 @@ class AdamHyperball(Optimizer, Buildable):
 
                 if group["hyperball"]:
                     # the norm of the whole parameter (replicated on every rank when the parameter is sharded)
-                    state["radius"] = torch.zeros((), dtype=torch.float32, device=param.device)
+                    R = _get_norms([param])[0]
+                    if isinstance(R, DTensor):
+                        R = R.full_tensor()
+                    state["radius"] = R
 
     @torch.no_grad()
     def step(self) -> None:
@@ -178,6 +181,7 @@ def adam_hyperball(
     torch._foreach_mul_(params, radii)
 
 
+@torch.no_grad()
 def _get_norms(tensors: list[torch.Tensor]) -> list[torch.Tensor]:
     """float32 norms of whole tensors, the norms of sharded tensors (DTensors) are reduced over the shards and are plain
     tensors on every rank"""
@@ -188,7 +192,7 @@ def _get_norms(tensors: list[torch.Tensor]) -> list[torch.Tensor]:
     # the partial norms of all the sharded tensors are reduced together (asynchronously) before waiting on any of them
     norms = [
         (
-            norm.redistribute(placements=[Replicate()] * norm.device_mesh.ndim, async_op=True).to_local()
+            norm.redistribute(placements=[Replicate()] * norm.device_mesh.ndim, async_op=True)
             if isinstance(norm, DTensor)
             else norm
         )

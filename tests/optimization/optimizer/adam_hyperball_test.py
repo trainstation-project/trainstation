@@ -14,6 +14,10 @@ _EPS = 1e-10
 
 
 def _optimizer(params: list[torch.Tensor], hyperball: bool = True, **kwargs) -> AdamHyperball:
+    # the optimizer has state only for the trainable parameters
+    for param in params:
+        param.requires_grad_()
+
     return AdamHyperball.Config(lr=_LR, betas=_BETAS, eps=_EPS, **kwargs)(
         params=[{"params": params, "hyperball": hyperball, "param_names": [f"p{i}" for i in range(len(params))]}]
     )
@@ -33,7 +37,7 @@ def test_adam_hyperball_moves_along_the_normalized_adam_update(param: list, grad
     W = torch.tensor(param)
     optimizer = _optimizer([W])
 
-    W_reference = W.clone()
+    W_reference = W.detach().clone()
     reference = torch.optim.AdamW([W_reference], lr=_LR, betas=_BETAS, eps=_EPS, weight_decay=0)
     R = W.norm()
 
@@ -58,7 +62,8 @@ def test_adam_hyperball_keeps_the_norm_of_the_first_step() -> None:
     optimizer = _optimizer([W])
 
     # the radius is the norm at the first step, after a checkpoint would be loaded
-    W.mul_(3)
+    with torch.no_grad():
+        W.mul_(3)
     R = W.norm()
 
     for _ in range(20):
