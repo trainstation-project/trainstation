@@ -42,13 +42,17 @@ class AdamW(Optimizer, Buildable):
             ),
         )
 
+        self.reset_parameters()
+
+    @torch.no_grad()
+    def reset_parameters(self) -> None:
         # the state of every trainable parameter exists from the start (the same state as torch's AdamW)
         for group in self.param_groups:
             for param in group["params"]:
                 if not param.requires_grad:
                     continue
 
-                state = self.state[param]
+                state = self.state[param] = {}
                 # the step counts are on the CPU (like torch's AdamW), reading them for the bias corrections doesn't
                 # synchronize with the accelerator
                 state["step"] = torch.zeros((), dtype=torch.float32)

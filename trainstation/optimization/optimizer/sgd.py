@@ -45,7 +45,13 @@ class SGD(Optimizer, Buildable):
             ),
         )
 
+        self.reset_parameters()
+
+    @torch.no_grad()
+    def reset_parameters(self) -> None:
         for group in self.param_groups:
+            group["step"] = 0
+
             if group["momentum"] == 0:
                 continue
 

@@ -120,6 +120,25 @@ def test_maximize_moves_against_the_gradient() -> None:
     torch.testing.assert_close(W, W_maximized)
 
 
+def test_reset_parameters_takes_the_radius_from_the_current_parameters() -> None:
+    # like a model loaded without the optimizer's state
+    W = torch.tensor([[3.0, 4.0], [1.0, 2.0]])
+    optimizer = _optimizer([W])
+    W.grad = torch.ones_like(W)
+    optimizer.step()
+
+    with torch.no_grad():
+        W.mul_(2)
+
+    optimizer.reset_parameters()
+    state = optimizer.state[W]
+
+    assert state["radius"] == W.norm()
+    assert state["step"] == 0
+    assert torch.equal(state["exp_avg"], torch.zeros_like(W))
+    assert torch.equal(state["exp_avg_sq"], torch.zeros_like(W))
+
+
 def test_adam_hyperball_state_round_trips_through_the_flat_state_dict() -> None:
     W = torch.tensor([[3.0, 4.0], [1.0, 2.0]])
     optimizer = _optimizer([W])

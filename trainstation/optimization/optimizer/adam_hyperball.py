@@ -48,14 +48,16 @@ class AdamHyperball(Optimizer, Buildable):
             ),
         )
 
-        # the state of every trainable parameter exists from the start, the radius is the norm of the parameter when the
-        # optimizer is created (a loaded checkpoint replaces it)
+        self.reset_parameters()
+
+    @torch.no_grad()
+    def reset_parameters(self) -> None:
         for group in self.param_groups:
             for param in group["params"]:
                 if not param.requires_grad:
                     continue
 
-                state = self.state[param]
+                state = self.state[param] = {}
                 # the step counts are on the CPU (like torch's AdamW), reading them doesn't synchronize with the
                 # accelerator
                 state["step"] = torch.zeros((), dtype=torch.float32)

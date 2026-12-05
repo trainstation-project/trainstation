@@ -19,6 +19,10 @@ class OptimizerContainer(_SteppableContainer):
         for optimizer in self:
             optimizer.zero_grad(set_to_none=set_to_none)
 
+    def reset_parameters(self) -> None:
+        for optimizer in self:
+            optimizer.reset_parameters()
+
     def state_dict(self) -> dict:
         state_dict = {}
         for optimizer in self:

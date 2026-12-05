@@ -12,3 +12,6 @@ class Optimizer(TorchOptimizer):
 
         def model_post_init(self, __context: Any) -> None:
             assert self.lr >= 0, f"invalid learning rate ({self.lr})"
+
+    def reset_parameters(self) -> None:
+        raise NotImplementedError()
