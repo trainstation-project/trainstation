@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from trainstation.arguments import OptimizerArgs
 from trainstation.containers import ModelContainer, _SteppableContainer
+from trainstation.optimization.optimizer.adam_hyperball import AdamHyperball, adam_hyperball
 from trainstation.optimization.optimizer.adamw import AdamW, adamw
 from trainstation.optimization.optimizer.base import Optimizer
 from trainstation.optimization.optimizer.sgd import SGD, sgd
@@ -17,6 +18,10 @@ class OptimizerContainer(_SteppableContainer):
     def zero_grad(self, set_to_none: bool = True) -> None:
         for optimizer in self:
             optimizer.zero_grad(set_to_none=set_to_none)
+
+    def reset_parameters(self) -> None:
+        for optimizer in self:
+            optimizer.reset_parameters()
 
     def state_dict(self) -> dict:
         state_dict = {}
