@@ -12,11 +12,10 @@ from trainstation.modeling_utils.activations import GLU, Activation
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.init_utils import (
     BaseInit,
-    get_initializer,
+    InitContext,
     get_torch_linear_bias_initializer,
     get_torch_linear_weight_initializer,
 )
-from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
 def _apply_mask_to_padding_states(x: torch.Tensor, attention_mask: torch.Tensor | None) -> torch.Tensor:
@@ -58,6 +57,15 @@ class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
         def model_post_init(self, __context: Any) -> None:
             assert self.kernel_size > 1, "kernel_size should be more than 1"
             assert not isinstance(self.activation, GLU.Config), "the convolution can't use a GLU"
+
+        def resolve(self, context: InitContext) -> DepthwiseCausalConvolution.Config:
+            # every channel has its own kernel, the fan-in is the kernel size
+            return self.model_copy(
+                update=dict(
+                    weight_initializer=self.weight_initializer.resolve(context, fan_in=self.kernel_size),
+                    bias_initializer=self.bias_initializer.resolve(context),
+                )
+            )
 
     def __init__(self, config: Config) -> DepthwiseCausalConvolution:
         self.config = config
@@ -142,11 +150,7 @@ class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        # every channel has its own kernel
-        get_initializer(self.config.weight_initializer, fan_in=self.config.kernel_size)(self.weight)
+        self.config.weight_initializer(self.weight)
 
         if self.bias is not None:
-            get_initializer(self.config.bias_initializer)(self.bias)
-
-        mark_parameter_as_initialized(self.weight)
-        mark_parameter_as_initialized(self.bias)
+            self.config.bias_initializer(self.bias)

@@ -128,8 +128,8 @@ class BuildableArgs(BaseArgs):
         return self._owner(config=self, **kwargs)
 
     def with_inferred(self, **values) -> BaseArgs:
-        """copy of the config with the values the parent infers (like the number of layers of an initializer), they are
-        private attributes (`_num_layers: int | None = PrivateAttr(None)`) so they can't be set from the data and aren't
+        """copy of the config with the values the parent infers (like the index of a layer), they are
+        private attributes (`_layer_idx: int | None = PrivateAttr(None)`) so they can't be set from the data and aren't
         dumped, the config itself is unchanged (it can be shared by every layer)
 
         Returns:
@@ -142,6 +142,20 @@ class BuildableArgs(BaseArgs):
             setattr(config, f"_{name}", value)
 
         return config
+
+    def resolve(self, context: Any) -> BuildableArgs:
+        """copy of the config with the initializers of its parameters (and of its children's) resolved with the
+        values of the model (an `InitContext`), the model resolves its config once before building its modules, a
+        config without initializers is unchanged
+
+        Args:
+            context (InitContext): values of the model
+
+        Returns:
+            BuildableArgs: the resolved config
+        """
+
+        return self
 
     @model_validator(mode="wrap")
     @classmethod

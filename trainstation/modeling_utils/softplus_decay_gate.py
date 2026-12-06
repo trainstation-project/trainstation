@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
@@ -33,6 +34,12 @@ class SoftplusDecayGate(BaseModule):
 
             if self.projection is not None:
                 assert self.projection.out_features == self.output_size, "the projection should output `output_size`"
+
+        def resolve(self, context: InitContext) -> SoftplusDecayGate.Config:
+            if self.projection is None:
+                return self
+
+            return self.model_copy(update=dict(projection=self.projection.resolve(context)))
 
     def __init__(self, config: Config) -> SoftplusDecayGate:
         super().__init__()

@@ -187,6 +187,7 @@ def _get_llama_config_kwargs(config: Transformer.Config) -> dict:
         attention = block.sequence_mixer
         assert type(attention) is SoftmaxAttention.Config, "llama only has attention"
         assert attention.use_rope, "llama uses RoPE in every attention"
+        assert attention.causal, "llama's attention is causal"
         assert not attention.attention_gate, "llama has no attention gate"
         assert not attention.exclusive_self_attention, "llama has no exclusive self attention"
         assert attention.dropout.p == 0, "llama has no dropout after the attention"

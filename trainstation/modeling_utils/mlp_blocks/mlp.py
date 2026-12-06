@@ -3,12 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 import torch
-from pydantic import PrivateAttr
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.linear import ParameterizedLinear
 
 
@@ -18,10 +18,6 @@ class MLP(BaseModule):
         down_projection: ParameterizedLinear.Config
         activation: Activation.Config
         dropout: Dropout.Config = Dropout.Config()
-        # number of layers of the model (inferred by the Transformer), passed to the initializers
-        _num_layers: int | None = PrivateAttr(None)
-        # m_width of the model (inferred by the Transformer), passed to the initializers
-        _m_width: float | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             intermediate_size = self.down_projection.in_features
@@ -35,17 +31,21 @@ class MLP(BaseModule):
                 self.down_projection.out_features == self.up_projection.in_features
             ), "the MLP should output its input size"
 
+        def resolve(self, context: InitContext) -> MLP.Config:
+            return self.model_copy(
+                update=dict(
+                    up_projection=self.up_projection.resolve(context),
+                    down_projection=self.down_projection.resolve(context),
+                )
+            )
+
     def __init__(self, config: Config) -> MLP:
         super().__init__()
 
         self.config = config
-        self.up_projection = config.up_projection.with_inferred(
-            num_layers=config._num_layers, m_width=config._m_width
-        )()
+        self.up_projection = config.up_projection()
         self.activation = config.activation()
-        self.down_projection = config.down_projection.with_inferred(
-            num_layers=config._num_layers, m_width=config._m_width
-        )()
+        self.down_projection = config.down_projection()
         self.dropout = config.dropout()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

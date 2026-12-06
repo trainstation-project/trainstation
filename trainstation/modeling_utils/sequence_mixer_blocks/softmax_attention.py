@@ -18,6 +18,7 @@ from trainstation.modeling_utils.attention_mask_info import (
 )
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.position_embedding import PositionInfo, apply_rotary_pos_emb
 
@@ -46,14 +47,10 @@ class SoftmaxAttention(BaseModule):
         sliding_window: int | None = None
         # rotate the queries and keys with the cos / sin of `position_info`
         use_rope: bool = True
+        # whether a token only attends to the previous tokens (a causal language model), False is bidirectional
+        causal: bool = True
         # index of the layer in the generation cache (inferred by the Transformer), only needed to generate with a cache
         _layer_idx: int | None = PrivateAttr(None)
-        # number of layers of the model (inferred by the Transformer), passed to the initializers
-        _num_layers: int | None = PrivateAttr(None)
-        # m_width of the model (inferred by the Transformer), passed to the initializers
-        _m_width: float | None = PrivateAttr(None)
-        # the Transformer is a causal language model, a bidirectional attention is only built by the tests
-        _causal: bool = PrivateAttr(True)
 
         def model_post_init(self, __context: Any) -> None:
             assert self.attention_multiplier_method in [
@@ -95,6 +92,14 @@ class SoftmaxAttention(BaseModule):
             ), "output_projection should take every head"
             assert self.output_projection.out_features == hidden_size, "the attention should output its input size"
 
+        def resolve(self, context: InitContext) -> SoftmaxAttention.Config:
+            return self.model_copy(
+                update=dict(
+                    input_projection=self.input_projection.resolve(context),
+                    output_projection=self.output_projection.resolve(context),
+                )
+            )
+
         def get_head_dim(self) -> int:
             if self.head_dim is not None:
                 return self.head_dim
@@ -110,7 +115,7 @@ class SoftmaxAttention(BaseModule):
 
         self.config = config
 
-        self.causal = config._causal
+        self.causal = config.causal
         self.hidden_size = config.input_projection.in_features
         self.num_heads = config.num_attention_heads
         self.num_key_value_heads = config.num_key_value_heads
@@ -128,12 +133,8 @@ class SoftmaxAttention(BaseModule):
         else:
             self.attention_multiplier = config.attention_multiplier
 
-        self.input_projection = config.input_projection.with_inferred(
-            num_layers=config._num_layers, m_width=config._m_width
-        )()
-        self.output_projection = config.output_projection.with_inferred(
-            num_layers=config._num_layers, m_width=config._m_width
-        )()
+        self.input_projection = config.input_projection()
+        self.output_projection = config.output_projection()
 
         self.softmax_dropout_p = config.softmax_dropout
         self.dropout = config.dropout()

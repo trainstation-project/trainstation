@@ -15,6 +15,7 @@ from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, r
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE
 from trainstation.modeling_utils.normalization import Normalization
@@ -44,10 +45,6 @@ class TransformerBlock(BaseModule):
         m_residual: float | None = None
         # index of the layer (inferred by the Transformer, the config can be shared by every block)
         _layer_idx: int | None = PrivateAttr(None)
-        # number of layers of the model (inferred by the Transformer), passed to the initializers
-        _num_layers: int | None = PrivateAttr(None)
-        # m_width of the model (inferred by the Transformer), passed to the initializers
-        _m_width: float | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.get_hidden_size()
@@ -66,6 +63,16 @@ class TransformerBlock(BaseModule):
             )
             assert mlp_block_input_size == hidden_size, "the mlp_block should take the sequence mixer's input size"
 
+        def resolve(self, context: InitContext) -> TransformerBlock.Config:
+            return self.model_copy(
+                update=dict(
+                    sequence_mixer_norm=self.sequence_mixer_norm.resolve(context),
+                    sequence_mixer=self.sequence_mixer.resolve(context),
+                    mlp_block_norm=self.mlp_block_norm.resolve(context),
+                    mlp_block=self.mlp_block.resolve(context),
+                )
+            )
+
         def get_hidden_size(self) -> int:
             return self.sequence_mixer.input_projection.in_features
 
@@ -78,17 +85,13 @@ class TransformerBlock(BaseModule):
 
         self.sequence_mixer_norm = config.sequence_mixer_norm()
         # the layer index picks the layer's state in the generation cache
-        self.sequence_mixer = config.sequence_mixer.with_inferred(
-            layer_idx=self.layer_idx, num_layers=config._num_layers, m_width=config._m_width
-        )()
+        self.sequence_mixer = config.sequence_mixer.with_inferred(layer_idx=self.layer_idx)()
         self.mlp_block_norm = config.mlp_block_norm()
         # the layer index names the router metrics of a MoE
         self.mlp_block = (
-            config.mlp_block.with_inferred(
-                layer_idx=self.layer_idx, num_layers=config._num_layers, m_width=config._m_width
-            )()
+            config.mlp_block.with_inferred(layer_idx=self.layer_idx)()
             if isinstance(config.mlp_block, MoE.Config)
-            else config.mlp_block.with_inferred(num_layers=config._num_layers, m_width=config._m_width)()
+            else config.mlp_block()
         )
 
     def forward(
@@ -189,6 +192,19 @@ class Transformer(BaseModule):
                     "original_max_position_embeddings",
                 }, "rope_scaling should have `factor` and `original_max_position_embeddings`"
 
+        def resolve(self, context: InitContext) -> Transformer.Config:
+            return self.model_copy(
+                update=dict(
+                    embedding=self.embedding.resolve(context),
+                    position_embedding=(
+                        None if self.position_embedding is None else self.position_embedding.resolve(context)
+                    ),
+                    blocks=[block.resolve(context) for block in self.blocks],
+                    norm=self.norm.resolve(context),
+                    lm_head=None if self.lm_head is None else self.lm_head.resolve(context),
+                )
+            )
+
         def get_rope_dim(self) -> int | None:
             for block in self.blocks:
                 if block.sequence_mixer.use_rope:
@@ -203,18 +219,17 @@ class Transformer(BaseModule):
         self.m_emb = config.m_emb
         self.m_width = config.m_width
 
+        # the initializers are resolved with the values of the model, the modules are built from the resolved config
+        # (`self.config` stays as given, like in a saved checkpoint)
+        config = config.resolve(InitContext(num_layers=len(config.blocks), m_width=config.m_width))
+
         self.embedding = config.embedding()
         if config.position_embedding is not None:
             self.position_embedding = config.position_embedding()
 
         self.embedding_dropout = config.embedding_dropout()
 
-        self.blocks = nn.ModuleList(
-            [
-                block.with_inferred(layer_idx=i, num_layers=len(config.blocks), m_width=config.m_width)()
-                for i, block in enumerate(config.blocks)
-            ]
-        )
+        self.blocks = nn.ModuleList([block.with_inferred(layer_idx=i)() for i, block in enumerate(config.blocks)])
         self.norm = config.norm()
 
         if config.lm_head is not None:
