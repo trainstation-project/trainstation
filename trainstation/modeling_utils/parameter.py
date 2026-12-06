@@ -1,5 +1,5 @@
 """markers of the parameters and buffers that are initialized (lm-engine's): every component marks its parameters
-when it initializes them (in `reset_parameters`), so a model can be checked for parameters that are never initialized
+when it initializes them (applying an initializer marks the tensor), so a model can be checked for parameters that are never initialized
 (e.g. a component without initialization after the meta device's efficient initialization)"""
 
 import torch

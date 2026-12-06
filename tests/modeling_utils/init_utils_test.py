@@ -9,12 +9,9 @@ from tests.modeling_utils.transformer_test import _block_config, _transformer_co
 from trainstation.modeling_utils import (
     BaseInit,
     ConstantInit,
-    DepthScaledMupNormalInit,
-    DepthScaledNormalInit,
     DepthwiseCausalConvolution,
-    FanInNormalInit,
+    InitContext,
     KaimingUniformInit,
-    MupNormalInit,
     NormalInit,
     OnesInit,
     ParameterizedEmbedding,
@@ -23,7 +20,6 @@ from trainstation.modeling_utils import (
     UniformInit,
     ZerosInit,
 )
-from trainstation.modeling_utils.init_utils import get_initializer
 
 
 @pytest.mark.parametrize(
@@ -45,7 +41,7 @@ def test_initializer_matches_torch(config: BaseInit.Config, reference) -> None:
     tensor, expected = torch.empty(8, 16), torch.empty(8, 16)
 
     torch.manual_seed(0)
-    config()(tensor)
+    config(tensor)
     torch.manual_seed(0)
     reference(expected)
 
@@ -76,41 +72,59 @@ def test_initializer_picked_by_type() -> None:
 
 
 @pytest.mark.parametrize(
-    "config_class,scales,expected_std",
+    "scale_by,expected_std",
     [
-        (DepthScaledNormalInit.Config, {"depth_scale": 0.25}, 0.5 * 0.25),
-        (DepthScaledMupNormalInit.Config, {"depth_scale": 0.25, "width_scale": 0.5}, 0.5 * 0.25 * 0.5),
-        (MupNormalInit.Config, {"width_scale": 0.5}, 0.5 * 0.5),
+        ([], 0.5),
+        (["depth"], 0.5 / math.sqrt(2 * 6)),
+        (["width"], 0.5 / math.sqrt(4)),
+        (["fan_in"], 0.5 / math.sqrt(16)),
+        (["depth", "width"], 0.5 / math.sqrt(2 * 6) / math.sqrt(4)),
     ],
-    ids=lambda value: value.__qualname__ if isinstance(value, type) else "",
+    ids=lambda value: "-".join(value) if isinstance(value, list) else "",
 )
-def test_scaled_inits_build_a_normal_init(config_class: type, scales: dict, expected_std: float) -> None:
-    config = config_class(mean=1, std=0.5)
+def test_normal_init_is_scaled_by_the_model(scale_by: list[str], expected_std: float) -> None:
+    config = NormalInit.Config(mean=1, std=0.5, scale_by=scale_by)
+    assert NormalInit.Config.model_validate(config.model_dump()) == config
 
-    # inferred by the Transformer, it can't be set and isn't dumped
+    resolved = config.resolve(InitContext(num_layers=6, m_width=4), fan_in=16)
+    assert (resolved.mean, resolved.scale_by) == (1, [])
+    assert resolved.std == pytest.approx(expected_std)
+    # the config is unchanged
+    assert config.scale_by == scale_by
+
+    if len(scale_by) > 0:
+        # an initializer is resolved by the model before it is applied
+        with pytest.raises(AssertionError, match="resolved by the model"):
+            config(torch.empty(4))
+
+
+@pytest.mark.parametrize(
+    "scale_by,context,fan_in,match",
+    [
+        (["depth"], InitContext(), None, "number of layers"),
+        (["width"], InitContext(num_layers=6), None, "m_width"),
+        # the bias of a linear and the weight of a norm have no fan-in
+        (["fan_in"], InitContext(num_layers=6, m_width=4), None, "fan-in"),
+    ],
+)
+def test_normal_init_needs_the_values_it_is_scaled_by(
+    scale_by: list[str], context: InitContext, fan_in: int | None, match: str
+) -> None:
+    with pytest.raises(AssertionError, match=match):
+        NormalInit.Config(std=0.5, scale_by=scale_by).resolve(context, fan_in=fan_in)
+
+
+def test_normal_init_rejects_duplicate_factors() -> None:
+    with pytest.raises(ValidationError, match="duplicates"):
+        NormalInit.Config(scale_by=["depth", "depth"])
+
     with pytest.raises(ValidationError):
-        config_class(std=0.5, _scale=0.25)
-
-    assert config.model_dump() == {"type": config_class.__qualname__.split(".")[0], "mean": 1, "std": 0.5}
-
-    # a linear built outside a Transformer doesn't know the scales
-    with pytest.raises(AssertionError, match="inferred"):
-        ParameterizedLinear.Config(in_features=8, out_features=4, weight_initializer=config)()
-
-    # each initializer takes its own scale
-    initializer = get_initializer(config, depth_scale=0.25, width_scale=0.5)
-    assert isinstance(initializer, NormalInit)
-    assert initializer.config == NormalInit.Config(mean=1, std=expected_std)
-
-    # the scales an initializer doesn't use are ignored
-    assert get_initializer(NormalInit.Config(std=0.5), depth_scale=0.25, width_scale=0.5).config == NormalInit.Config(
-        std=0.5
-    )
+        NormalInit.Config(scale_by=["height"])
 
 
-def test_transformer_infers_the_scales_of_the_initializers() -> None:
-    hidden_initializer = MupNormalInit.Config(std=0.1)
-    output_initializer = DepthScaledMupNormalInit.Config(std=0.1)
+def test_transformer_resolves_the_initializers() -> None:
+    hidden_initializer = NormalInit.Config(std=0.1, scale_by=["width"])
+    output_initializer = NormalInit.Config(std=0.1, scale_by=["depth", "width"])
 
     block = _block_config()
     attention = block.sequence_mixer
@@ -131,20 +145,14 @@ def test_transformer_infers_the_scales_of_the_initializers() -> None:
 
     assert len(transformer.blocks) == 6
     for block in transformer.blocks:
-        # passed down by the block and the attention, the linear passes the scales to its initializers
-        for module in [
-            block,
-            block.sequence_mixer,
-            block.sequence_mixer.output_projection,
-            block.mlp_block.down_projection,
-        ]:
-            assert module.config._num_layers == 6
-            assert module.config._m_width == 4
+        # the linears are built from the resolved config
+        assert block.sequence_mixer.input_projection.config.weight_initializer == NormalInit.Config(std=0.1 / 2)
+        output_std = block.sequence_mixer.output_projection.config.weight_initializer.std
+        assert output_std == pytest.approx(0.1 / 2 / math.sqrt(12))
 
     # the config is unchanged
-    assert config.blocks[0]._num_layers is None
-    assert config.blocks[0].sequence_mixer.output_projection._m_width is None
-    assert output_initializer._scale is None
+    assert transformer.config is config
+    assert config.blocks[0].sequence_mixer.output_projection.weight_initializer == output_initializer
 
     input_weights = torch.stack([block.sequence_mixer.input_projection.weight for block in transformer.blocks])
     assert input_weights.std().item() == pytest.approx(0.1 / 2, rel=0.1)
@@ -153,25 +161,19 @@ def test_transformer_infers_the_scales_of_the_initializers() -> None:
     assert output_weights.std().item() == pytest.approx(0.1 / 2 / math.sqrt(12), rel=0.1)
 
 
-def test_mup_init_needs_m_width() -> None:
+def test_width_scaling_needs_m_width() -> None:
     block = _block_config()
     attention = block.sequence_mixer
     attention = attention.model_copy(
         update={
             "input_projection": attention.input_projection.model_copy(
-                update={"weight_initializer": MupNormalInit.Config(std=0.1)}
+                update={"weight_initializer": NormalInit.Config(std=0.1, scale_by=["width"])}
             )
         }
     )
 
     with pytest.raises(AssertionError, match="m_width"):
         _transformer_config(block=block.model_copy(update={"sequence_mixer": attention}))()
-
-
-def test_scaled_normal_init_is_a_base() -> None:
-    # it builds nothing, a subclass picks the scale
-    with pytest.raises(ValidationError, match="unexpected type"):
-        BaseInit.Config.model_validate({"type": "ScaledNormalInit", "std": 0.1})
 
 
 @pytest.mark.parametrize(
@@ -184,11 +186,12 @@ def test_scaled_normal_init_is_a_base() -> None:
     ],
     ids=["linear", "experts", "embedding", "convolution"],
 )
-def test_fan_in_normal_init(config, parameter_name: str, fan_in: int) -> None:
-    config = config.model_copy(update={"weight_initializer": FanInNormalInit.Config(mean=1)})
+def test_fan_in_scaling(config, parameter_name: str, fan_in: int) -> None:
+    config = config.model_copy(update={"weight_initializer": NormalInit.Config(mean=1, scale_by=["fan_in"])})
 
+    # a module built outside a model resolves its config itself
     torch.manual_seed(0)
-    parameter = getattr(config(), parameter_name)
+    parameter = getattr(config.resolve(InitContext())(), parameter_name)
 
     expected = torch.empty_like(parameter)
     torch.manual_seed(0)
@@ -197,17 +200,24 @@ def test_fan_in_normal_init(config, parameter_name: str, fan_in: int) -> None:
     assert torch.equal(parameter, expected)
 
 
-def test_fan_in_normal_init_needs_the_fan_in() -> None:
-    # supplied by the module owning the parameter, it can't be set
-    with pytest.raises(ValidationError):
-        FanInNormalInit.Config(_fan_in=4)
+def test_modules_apply_the_resolved_initializers() -> None:
+    config = ParameterizedLinear.Config(
+        in_features=64, out_features=16, weight_initializer=NormalInit.Config(std=0.1, scale_by=["depth", "width"])
+    )
 
-    initializer = get_initializer(FanInNormalInit.Config(mean=1), fan_in=16)
-    assert isinstance(initializer, NormalInit)
-    assert initializer.config == NormalInit.Config(mean=1, std=0.25)
+    # the linear doesn't know the model, the model resolves its config
+    with pytest.raises(AssertionError, match="resolved by the model"):
+        config()
 
-    assert FanInNormalInit.Config.model_validate({"type": "FanInNormalInit"}) == FanInNormalInit.Config()
+    resolved = config.resolve(InitContext(num_layers=2, m_width=4))
+    assert resolved.weight_initializer == NormalInit.Config(std=0.1 / 2 / 2)
+    assert config.weight_initializer.scale_by == ["depth", "width"]
 
-    # the bias of a linear and the weight of a norm have no fan-in
-    with pytest.raises(AssertionError, match="supplied by the module"):
-        ParameterizedLinear.Config(in_features=8, out_features=4, bias_initializer=FanInNormalInit.Config())()
+    torch.manual_seed(0)
+    assert resolved().weight.std().item() == pytest.approx(0.1 / 4, rel=0.1)
+
+    # the bias of a linear has no fan-in
+    with pytest.raises(AssertionError, match="fan-in"):
+        ParameterizedLinear.Config(
+            in_features=8, out_features=4, bias_initializer=NormalInit.Config(scale_by=["fan_in"])
+        ).resolve(InitContext())

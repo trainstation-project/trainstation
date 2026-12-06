@@ -14,16 +14,9 @@ from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
-from trainstation.modeling_utils.init_utils import (
-    BaseInit,
-    get_depth_scale,
-    get_initializer,
-    get_torch_linear_bias_initializer,
-    get_width_scale,
-)
+from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
-from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 from trainstation.parallel import ProcessGroupManager
 
 
@@ -39,6 +32,8 @@ def _(x: torch.Tensor, minlength: int) -> torch.Tensor:
 
 
 class ParameterizedExperts(BaseModule):
+    """experts that apply the initializers of their config, the model resolves them (`resolve`)"""
+
     class Config(BuildableArgs):
         num_experts: int
         in_features: int
@@ -51,10 +46,14 @@ class ParameterizedExperts(BaseModule):
         bias_initializer: BaseInit.Config = Field(
             default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
         )
-        # number of layers of the model (inferred by the Transformer), passed to the initializers
-        _num_layers: int | None = PrivateAttr(None)
-        # m_width of the model (inferred by the Transformer), passed to the initializers
-        _m_width: float | None = PrivateAttr(None)
+
+        def resolve(self, context: InitContext) -> ParameterizedExperts.Config:
+            return self.model_copy(
+                update=dict(
+                    weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features),
+                    bias_initializer=self.bias_initializer.resolve(context),
+                )
+            )
 
     def __init__(self, config: Config) -> ParameterizedExperts:
         super().__init__()
@@ -77,22 +76,10 @@ class ParameterizedExperts(BaseModule):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        get_initializer(
-            self.config.weight_initializer,
-            depth_scale=get_depth_scale(self.config._num_layers),
-            width_scale=get_width_scale(self.config._m_width),
-            fan_in=self.config.in_features,
-        )(self.weight)
+        self.config.weight_initializer(self.weight)
 
         if self.bias is not None:
-            get_initializer(
-                self.config.bias_initializer,
-                depth_scale=get_depth_scale(self.config._num_layers),
-                width_scale=get_width_scale(self.config._m_width),
-            )(self.bias)
-
-        mark_parameter_as_initialized(self.weight)
-        mark_parameter_as_initialized(self.bias)
+            self.config.bias_initializer(self.bias)
 
     def extra_repr(self) -> str:
         return "num_experts={}, in_features={}, out_features={}".format(
@@ -115,10 +102,6 @@ class MoE(BaseModule):
         normalized_topk: bool = True
         # index of the layer (inferred by the Transformer), names the router metrics
         _layer_idx: int | None = PrivateAttr(None)
-        # number of layers of the model (inferred by the Transformer), passed to the initializers
-        _num_layers: int | None = PrivateAttr(None)
-        # m_width of the model (inferred by the Transformer), passed to the initializers
-        _m_width: float | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.router.in_features
@@ -146,6 +129,19 @@ class MoE(BaseModule):
                 assert self.shared_expert is not None, "shared_expert_gate needs a shared_expert"
                 assert self.shared_expert_gate.in_features == hidden_size
                 assert self.shared_expert_gate.out_features == 1
+
+        def resolve(self, context: InitContext) -> MoE.Config:
+            return self.model_copy(
+                update=dict(
+                    router=self.router.resolve(context),
+                    up_projection=self.up_projection.resolve(context),
+                    down_projection=self.down_projection.resolve(context),
+                    shared_expert=None if self.shared_expert is None else self.shared_expert.resolve(context),
+                    shared_expert_gate=(
+                        None if self.shared_expert_gate is None else self.shared_expert_gate.resolve(context)
+                    ),
+                )
+            )
 
         def get_num_active_parameters(self) -> int:
             """number of parameters a token goes through: the router, the shared expert (and its gate) and
@@ -179,19 +175,16 @@ class MoE(BaseModule):
         self.num_experts = config.router.out_features
         self.top_k = config.num_experts_per_tok
 
-        num_layers = config._num_layers
-        m_width = config._m_width
-
-        self.router = config.router.with_inferred(num_layers=num_layers, m_width=m_width)()
-        self.up_projection = config.up_projection.with_inferred(num_layers=num_layers, m_width=m_width)()
+        self.router = config.router()
+        self.up_projection = config.up_projection()
         self.activation = config.activation()
-        self.down_projection = config.down_projection.with_inferred(num_layers=num_layers, m_width=m_width)()
+        self.down_projection = config.down_projection()
 
         if config.shared_expert is not None:
-            self.shared_expert = config.shared_expert.with_inferred(num_layers=num_layers, m_width=m_width)()
+            self.shared_expert = config.shared_expert()
 
         if config.shared_expert_gate is not None:
-            self.shared_expert_gate = config.shared_expert_gate.with_inferred(num_layers=num_layers, m_width=m_width)()
+            self.shared_expert_gate = config.shared_expert_gate()
 
         self.dropout = config.dropout()
 

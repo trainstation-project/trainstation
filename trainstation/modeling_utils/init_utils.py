@@ -1,22 +1,52 @@
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
-from pydantic import PrivateAttr
+from pydantic import ConfigDict
 
-from trainstation.config_utils import Buildable, BuildableArgs
+from trainstation.config_utils import BaseArgs, Buildable, BuildableArgs
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
+
+
+class InitContext(BaseArgs):
+    """values of the model the initializers are resolved with (`resolve`), None outside a model"""
+
+    model_config = ConfigDict(frozen=True)
+
+    # number of blocks of the Transformer
+    num_layers: int | None = None
+    # width multiplier of μP
+    m_width: float | None = None
 
 
 class BaseInit:
-    """initializer of a parameter, configured by a `BaseInit.Config` subclass picked by the `type` key, calling the
-    config builds the initializer and calling the initializer fills a tensor in place
-    (`get_initializer(config.weight_initializer)(self.weight)`)"""
+    """initializer of a parameter, configured by a `BaseInit.Config` subclass picked by the `type` key, the model
+    resolves the config (`resolve`), the initializer fills a tensor in place and calling the config builds and applies
+    it (`config.weight_initializer(self.weight)`)"""
 
     class Config(BuildableArgs):
-        pass
+        @torch.no_grad()
+        def __call__(self, tensor: torch.Tensor) -> None:
+            """builds the initializer, fills the tensor in place and marks it as initialized"""
+            super().__call__()(tensor)
+            mark_parameter_as_initialized(tensor)
+
+        def resolve(self, context: InitContext, fan_in: int | None = None) -> BaseInit.Config:
+            """config with the values of the model, the initializers that depend on none are unchanged
+
+            Args:
+                context (InitContext): values of the model
+                fan_in (int | None): fan-in of the parameter, None for the parameters without one (biases, norms).
+                    Defaults to None.
+
+            Returns:
+                BaseInit.Config: the resolved config
+            """
+
+            return self
 
     def __init__(self, config: Config) -> BaseInit:
         self.config = config
@@ -27,73 +57,44 @@ class BaseInit:
 
 
 class NormalInit(BaseInit, Buildable):
+    """normal initialization, `scale_by` multiplies the std by factors of the model when it is resolved (`resolve`):
+    - depth: 1 / sqrt(2 * num_layers) (GPT-2's initialization of the output projections of the residual branches)
+    - width: 1 / sqrt(m_width) (μP's initialization of the hidden linears)
+    - fan_in: 1 / sqrt(fan_in), the input size of a linear (or experts), the embedding size of an embedding and the
+      kernel size of a depthwise convolution (lm-engine's `init_method: fan_in` with std = 1)"""
+
     class Config(BaseInit.Config):
         mean: float = 0
         std: float = 1
+        # factors of the model the std is multiplied by
+        scale_by: list[Literal["depth", "width", "fan_in"]] = []
+
+        def model_post_init(self, __context: Any) -> None:
+            assert len(set(self.scale_by)) == len(self.scale_by), f"scale_by has duplicates ({self.scale_by})"
+
+        def resolve(self, context: InitContext, fan_in: int | None = None) -> NormalInit.Config:
+            std = self.std
+
+            for factor in self.scale_by:
+                if factor == "depth":
+                    assert context.num_layers is not None, "scaling by depth needs the number of layers of the model"
+                    std /= math.sqrt(2 * context.num_layers)
+                elif factor == "width":
+                    assert context.m_width is not None, "scaling by width needs the m_width of the model"
+                    std /= math.sqrt(context.m_width)
+                else:
+                    assert fan_in is not None, "scaling by fan_in needs a parameter with a fan-in"
+                    std /= math.sqrt(fan_in)
+
+            return NormalInit.Config(mean=self.mean, std=std)
+
+    def __init__(self, config: Config) -> NormalInit:
+        assert not config.scale_by, "the scale_by of NormalInit is resolved by the model (`resolve`)"
+        super().__init__(config)
 
     @torch.no_grad()
     def __call__(self, tensor: torch.Tensor) -> None:
         nn.init.normal_(tensor, mean=self.config.mean, std=self.config.std)
-
-
-class ScaledNormalInit(BaseInit):
-    """normal initialization with the std multiplied by a scale inferred from the model, building it gives the
-    `NormalInit` of the scaled std, the subclasses pick the scale (`get_initializer`)"""
-
-    class Config(BaseInit.Config):
-        mean: float = 0
-        # std before the multiplication by the scale
-        std: float = 1
-        # multiplier of the std, passed by the module owning the parameter (`get_initializer`)
-        _scale: float | None = PrivateAttr(None)
-
-        def __call__(self) -> NormalInit:
-            assert (
-                self._scale is not None
-            ), f"the scale of {self._owner.__name__} is inferred by the Transformer (from its number of layers or m_width)"
-
-            return NormalInit.Config(mean=self.mean, std=self.std * self._scale)()
-
-
-class DepthScaledNormalInit(ScaledNormalInit, Buildable):
-    """normal initialization with the std multiplied by 1 / sqrt(2 * num_layers) (GPT-2's initialization of the
-    output projections of the residual branches)"""
-
-    class Config(ScaledNormalInit.Config):
-        pass
-
-
-class MupNormalInit(ScaledNormalInit, Buildable):
-    """normal initialization with the std multiplied by 1 / sqrt(m_width) (μP's initialization of the hidden
-    linears)"""
-
-    class Config(ScaledNormalInit.Config):
-        pass
-
-
-class DepthScaledMupNormalInit(ScaledNormalInit, Buildable):
-    """normal initialization with the std multiplied by 1 / sqrt(2 * num_layers) and 1 / sqrt(m_width) (μP's
-    initialization of the output projections of the residual branches)"""
-
-    class Config(ScaledNormalInit.Config):
-        pass
-
-
-class FanInNormalInit(BaseInit, Buildable):
-    """normal initialization with std = 1 / sqrt(fan_in) (lm-engine's `init_method: fan_in`), building it gives the
-    `NormalInit` of that std, the fan-in is supplied by the module owning the parameter (`get_initializer`): the input
-    size of a linear (or experts), the embedding size of an embedding and the kernel size of a depthwise convolution"""
-
-    class Config(BaseInit.Config):
-        mean: float = 0
-        # fan-in of the parameter, passed by the module owning it (`get_initializer`)
-        _fan_in: int | None = PrivateAttr(None)
-
-        def __call__(self) -> NormalInit:
-            assert (
-                self._fan_in is not None
-            ), "the fan-in of FanInNormalInit is supplied by the module owning the parameter"
-            return NormalInit.Config(mean=self.mean, std=1 / math.sqrt(self._fan_in))()
 
 
 class UniformInit(BaseInit, Buildable):
@@ -144,50 +145,6 @@ class KaimingUniformInit(BaseInit, Buildable):
     @torch.no_grad()
     def __call__(self, tensor: torch.Tensor) -> None:
         nn.init.kaiming_uniform_(tensor, a=self.config.a, mode=self.config.mode, nonlinearity=self.config.nonlinearity)
-
-
-def get_depth_scale(num_layers: int | None) -> float | None:
-    return None if num_layers is None else 1 / math.sqrt(2 * num_layers)
-
-
-def get_width_scale(m_width: float | None) -> float | None:
-    return None if m_width is None else 1 / math.sqrt(m_width)
-
-
-def get_initializer(
-    config: BaseInit.Config,
-    depth_scale: float | None = None,
-    width_scale: float | None = None,
-    fan_in: int | None = None,
-) -> BaseInit:
-    """builds the initializer of a parameter, a `DepthScaledNormalInit` gets the depth scale, a `MupNormalInit` the
-    width scale and a `DepthScaledMupNormalInit` both
-
-    Args:
-        config (BaseInit.Config): config of the initializer
-        depth_scale (float | None): 1 / sqrt(2 * num_layers), None for the modules that don't know it (outside a
-            Transformer's blocks). Defaults to None.
-        width_scale (float | None): 1 / sqrt(m_width), None for the modules that don't know it (outside a
-            Transformer's blocks, or without m_width). Defaults to None.
-        fan_in (int | None): fan-in of the parameter, used by `FanInNormalInit`, None for the modules without one.
-            Defaults to None.
-
-    Returns:
-        BaseInit: the initializer
-    """
-
-    if isinstance(config, DepthScaledNormalInit.Config):
-        config = config.with_inferred(scale=depth_scale)
-    elif isinstance(config, MupNormalInit.Config):
-        config = config.with_inferred(scale=width_scale)
-    elif isinstance(config, FanInNormalInit.Config):
-        config = config.with_inferred(fan_in=fan_in)
-    elif isinstance(config, DepthScaledMupNormalInit.Config):
-        # without one of the scales, building the initializer fails with the reason
-        scale = None if depth_scale is None or width_scale is None else depth_scale * width_scale
-        config = config.with_inferred(scale=scale)
-
-    return config()
 
 
 def get_torch_linear_weight_initializer() -> KaimingUniformInit.Config:

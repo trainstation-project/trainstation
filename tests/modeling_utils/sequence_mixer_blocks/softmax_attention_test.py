@@ -35,9 +35,10 @@ def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) 
             ),
             "num_attention_heads": _NUM_HEADS,
             "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
+            "causal": causal,
             **kwargs,
         }
-    ).with_inferred(layer_idx=layer_idx, causal=causal)
+    ).with_inferred(layer_idx=layer_idx)
 
 
 def _get_position_info(sequence_length: int, offset: int = 0) -> PositionInfo:
