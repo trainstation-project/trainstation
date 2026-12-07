@@ -52,6 +52,9 @@ class Kernel(Enum):
         if cls.quack_gemm_act in kernels and cls.quack_gemm_gated in kernels:
             raise ValueError("quack_gemm_act cannot be enabled with quack_gemm_gated")
 
+        if cls.sonicmoe in kernels and cls.scattermoe in kernels:
+            raise ValueError("sonicmoe cannot be enabled with scattermoe")
+
 
 # the kernels enabled by `enable_kernels`, the modules check them with `is_kernel_allowed`
 _KERNELS: set[Kernel] = set()
