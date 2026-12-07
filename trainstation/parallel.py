@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from datetime import timedelta
+from enum import Enum
 from typing import Callable
 
 import torch
@@ -12,6 +13,10 @@ from torch.distributed._symmetric_memory import enable_symm_mem_for_group
 from torch.distributed.device_mesh import DeviceMesh, init_device_mesh
 
 from trainstation.accelerator import Accelerator
+
+
+class ContextParallelLoadBalancerMethod(Enum):
+    headtail = "headtail"
 
 
 # general

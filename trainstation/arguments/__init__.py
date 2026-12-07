@@ -3,15 +3,13 @@ from typing import Any
 
 from pydantic import field_validator
 
+from trainstation.activation_checkpointing import ActivationCheckpointingMethod
 from trainstation.config_utils import BaseArgs
-from trainstation.enums import (
-    ActivationCheckpointingMethod,
-    ContextParallelLoadBalancerMethod,
-    Kernel,
-    LRDecaySchedule,
-)
+from trainstation.kernels import Kernel
 from trainstation.logging_utils import set_logger
 from trainstation.math import divide_if_divisible
+from trainstation.optimization import LRDecaySchedule
+from trainstation.parallel import ContextParallelLoadBalancerMethod
 from trainstation.utils import load_yaml, normalize_dtype_string
 
 
@@ -216,7 +214,7 @@ class OptimizerArgs(BaseArgs):
         return load_yaml(value) if isinstance(value, str) else value
 
     # config of the optimizer, the `type` key picks the optimizer (like the normalizations of the model), validated
-    # when the optimizer is built (the optimizers import the arguments)
+    # when the optimizer is built
     config: dict = {
         "type": "AdamW",
         "lr": 1e-5,

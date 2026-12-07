@@ -1,8 +1,7 @@
 import pytest
 import torch
 
-from trainstation.enums import Kernel
-from trainstation.kernels import enable_kernels
+from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import reset_extra_metrics
 from trainstation.modeling_utils import GLU, MoE, NormalInit, ParameterizedExperts, ParameterizedLinear, SiLU
 from trainstation.packages import is_triton_available

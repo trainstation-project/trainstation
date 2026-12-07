@@ -4,9 +4,8 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import Checkpoi
 from torch.utils.checkpoint import CheckpointPolicy
 
 from tests.helpers import get_toy_transformer, get_toy_transformer_config
-from trainstation.activation_checkpointing import apply_activation_checkpointing
+from trainstation.activation_checkpointing import ActivationCheckpointingMethod, apply_activation_checkpointing
 from trainstation.activation_checkpointing.selective import _get_policy, _get_save_ops
-from trainstation.enums import ActivationCheckpointingMethod
 from trainstation.modeling_utils import Transformer
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from trainstation.arguments import OptimizerArgs
+from typing import TYPE_CHECKING
+
 from trainstation.containers import ModelContainer, _SteppableContainer
 from trainstation.optimization.optimizer.adam_hyperball import AdamHyperball, adam_hyperball
 from trainstation.optimization.optimizer.adamw import AdamW, adamw
@@ -12,6 +13,11 @@ from trainstation.optimization.state_dict import (
     init_optimizer_state,
     load_flat_optimizer_state_dict,
 )
+
+
+# only annotations, the arguments import the optimization (for LRDecaySchedule)
+if TYPE_CHECKING:
+    from trainstation.arguments import OptimizerArgs
 
 
 class OptimizerContainer(_SteppableContainer):

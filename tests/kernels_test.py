@@ -1,7 +1,6 @@
 import pytest
 
-from trainstation.enums import Kernel
-from trainstation.kernels import enable_kernels, is_kernel_allowed
+from trainstation.kernels import Kernel, enable_kernels, is_kernel_allowed
 
 
 def test_kernels_are_enabled_inside_the_context() -> None:

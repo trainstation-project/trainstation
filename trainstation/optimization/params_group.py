@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+from typing import TYPE_CHECKING
 
 import torch.nn as nn
 
-from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.config_utils import BaseArgs
 from trainstation.containers import ModelContainer, _Container
 from trainstation.logging_utils import log_rank_0
+
+
+# only annotations, the arguments import the optimization (for LRDecaySchedule)
+if TYPE_CHECKING:
+    from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 
 
 _LR_MULTIPLIER_M_WIDTH_DIVIDE = "1 / m_width"

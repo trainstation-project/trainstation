@@ -6,8 +6,8 @@ import torch.nn as nn
 
 from trainstation.arguments import OptimizerArgs
 from trainstation.containers import ModelContainer
-from trainstation.enums import LRDecaySchedule
 from trainstation.optimization import (
+    LRDecaySchedule,
     get_learning_rate,
     get_optimizer_container,
     get_scheduler_container,
