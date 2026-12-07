@@ -1,3 +1,5 @@
+from typing import Iterator
+
 import pytest
 import torch
 
@@ -59,14 +61,23 @@ def _forward_backward(moe: MoE, x: torch.Tensor) -> tuple[torch.Tensor, dict[str
     return y.detach(), gradients
 
 
+@pytest.fixture
+def _highest_float32_matmul_precision() -> Iterator[None]:
+    """the kernels and the loop compute fp32 matmuls in full fp32 (no TF32)"""
+
+    precision = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+
+    yield
+
+    torch.set_float32_matmul_precision(precision)
+
+
 @_needs_gpu
+@pytest.mark.usefixtures("_highest_float32_matmul_precision")
 @pytest.mark.parametrize("normalized_topk", [True, False])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_scattermoe_matches_the_experts_loop(
-    dtype: torch.dtype, normalized_topk: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # the kernels and the loop compute in full fp32
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+def test_scattermoe_matches_the_experts_loop(dtype: torch.dtype, normalized_topk: bool) -> None:
 
     torch.manual_seed(0)
     moe = _moe(normalized_topk=normalized_topk).to(device="cuda", dtype=dtype)
@@ -77,12 +88,17 @@ def test_scattermoe_matches_the_experts_loop(
     with enable_kernels([Kernel.scattermoe]):
         y_scattermoe, gradients_scattermoe = _forward_backward(moe, x)
 
-    tolerance = dict(atol=1e-4, rtol=1e-4) if dtype == torch.float32 else dict(atol=3e-2, rtol=3e-2)
-    torch.testing.assert_close(y_scattermoe, y, **tolerance)
-
     assert gradients_scattermoe.keys() == gradients.keys()
-    for name, gradient in gradients.items():
-        torch.testing.assert_close(gradients_scattermoe[name], gradient, **tolerance, msg=name)
+    for name, expected, actual in [("output", y, y_scattermoe)] + [
+        (name, gradient, gradients_scattermoe[name]) for name, gradient in gradients.items()
+    ]:
+        if dtype == torch.float32:
+            torch.testing.assert_close(actual, expected, atol=1e-4, rtol=1e-4)
+        else:
+            # the kernels sum in another order than the loop, the gradients accumulated over the tokens differ by a
+            # few bf16 roundings of their largest entries (about 0.5%)
+            error = (actual.float() - expected.float()).abs().max() / expected.float().abs().max()
+            assert error < 2e-2, f"{name}: relative error {error:.2e}"
 
 
 @_needs_gpu

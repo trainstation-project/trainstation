@@ -119,5 +119,5 @@ def group_bwd_W(DY: torch.Tensor, X: torch.Tensor, expert_offsets: torch.Tensor,
         # K: tl.constexpr, N: tl.constexpr,
         N=DY.size(-1),
         K=X.size(-1),
-        ALLOW_TF32=torch.backends.cuda.matmul.allow_tf32,
+        ALLOW_TF32=torch.get_float32_matmul_precision() != "highest",
     )
