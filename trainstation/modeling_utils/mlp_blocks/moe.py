@@ -12,15 +12,18 @@ from trainstation.config_utils import BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
 from trainstation.kernels import Kernel, is_kernel_allowed
 from trainstation.metrics import get_extra_metrics
-from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
+from trainstation.modeling_utils.activations import GLU, Activation, SiLU, sigmoid
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
-from trainstation.packages import is_triton_available
+from trainstation.packages import is_sonicmoe_available, is_triton_available
 from trainstation.parallel import ProcessGroupManager
 
+
+if is_sonicmoe_available():
+    from sonicmoe import moe_TC_softmax_topk_layer
 
 if is_triton_available():
     from trainstation.modeling_utils.mlp_blocks.scattermoe import down_projection_experts, up_projection_experts
@@ -198,8 +201,11 @@ class MoE(BaseModule):
         input_shape = x.size()
         x = x.view(-1, self.hidden_size)
 
-        router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
-        moe_output, expert_frequency = self._compute_experts(x, router_weights, selected_experts)
+        if is_kernel_allowed(Kernel.sonicmoe):
+            moe_output, router_logits, expert_frequency = self._compute_routing_and_experts_with_sonicmoe(x)
+        else:
+            router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
+            moe_output, expert_frequency = self._compute_experts(x, router_weights, selected_experts)
 
         if self.config.shared_expert is None:
             x = moe_output
@@ -268,6 +274,27 @@ class MoE(BaseModule):
         x = zeros.index_add(0, batch_index, x)
 
         return x, expert_frequency
+
+    def _compute_routing_and_experts_with_sonicmoe(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        assert is_sonicmoe_available(), "SonicMoE needs sonicmoe"
+        assert isinstance(self.config.activation, GLU.Config) and isinstance(
+            self.config.activation.activation, SiLU.Config
+        ), "SonicMoE needs experts with a SwiGLU"
+        assert not self.config.router.bias, "SonicMoE doesn't support the bias of the router"
+
+        return moe_TC_softmax_topk_layer(
+            x=x,
+            router_w=self.router.weight,
+            w1=self.up_projection.weight.permute(1, 2, 0),
+            b1=self.up_projection.bias,
+            w2=self.down_projection.weight.permute(1, 2, 0),
+            b2=self.down_projection.bias,
+            K=self.top_k,
+            stream_id=torch.cuda.current_stream().stream_id,
+            is_inference_mode_enabled=False,
+        )
 
     def _compute_experts_with_scattermoe(
         self,

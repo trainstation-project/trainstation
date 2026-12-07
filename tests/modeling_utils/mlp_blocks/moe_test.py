@@ -3,8 +3,10 @@ import torch
 import torch.nn.functional as F
 from pydantic import ValidationError
 
+from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import get_extra_metrics, reset_extra_metrics
 from trainstation.modeling_utils import GLU, MLP, MoE, NormalInit, ParameterizedExperts, ParameterizedLinear, SiLU
+from trainstation.packages import is_sonicmoe_available
 
 
 _HIDDEN_SIZE = 16
@@ -141,3 +143,53 @@ def test_moe_active_parameters(bias: bool, shared_expert: bool) -> None:
 
     # 2 of the 4 experts are used by every token
     assert config.get_num_active_parameters() == other_parameters + expert_parameters // 2
+
+
+def _forward_backward(moe: MoE, x: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """output of the MoE and the gradients of its input and parameters"""
+
+    reset_extra_metrics()
+    moe.zero_grad()
+
+    x = x.detach().requires_grad_()
+    y = moe(x)
+    y.square().sum().backward()
+
+    gradients = {name: parameter.grad.clone() for name, parameter in moe.named_parameters()}
+    gradients["input"] = x.grad.clone()
+
+    return y.detach(), gradients
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not is_sonicmoe_available(), reason="SonicMoE needs a GPU and sonicmoe"
+)
+def test_sonicmoe_matches_the_experts_loop() -> None:
+    torch.manual_seed(0)
+    # SonicMoE's routing is a softmax over the top-k router logits
+    moe = (
+        MoE.Config(**_moe_config(normalized_topk=True))
+        .with_inferred(layer_idx=0)()
+        .to(device="cuda", dtype=torch.bfloat16)
+    )
+    x = torch.randn(4, 96, _HIDDEN_SIZE, device="cuda", dtype=torch.bfloat16)
+
+    y, gradients = _forward_backward(moe, x)
+
+    with enable_kernels([Kernel.sonicmoe]):
+        y_sonicmoe, gradients_sonicmoe = _forward_backward(moe, x)
+
+    torch.testing.assert_close(y_sonicmoe, y, atol=3e-2, rtol=3e-2)
+
+    assert gradients_sonicmoe.keys() == gradients.keys()
+    for name, gradient in gradients.items():
+        torch.testing.assert_close(gradients_sonicmoe[name], gradient, atol=3e-2, rtol=3e-2, msg=name)
+
+
+@pytest.mark.skipif(is_sonicmoe_available(), reason="checks the error without sonicmoe")
+def test_sonicmoe_needs_sonicmoe() -> None:
+    moe = MoE.Config(**_moe_config()).with_inferred(layer_idx=0)()
+
+    with enable_kernels([Kernel.sonicmoe]):
+        with pytest.raises(AssertionError, match="needs sonicmoe"):
+            moe(torch.randn(2, 5, _HIDDEN_SIZE))
