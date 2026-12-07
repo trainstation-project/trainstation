@@ -176,5 +176,5 @@ def scatter2scatter(
         BLOCK_M=BLOCK_M,
         x_grouped=x_grouped,
         y_grouped=y_grouped,
-        ALLOW_TF32=torch.backends.cuda.matmul.allow_tf32,
+        ALLOW_TF32=torch.get_float32_matmul_precision() != "highest",
     )
