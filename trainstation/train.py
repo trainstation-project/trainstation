@@ -19,6 +19,7 @@ from trainstation.containers import ModelContainer
 from trainstation.cuda_graph import cuda_graph_teardown, wrap_with_cuda_graph
 from trainstation.data import ResumableDataLoader, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
+from trainstation.kernels import enable_kernels
 from trainstation.logging_utils import (
     DeviceMemoryMonitor,
     ExperimentsTracker,
@@ -597,19 +598,21 @@ def main() -> None:
         log_rank_0(logging.INFO, optimizer)
     log_rank_0(logging.INFO, "-------------------- end of model & optimizer list ---------------------")
 
-    train(
-        args,
-        model_container=model_container,
-        optimizer_container=optimizer_container,
-        lr_scheduler_container=lr_scheduler_container,
-        train_dataloader=train_dataloader,
-        val_dataloaders=val_dataloaders,
-        test_dataloaders=test_dataloaders,
-        experiments_tracker=experiments_tracker,
-        num_flops_per_token=num_flops_per_token,
-        starting_iteration=starting_iteration,
-        starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
-    )
+    # the model uses the kernels of `kernel_args` in training and evaluation
+    with enable_kernels(args.kernel_args.kernels):
+        train(
+            args,
+            model_container=model_container,
+            optimizer_container=optimizer_container,
+            lr_scheduler_container=lr_scheduler_container,
+            train_dataloader=train_dataloader,
+            val_dataloaders=val_dataloaders,
+            test_dataloaders=test_dataloaders,
+            experiments_tracker=experiments_tracker,
+            num_flops_per_token=num_flops_per_token,
+            starting_iteration=starting_iteration,
+            starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
+        )
 
     experiments_tracker.finish()
     ProcessGroupManager.destroy_process_groups()

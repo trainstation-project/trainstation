@@ -10,6 +10,8 @@ from torch.distributed._functional_collectives import all_reduce
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
+from trainstation.enums import Kernel
+from trainstation.kernels import is_kernel_allowed
 from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.base import BaseModule
@@ -17,7 +19,12 @@ from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
+from trainstation.packages import is_triton_available
 from trainstation.parallel import ProcessGroupManager
+
+
+if is_triton_available():
+    from trainstation.modeling_utils.mlp_blocks.scattermoe import down_projection_experts, up_projection_experts
 
 
 # TODO add support for combileable bincount in PyTorch directly
@@ -235,6 +242,14 @@ class MoE(BaseModule):
             sorted_expert_idxs, sorted_scattered_idxs = selected_experts.flatten().sort()
             expert_frequency = bincount(sorted_expert_idxs, minlength=self.num_experts)
 
+        if is_kernel_allowed(Kernel.scattermoe):
+            return (
+                self._compute_experts_with_scattermoe(
+                    x, router_weights, sorted_expert_idxs, sorted_scattered_idxs, expert_frequency
+                ),
+                expert_frequency,
+            )
+
         T = x.size(0)
 
         batch_index = sorted_scattered_idxs // self.top_k
@@ -254,6 +269,48 @@ class MoE(BaseModule):
         x = zeros.index_add(0, batch_index, x)
 
         return x, expert_frequency
+
+    def _compute_experts_with_scattermoe(
+        self,
+        x: torch.Tensor,
+        router_weights: torch.Tensor,
+        sorted_expert_idxs: torch.Tensor,
+        sorted_scattered_idxs: torch.Tensor,
+        expert_frequency: torch.Tensor,
+    ) -> torch.Tensor:
+        """the experts with the ScatterMoE kernels: the up projection reads the tokens where they are and writes them
+        grouped by expert, the down projection weights the outputs of every token's experts by the router and sums
+        them"""
+
+        assert is_triton_available(), "ScatterMoE needs triton"
+        assert (
+            not self.config.up_projection.bias and not self.config.down_projection.bias
+        ), "ScatterMoE doesn't support the biases of the experts"
+
+        with torch.no_grad():
+            # where the tokens of every expert end in the grouped order
+            expert_offsets = expert_frequency.cumsum(-1, dtype=torch.int32)
+
+        x = up_projection_experts(
+            x=x,
+            expert_weights=self.up_projection.weight.permute(0, 2, 1),
+            k=self.top_k,
+            sorted_expert_idxs=sorted_expert_idxs,
+            sorted_scattered_idxs=sorted_scattered_idxs,
+            expert_offsets=expert_offsets,
+        )
+        x = self.activation(x)
+        x = down_projection_experts(
+            x=x,
+            expert_weights=self.down_projection.weight.permute(0, 2, 1),
+            k=1,
+            sorted_expert_idxs=sorted_expert_idxs,
+            sorted_scattered_idxs=sorted_scattered_idxs,
+            expert_offsets=expert_offsets,
+            router_weights=router_weights,
+        )
+
+        return x
 
     def _compute_shared_expert(self, x: torch.Tensor) -> torch.Tensor:
         g = None
