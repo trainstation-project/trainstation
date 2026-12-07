@@ -1,4 +1,5 @@
 from trainstation.optimization.lr_scheduler import (
+    LRDecaySchedule,
     get_learning_rate,
     get_scheduler_container,
 )

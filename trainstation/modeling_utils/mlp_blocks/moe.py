@@ -10,8 +10,7 @@ from torch.distributed._functional_collectives import all_reduce
 
 from trainstation.config_utils import BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
-from trainstation.enums import Kernel
-from trainstation.kernels import is_kernel_allowed
+from trainstation.kernels import Kernel, is_kernel_allowed
 from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
 from trainstation.modeling_utils.base import BaseModule

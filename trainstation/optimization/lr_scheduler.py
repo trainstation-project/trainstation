@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import math
+from enum import Enum
 
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LambdaLR
 
 from trainstation.containers import _Container, _SteppableContainer
-from trainstation.enums import LRDecaySchedule
+
+
+class LRDecaySchedule(Enum):
+    constant = "constant"
+    cosine = "cosine"
+    exponential = "exponential"
+    linear = "linear"
+    power = "power"
 
 
 def _linear(m: float, c: float, x: float) -> float:

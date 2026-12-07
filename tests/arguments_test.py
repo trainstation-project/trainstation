@@ -23,7 +23,8 @@ from trainstation.arguments import (
     ZeroTopologyArgs,
     get_args,
 )
-from trainstation.enums import Kernel, LRDecaySchedule
+from trainstation.kernels import Kernel
+from trainstation.optimization import LRDecaySchedule
 
 
 _PARAM_GROUPS = [{"name": "no_weight_decay", "patterns": ["*.bias"], "params_group_kwargs": {"weight_decay": 0}}]
