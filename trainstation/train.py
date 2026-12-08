@@ -17,7 +17,7 @@ from trainstation.checkpointing import (
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
 from trainstation.cuda_graph import cuda_graph_teardown, wrap_with_cuda_graph
-from trainstation.data import ResumableDataLoader, get_next_batch, get_pretraining_dataloaders
+from trainstation.data import MegatronDataLoader, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
 from trainstation.kernels import enable_kernels
 from trainstation.logging_utils import (
@@ -79,7 +79,7 @@ def train_step(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer,
     lr_scheduler_container: LRSchedulerContainer,
-    train_dataloader: ResumableDataLoader,
+    train_dataloader: MegatronDataLoader,
     gradient_clipping: float | None,
     sync_every_gradient_accumulation_step: bool,
     gradient_accumulation_steps: int,
@@ -188,7 +188,7 @@ def track_val_metrics(
 
 @torch.no_grad()
 def evaluate(
-    val_dataloaders: list[ResumableDataLoader],
+    val_dataloaders: list[MegatronDataLoader],
     model_container: ModelContainer,
     global_step: int,
     global_step_in_tokens: int,
@@ -201,7 +201,7 @@ def evaluate(
     """main validation loop for the program
 
     Args:
-        val_dataloaders (list[ResumableDataLoader]): list of validation dataloaders
+        val_dataloaders (list[MegatronDataLoader]): list of validation dataloaders
         model_container (ModelContainer): container of models
         global_step (int): global step during training
         global_step_in_tokens (int): global step during training in number of tokens
@@ -258,9 +258,9 @@ def train(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer,
     lr_scheduler_container: LRSchedulerContainer,
-    train_dataloader: ResumableDataLoader,
-    val_dataloaders: list[ResumableDataLoader],
-    test_dataloaders: list[ResumableDataLoader],
+    train_dataloader: MegatronDataLoader,
+    val_dataloaders: list[MegatronDataLoader],
+    test_dataloaders: list[MegatronDataLoader],
     experiments_tracker: ExperimentsTracker,
     num_flops_per_token: int,
     starting_iteration: int = 0,
@@ -273,9 +273,9 @@ def train(
         model_container (ModelContainer): container of models
         optimizer_container (OptimizerContainer): container of optimizers
         lr_scheduler_container (LRSchedulerContainer): container of learning rate schedulers
-        train_dataloader (ResumableDataLoader): training dataloader
-        val_dataloaders (list[ResumableDataLoader]): validation dataloaders
-        test_dataloaders (list[ResumableDataLoader]): test dataloaders
+        train_dataloader (MegatronDataLoader): training dataloader
+        val_dataloaders (list[MegatronDataLoader]): validation dataloaders
+        test_dataloaders (list[MegatronDataLoader]): test dataloaders
         experiments_tracker (ExperimentsTracker): metrics tracker
         num_flops_per_token (int): training FLOPs per token of the model (for the TFLOPS and MFU)
         starting_iteration (int): starting iteration
@@ -475,14 +475,10 @@ def train(
                 model_container=model_container,
                 optimizer_container=optimizer_container,
                 lr_scheduler_container=lr_scheduler_container,
-                # the dataloader is resumed from the consumed samples in the metadata
-                train_dataloader=None,
+                train_dataloader=train_dataloader,
                 experiments_tracker=experiments_tracker,
                 iteration=global_step,
-                metadata={
-                    "consumed_samples": global_step * global_batch_size,
-                    "cumulative_cost_usd": cumulative_cost_usd,
-                },
+                metadata={"cumulative_cost_usd": cumulative_cost_usd},
             )
 
             # the time to save isn't counted in the throughput (but is in the cost)
@@ -558,6 +554,9 @@ def main() -> None:
         extra_lr_scheduler_args=args.lr_scheduler_args.extra_lr_scheduler_args,
     )
 
+    # the MLP doesn't need a tokenizer, it is only used for FIM
+    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer=None)
+
     starting_iteration = 0
     metadata = {}
     experiments_tracker_state_dict = None
@@ -568,17 +567,8 @@ def main() -> None:
             model_container=model_container,
             optimizer_container=optimizer_container,
             lr_scheduler_container=lr_scheduler_container,
-            # the dataloader is resumed from the consumed samples in the metadata
-            train_dataloader=None,
+            train_dataloader=train_dataloader,
         )
-
-        if not args.load_args.load_dataloader_state:
-            metadata["consumed_samples"] = 0
-
-    # the MLP doesn't need a tokenizer, it is only used for FIM
-    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(
-        args, tokenizer=None, consumed_samples=metadata.get("consumed_samples", 0)
-    )
 
     experiments_tracker = ExperimentsTracker(
         wandb_args=args.logging_args.wandb_args, checkpoint_metadata=experiments_tracker_state_dict

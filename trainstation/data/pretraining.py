@@ -5,8 +5,8 @@ from typing import TYPE_CHECKING
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs
-from trainstation.data.dataloader import ResumableDataLoader
-from trainstation.data.megatron import GPTDataset, MegatronBatchSampler, build, compile_helpers
+from trainstation.data.dataloader import MegatronDataLoader
+from trainstation.data.megatron import BlendedDataset, ConcatenatedDataset, GPTDataset, build, compile_helpers
 from trainstation.logging_utils import log_rank_0
 from trainstation.parallel import ProcessGroupManager
 
@@ -26,13 +26,12 @@ def _get_train_val_test_samples(
 
 
 def _get_dataloader(
-    dataset: GPTDataset | None,
-    consumed_samples: int,
+    dataset: BlendedDataset | ConcatenatedDataset | GPTDataset | None,
     micro_batch_size: int,
     gradient_accumulation_steps: int,
     num_pipeline_stages: int,
     num_workers: int,
-):
+) -> MegatronDataLoader | None:
     if dataset is None:
         return None
 
@@ -41,27 +40,26 @@ def _get_dataloader(
     if accelerator == Accelerator.trainium:
         num_workers = 0
 
-    dataloader = ResumableDataLoader(
+    return MegatronDataLoader(
         dataset,
-        batch_sampler=MegatronBatchSampler(
-            total_samples=len(dataset),
-            consumed_samples=consumed_samples,
-            micro_batch_size=(
-                micro_batch_size if num_pipeline_stages == 1 else micro_batch_size * gradient_accumulation_steps
-            ),
-            num_replicas=ProcessGroupManager.get_data_parallel_world_size(),
-            rank=ProcessGroupManager.get_data_parallel_rank(),
+        micro_batch_size=(
+            micro_batch_size if num_pipeline_stages == 1 else micro_batch_size * gradient_accumulation_steps
         ),
+        num_replicas=ProcessGroupManager.get_data_parallel_world_size(),
+        rank=ProcessGroupManager.get_data_parallel_rank(),
         num_workers=num_workers,
         pin_memory=accelerator not in [Accelerator.cpu, Accelerator.trainium],
     )
 
-    return iter(dataloader)
-
 
 def get_pretraining_dataloaders(
-    args: TrainingArgs, tokenizer: PreTrainedTokenizerBase, consumed_samples: int
-) -> tuple[ResumableDataLoader, list[ResumableDataLoader], list[ResumableDataLoader]]:
+    args: TrainingArgs, tokenizer: PreTrainedTokenizerBase
+) -> tuple[MegatronDataLoader, list[MegatronDataLoader], list[MegatronDataLoader]]:
+    """builds the train, validation and test dataloaders, all start at the first sample
+
+    The train dataloader is resumed by loading the checkpoint into it (`load_checkpoint_for_training`).
+    """
+
     assert len(args.datasets) == 1
     class_args = args.datasets[0].class_args
 
@@ -121,8 +119,8 @@ def get_pretraining_dataloaders(
         num_workers=num_workers,
     )
 
-    train_ds = _get_dataloader(train_ds, consumed_samples=consumed_samples, **kwargs)
-    val_ds = [_get_dataloader(i, consumed_samples=0, **kwargs) for i in val_ds]
-    test_ds = [_get_dataloader(i, consumed_samples=0, **kwargs) for i in test_ds]
+    train_ds = _get_dataloader(train_ds, **kwargs)
+    val_ds = [_get_dataloader(i, **kwargs) for i in val_ds]
+    test_ds = [_get_dataloader(i, **kwargs) for i in test_ds]
 
     return train_ds, val_ds, test_ds

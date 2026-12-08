@@ -19,7 +19,7 @@ from trainstation.checkpointing.model_optimizer import (
 )
 from trainstation.checkpointing.rng_state import _load_rng_state, _save_rng_state
 from trainstation.containers import ModelContainer
-from trainstation.data import ResumableDataLoader
+from trainstation.data import MegatronDataLoader
 from trainstation.logging_utils import ExperimentsTracker, log_rank_0
 from trainstation.modeling_utils import get_model_container
 from trainstation.optimization import OptimizerContainer
@@ -46,7 +46,7 @@ def save_checkpoint(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer | None,
     lr_scheduler_container: LRSchedulerContainer | None,
-    train_dataloader: ResumableDataLoader | None,
+    train_dataloader: MegatronDataLoader | None,
     experiments_tracker: ExperimentsTracker | None,
     iteration: int,
     metadata: dict | None = None,
@@ -58,8 +58,7 @@ def save_checkpoint(
         model_container (ModelContainer): models to save
         optimizer_container (OptimizerContainer | None): optimizers to save
         lr_scheduler_container (LRSchedulerContainer | None): learning rate schedulers to save
-        train_dataloader (ResumableDataLoader | None): train dataloader to save, pretraining resumes the dataloader
-            from the consumed samples in the metadata instead
+        train_dataloader (MegatronDataLoader | None): train dataloader to save
         experiments_tracker (ExperimentsTracker | None): experiment tracker to save
         iteration (int): current iteration
         metadata (dict | None): extra stuff to store. Defaults to None.
@@ -157,7 +156,7 @@ def load_checkpoint_for_training(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer,
     lr_scheduler_container: LRSchedulerContainer,
-    train_dataloader: ResumableDataLoader | None,
+    train_dataloader: MegatronDataLoader,
 ) -> tuple[int, dict, dict | None]:
     """load checkpoint for training
 
@@ -166,8 +165,8 @@ def load_checkpoint_for_training(
         model_container (ModelContainer): models to load
         optimizer_container (OptimizerContainer): optimizers to load
         lr_scheduler_container (LRSchedulerContainer): learning rate schedulers to load
-        train_dataloader (ResumableDataLoader | None): train dataloader to load, pretraining resumes the dataloader
-            from the consumed samples in the metadata instead
+        train_dataloader (MegatronDataLoader): train dataloader to load, it starts at the first sample if
+            `load_dataloader_state` isn't set
 
     Returns:
         tuple[int, dict, dict | None]: checkpointed iteration, metadata, experiments_tracker state dict
@@ -213,8 +212,8 @@ def load_checkpoint_for_training(
     elif load_args.load_rng_state:
         _load_rng_state(load_path)
 
-    if load_args.load_dataloader_state and train_dataloader is not None:
-        _load_dataloader(load_path, train_dataloader)
+    if load_args.load_dataloader_state:
+        _load_dataloader(load_path, train_dataloader, metadata)
 
     experiments_tracker_json = None
     if load_args.load_experiments_tracker_state and os.path.exists(_get_experiments_tracker_path(load_path)):

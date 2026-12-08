@@ -69,7 +69,7 @@ def test_pretraining_dataloaders_only_support_megatron(tmp_path) -> None:
     args.datasets[0].class_name = "HuggingFaceDataset"
 
     with pytest.raises(AssertionError, match="only MegatronDataset is supported"):
-        get_pretraining_dataloaders(args, tokenizer=None, consumed_samples=0)
+        get_pretraining_dataloaders(args, tokenizer=None)
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
@@ -77,7 +77,7 @@ def test_pretraining_dataloaders(tmp_path, monkeypatch: pytest.MonkeyPatch) -> N
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
 
-    train, val, test = get_pretraining_dataloaders(args, tokenizer=None, consumed_samples=0)
+    train, val, test = get_pretraining_dataloaders(args, tokenizer=None)
 
     assert len(val) == 1
     assert len(test) == 1
@@ -92,13 +92,17 @@ def test_pretraining_dataloaders(tmp_path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
-def test_pretraining_dataloaders_resume_from_consumed_samples(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pretraining_dataloaders_resume_from_state_dict(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
 
-    train, _, _ = get_pretraining_dataloaders(args, tokenizer=None, consumed_samples=0)
-    batches = [next(train)["text"] for _ in range(3)]
+    train, _, _ = get_pretraining_dataloaders(args, tokenizer=None)
+    batches = [next(train)["text"] for _ in range(2)]
+    state_dict = train.state_dict()
+    assert state_dict["consumed_samples"] == 2 * _MICRO_BATCH_SIZE
+    batches.append(next(train)["text"])
 
-    resumed, _, _ = get_pretraining_dataloaders(args, tokenizer=None, consumed_samples=2 * _MICRO_BATCH_SIZE)
+    resumed, _, _ = get_pretraining_dataloaders(args, tokenizer=None)
+    resumed.load_state_dict(state_dict)
 
     assert torch.equal(next(resumed)["text"], batches[2])
