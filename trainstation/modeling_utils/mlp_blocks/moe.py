@@ -18,9 +18,12 @@ from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
-from trainstation.packages import is_sonicmoe_available, is_triton_available
+from trainstation.packages import is_cute_dsl_available, is_sonicmoe_available, is_triton_available
 from trainstation.parallel import ProcessGroupManager
 
+
+if is_cute_dsl_available():
+    from trainstation.modeling_utils.mlp_blocks.continuous_count import continuous_count
 
 if is_sonicmoe_available():
     from sonicmoe import moe_TC_softmax_topk_layer
@@ -245,7 +248,12 @@ class MoE(BaseModule):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.no_grad():
             sorted_expert_idxs, sorted_scattered_idxs = selected_experts.flatten().sort()
-            expert_frequency = bincount(sorted_expert_idxs, minlength=self.num_experts)
+
+            if is_kernel_allowed(Kernel.continuous_count):
+                assert is_cute_dsl_available(), "continuous_count needs the CuTe DSL (nvidia-cutlass-dsl)"
+                expert_frequency = continuous_count(sorted_expert_idxs, bins=self.num_experts)
+            else:
+                expert_frequency = bincount(sorted_expert_idxs, minlength=self.num_experts)
 
         if is_kernel_allowed(Kernel.scattermoe):
             return (
