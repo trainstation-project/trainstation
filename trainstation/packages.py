@@ -14,6 +14,18 @@ def is_causal_conv1d_available() -> bool:
 
 
 try:
+    import cutlass.cute
+
+    _IS_CUTE_DSL_AVAILABLE = True
+except ImportError:
+    _IS_CUTE_DSL_AVAILABLE = False
+
+
+def is_cute_dsl_available() -> bool:
+    return _IS_CUTE_DSL_AVAILABLE
+
+
+try:
     import flash_attn
 
     _IS_FLASH_ATTENTION_2_AVAILABLE = True
