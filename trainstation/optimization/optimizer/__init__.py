@@ -6,6 +6,7 @@ from trainstation.containers import ModelContainer, _SteppableContainer
 from trainstation.optimization.optimizer.adam_hyperball import AdamHyperball, adam_hyperball
 from trainstation.optimization.optimizer.adamw import AdamW, adamw
 from trainstation.optimization.optimizer.base import Optimizer
+from trainstation.optimization.optimizer.muon import Muon
 from trainstation.optimization.optimizer.sgd import SGD, sgd
 from trainstation.optimization.params_group import get_param_groups_list
 from trainstation.optimization.state_dict import (
