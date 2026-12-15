@@ -2,12 +2,8 @@ import pytest
 import torch
 import torch.nn as nn
 
+from tests.helpers import requires_graph_capture
 from trainstation.graph_capture import graph_capture_teardown, is_graph_capture_supported, wrap_with_graph_capture
-
-
-_requires_graph_capture = pytest.mark.skipif(
-    not is_graph_capture_supported(), reason="graph capture needs an NVIDIA or AMD GPU"
-)
 
 
 def _forward_backward(model: nn.Module, x: torch.Tensor, scale: float) -> torch.Tensor:
@@ -26,7 +22,7 @@ def test_wrap_runs_eagerly_without_graph_capture() -> None:
     assert wrap_with_graph_capture(fn, gradient_accumulation_steps=1) is fn
 
 
-@_requires_graph_capture
+@requires_graph_capture
 @pytest.mark.parametrize("gradient_accumulation_steps", [1, 2])
 def test_graph_capture_replay_matches_eager(gradient_accumulation_steps: int) -> None:
     torch.manual_seed(0)
@@ -59,7 +55,7 @@ def test_graph_capture_replay_matches_eager(gradient_accumulation_steps: int) ->
         graph_capture_teardown()
 
 
-@_requires_graph_capture
+@requires_graph_capture
 def test_graph_capture_rejects_changed_inputs() -> None:
     model = nn.Linear(8, 4, device="cuda")
     wrapped = wrap_with_graph_capture(

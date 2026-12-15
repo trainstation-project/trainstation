@@ -1,12 +1,18 @@
 import pytest
 import torch
 
+from trainstation.graph_capture import is_graph_capture_supported
 from trainstation.modeling_utils import Transformer
 
 
 # skips the tests without an NVIDIA GPU (no GPU or a ROCm build of torch)
 needs_nvidia_gpu = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.version.cuda is None, reason="needs an NVIDIA GPU"
+)
+
+# skips the tests without graph capture (CUDA graphs on NVIDIA GPUs, HIP graphs on AMD GPUs)
+requires_graph_capture = pytest.mark.skipif(
+    not is_graph_capture_supported(), reason="graph capture needs an NVIDIA or AMD GPU"
 )
 
 _DEFAULT_TOLERANCES = {
