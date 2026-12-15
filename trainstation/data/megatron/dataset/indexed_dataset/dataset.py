@@ -6,11 +6,11 @@ from itertools import accumulate
 import numpy as np
 import torch
 
-from trainstation.data.megatron.bin import _MMapBinReader, _MultiStorageClientBinReader, get_bin_path
-from trainstation.data.megatron.dtype import DType
-from trainstation.data.megatron.indexed_dataset.reader import _IndexReader
-from trainstation.data.megatron.indexed_dataset.utils import get_idx_path
-from trainstation.data.megatron.utils import MSC_PREFIX
+from trainstation.data.megatron.dataset.bin import _MMapBinReader, _MultiStorageClientBinReader, get_bin_path
+from trainstation.data.megatron.dataset.dtype import DType
+from trainstation.data.megatron.dataset.indexed_dataset.reader import _IndexReader
+from trainstation.data.megatron.dataset.indexed_dataset.utils import get_idx_path
+from trainstation.data.megatron.dataset.utils import MSC_PREFIX
 
 
 class MMapIndexedDataset(torch.utils.data.Dataset):

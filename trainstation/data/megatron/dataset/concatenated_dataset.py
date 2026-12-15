@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import torch
 
-from trainstation.data.megatron.gpt_dataset import GPTDataset
+from trainstation.data.megatron.dataset.gpt_dataset import GPTDataset
 
 
 class ConcatenatedDataset(torch.utils.data.ConcatDataset):

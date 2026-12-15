@@ -7,7 +7,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from trainstation.data.megatron.dtype import DType
+from trainstation.data.megatron.dataset.dtype import DType
 from trainstation.logging_utils import log_rank_0
 
 

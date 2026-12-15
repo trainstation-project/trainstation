@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from trainstation.data.megatron.indexed_dataset import MMapIndexedDataset
-from trainstation.data.megatron.utils import Split, build_sample_idx
+from trainstation.data.megatron.dataset.indexed_dataset import MMapIndexedDataset
+from trainstation.data.megatron.dataset.utils import Split, build_sample_idx
 from trainstation.logging_utils import log_rank_0
 
 
