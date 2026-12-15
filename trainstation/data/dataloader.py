@@ -10,16 +10,6 @@ from trainstation.logging_utils import log_rank_0
 
 
 def _get_index_fingerprint(dataset: BlendedDataset | ConcatenatedDataset | GPTDataset) -> str:
-    """identifies the sample order by the cache hash of each built index
-
-    Args:
-        dataset (BlendedDataset | ConcatenatedDataset | GPTDataset): the dataset
-
-    Returns:
-        str: the fingerprint
-    """
-
-    # the parts of a ConcatenatedDataset are Subsets of GPTDatasets, it has no hash of its own
     if isinstance(dataset, ConcatenatedDataset):
         return ",".join(subset.dataset.unique_description_hash for subset in dataset.datasets)
 
@@ -107,9 +97,7 @@ class MegatronDataLoader:
                 "sample order",
             )
 
-        self.close()
-        self.consumed_samples = state_dict["consumed_samples"]
-
-    def close(self) -> None:
-        # dropping the iterator of the torch DataLoader shuts down its worker processes
+        # the next batch creates a torch DataLoader that starts at the loaded position, dropping the iterator of the
+        # current one shuts down its worker processes
         self._iterator = None
+        self.consumed_samples = state_dict["consumed_samples"]

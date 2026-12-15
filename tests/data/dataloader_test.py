@@ -42,12 +42,11 @@ def test_dataloader_resumes_at_next_batch(num_workers: int) -> None:
     state_dict = dataloader.state_dict()
     assert state_dict["consumed_samples"] == 4
     assert _next_samples(dataloader) == [4, 5]
-    dataloader.close()
+    del dataloader
 
     resumed = _dataloader(dataset, num_workers=num_workers)
     resumed.load_state_dict(state_dict)
     assert _next_samples(resumed) == [4, 5]
-    resumed.close()
 
 
 def test_dataloader_state_is_global() -> None:
@@ -82,14 +81,6 @@ def test_dataloader_load_restarts_a_started_iterator() -> None:
     dataloader.load_state_dict(state_dict)
 
     assert _next_samples(dataloader) == [0, 1]
-
-
-def test_dataloader_close_keeps_position() -> None:
-    dataloader = _dataloader(_IndexDataset(20))
-    next(dataloader)
-    dataloader.close()
-
-    assert _next_samples(dataloader) == [2, 3]
 
 
 def test_dataloader_warns_when_the_index_changed(monkeypatch: pytest.MonkeyPatch) -> None:
