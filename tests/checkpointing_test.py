@@ -38,8 +38,13 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
         with open(os.path.join(checkpoint, "metadata.json")) as f:
             metadata = json.load(f)
 
+        # the dataloader's position is global, rank 0 saves it once
+        with open(os.path.join(checkpoint, "dataloader.json")) as f:
+            dataloader_state = json.load(f)
+
         global_batch_size = nproc * 2 * 2
-        assert metadata["consumed_samples"] == iteration * global_batch_size
+        assert dataloader_state["consumed_samples"] == iteration * global_batch_size
+        assert "consumed_samples" not in metadata
         assert metadata["accelerator"] == "cpu"
         assert metadata["world_size"] == nproc
 
