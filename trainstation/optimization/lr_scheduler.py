@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import math
+from enum import Enum
 
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LambdaLR
 
-from trainstation.containers import _Container
-from trainstation.enums import LRDecaySchedule
+from trainstation.containers import _Container, _SteppableContainer
+
+
+class LRDecaySchedule(Enum):
+    constant = "constant"
+    cosine = "cosine"
+    exponential = "exponential"
+    linear = "linear"
+    power = "power"
 
 
 def _linear(m: float, c: float, x: float) -> float:
@@ -227,10 +235,15 @@ class PowerScheduler(_LRScheduler):
         return min(1, _power(a=self.a / self._optimizer_lr, b=self.b, x=num_steps * self.c))
 
 
-class LRSchedulerContainer(_Container):
-    def step(self) -> None:
-        for lr_scheduler in self:
-            lr_scheduler.step()
+class LRSchedulerContainer(_SteppableContainer):
+    def state_dict(self) -> list[dict]:
+        return [lr_scheduler.state_dict() for lr_scheduler in self]
+
+    def load_state_dict(self, state_dict: list[dict]) -> None:
+        assert len(self) == len(state_dict)
+
+        for lr_scheduler, lr_scheduler_state_dict in zip(self, state_dict):
+            lr_scheduler.load_state_dict(lr_scheduler_state_dict)
 
 
 _LR_SCHEDULER_CLASSES = {

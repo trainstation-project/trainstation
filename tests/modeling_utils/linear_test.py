@@ -1,0 +1,68 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from trainstation.modeling_utils import ConstantInit, NormalInit, OnesInit, ParameterizedLinear, ZerosInit
+
+
+def test_linear_initializers() -> None:
+    linear = ParameterizedLinear.Config(
+        in_features=64,
+        out_features=256,
+        weight_initializer=NormalInit.Config(std=0.02),
+        bias_initializer=ZerosInit.Config(),
+    )()
+
+    assert torch.equal(linear.bias, torch.zeros(256))
+    assert abs(linear.weight.std().item() - 0.02) < 0.002
+
+    # the default initializers are PyTorch's initialization of nn.Linear
+    torch.manual_seed(0)
+    default = nn.Linear(64, 256)
+    torch.manual_seed(0)
+    linear = ParameterizedLinear.Config(in_features=64, out_features=256)()
+
+    assert torch.equal(linear.weight, default.weight)
+    assert torch.equal(linear.bias, default.bias)
+
+    # the bias initializer is unused without a bias
+    linear = ParameterizedLinear.Config(
+        in_features=4, out_features=4, bias=False, bias_initializer=ZerosInit.Config()
+    )()
+    assert linear.bias is None
+
+
+def test_linear_forward() -> None:
+    linear = ParameterizedLinear.Config(in_features=8, out_features=4)()
+    x = torch.randn(2, 3, 8)
+
+    assert torch.equal(linear(x), F.linear(x, linear.weight, linear.bias))
+
+
+def test_linear_config_builds_the_layer() -> None:
+    config = ParameterizedLinear.Config(in_features=8, out_features=4, bias=False)
+    linear = config()
+
+    assert isinstance(linear, ParameterizedLinear)
+    assert linear.config is config
+    assert linear.weight.size() == (4, 8)
+    assert linear.bias is None
+
+
+def test_linear_efficient_initialization() -> None:
+    config = ParameterizedLinear.Config(
+        in_features=8,
+        out_features=4,
+        weight_initializer=ConstantInit.Config(value=0.5),
+        bias_initializer=OnesInit.Config(),
+    )
+
+    # built on the meta device, the parameters are materialized and initialized after (like FSDP-2's efficient init)
+    with torch.device("meta"):
+        linear = config()
+
+    linear = linear.to_empty(device="cpu")
+    linear.reset_parameters()
+
+    assert torch.equal(linear.weight, torch.full((4, 8), 0.5))
+    assert torch.equal(linear.bias, torch.ones(4))

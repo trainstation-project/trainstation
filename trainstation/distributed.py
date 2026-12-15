@@ -20,6 +20,12 @@ from trainstation.activation_checkpointing import apply_activation_checkpointing
 from trainstation.arguments import TrainingArgs
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import log_rank_0
+from trainstation.modeling_utils.parameter import (
+    assert_parameters_initialized,
+    get_initialized_marker_map,
+    set_initialized_marker_map,
+    unmark_parameters,
+)
 from trainstation.parallel import ProcessGroupManager
 from trainstation.utils import string_to_torch_dtype
 
@@ -297,7 +303,7 @@ def wrap_model_container_for_distributed_training(
     """
 
     stage = args.distributed_args.stage
-    torch_compile = args.distributed_args.torch_compile
+    torch_compile = args.kernel_args.torch_compile
     dtype = args.mixed_precision_args.dtype
     communication_dtype = args.distributed_args.communication_dtype
     efficient_initialization = args.model_args.efficient_initialization
@@ -339,14 +345,24 @@ def wrap_model_container_for_distributed_training(
             )
 
     for i, model in enumerate(model_container):
-        # with efficient initialization, the model is on the meta device and is materialized after distributing it
-        if not efficient_initialization:
+        if efficient_initialization:
+            # the model is on the meta device (its initializations did nothing), it is materialized and initialized
+            # after sharding, which marks the parameters it initializes
+            unmark_parameters(model)
+        else:
+            # moving and sharding the model replace its parameters and buffers, their markers are restored after
+            marker_map = get_initialized_marker_map(model)
             model = model.to(device)
 
         _distribute_model(model, dp_mesh, shard_parameters=stage == 3)
 
         if efficient_initialization:
             model = _reset_parameters(model, device)
+        else:
+            set_initialized_marker_map(model, marker_map)
+
+        # every component marks the parameters it initializes
+        assert_parameters_initialized(model)
 
         # nothing to gather or cast for replicated parameters already in the compute dtype
         parameter_dtypes = {parameter.dtype for parameter in model.parameters()}

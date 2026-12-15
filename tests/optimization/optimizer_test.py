@@ -1,0 +1,314 @@
+import copy
+
+import pytest
+import torch
+import torch.nn as nn
+from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoint_wrapper
+
+from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
+from trainstation.containers import ModelContainer
+from trainstation.modeling_utils import RMSNorm
+from trainstation.optimization import (
+    OptimizerContainer,
+    ParamsGroupsContainer,
+    get_optimizer_container,
+    get_param_groups_list,
+)
+from trainstation.optimization.optimizer import SGD, AdamW
+
+
+class _Block(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = nn.Linear(2, 2)
+        self.norm = nn.LayerNorm(2)
+
+
+class _Model(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.block = _Block()
+        self.head = nn.Linear(2, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(self.block.norm(self.block.linear(x)))
+
+
+_CATCH_ALL = ParamsGroup(name="normal", patterns=["*"])
+_LR = 1e-3
+
+
+def _optimizer_args(param_groups: list[ParamsGroup] = (_CATCH_ALL,), type: str = "SGD", **config) -> OptimizerArgs:
+    return OptimizerArgs(config={"type": type, "lr": _LR, **config}, param_groups=list(param_groups))
+
+
+def _param_ids(group: dict) -> set[int]:
+    return {id(param) for param in group["params"]}
+
+
+def _param_names(model: nn.Module, *optimizer_args: OptimizerArgs) -> list[dict[str, list[str]]]:
+    (params_groups_list,) = get_param_groups_list(ModelContainer([model]), list(optimizer_args))
+    return [params_groups.get_param_names() for params_groups in params_groups_list]
+
+
+# single optimizer
+
+
+@pytest.mark.parametrize("optimizer_class", [AdamW, SGD])
+def test_one_optimizer_per_model(optimizer_class: type) -> None:
+    models = ModelContainer([_Model(), _Model()])
+    optimizers = get_optimizer_container([_optimizer_args(type=optimizer_class.__name__)], models)
+
+    assert isinstance(optimizers, OptimizerContainer)
+    assert len(optimizers) == 2
+
+    for model, optimizer in zip(models, optimizers):
+        assert isinstance(optimizer, optimizer_class)
+        assert len(optimizer.param_groups) == 1
+        assert _param_ids(optimizer.param_groups[0]) == {id(p) for p in model.parameters()}
+        assert optimizer.param_groups[0]["lr"] == _LR
+
+
+def test_rejects_unknown_optimizer() -> None:
+    with pytest.raises(ValueError, match=r"unexpected type \(Muon\)"):
+        get_optimizer_container([_optimizer_args(type="Muon")], ModelContainer([_Model()]))
+
+
+def test_rejects_a_component_that_isnt_an_optimizer() -> None:
+    with pytest.raises(ValueError, match=r"type \(RMSNorm\) is not a Optimizer.Config"):
+        get_optimizer_container([_optimizer_args(type=RMSNorm.__name__)], ModelContainer([_Model()]))
+
+
+def test_params_group_kwargs_are_passed_to_the_optimizer() -> None:
+    model = _Model()
+    no_weight_decay = ParamsGroup(
+        name="no_weight_decay", patterns=["*.bias", "block.norm.*"], params_group_kwargs={"weight_decay": 0}
+    )
+    (optimizer,) = get_optimizer_container(
+        [_optimizer_args([no_weight_decay, _CATCH_ALL], type="AdamW", weight_decay=0.1)],
+        ModelContainer([model]),
+    )
+
+    no_wd, normal = optimizer.param_groups
+    assert no_wd["weight_decay"] == 0
+    assert normal["weight_decay"] == 0.1
+    assert _param_ids(no_wd) == {
+        id(model.block.linear.bias),
+        id(model.block.norm.weight),
+        id(model.block.norm.bias),
+        id(model.head.bias),
+    }
+    assert _param_ids(normal) == {id(model.block.linear.weight), id(model.head.weight)}
+
+
+def test_lr_multiplier_divides_by_m_width() -> None:
+    model = _Model()
+    model.config = type("Config", (), {"m_width": 4})()
+    group = ParamsGroup(name="normal", patterns=["*"], params_group_kwargs={"lr_multiplier_method": "1 / m_width"})
+
+    (optimizer,) = get_optimizer_container([_optimizer_args([group])], ModelContainer([model]))
+
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(_LR / 4)
+    assert "lr_multiplier_method" not in optimizer.param_groups[0]
+
+
+def test_optimizer_container_trains_the_model() -> None:
+    model = _Model()
+    (optimizer,) = get_optimizer_container([_optimizer_args()], ModelContainer([model]))
+    before = model.head.weight.detach().clone()
+
+    model(torch.ones(1, 2)).sum().backward()
+    optimizer.step()
+
+    assert not torch.equal(model.head.weight, before)
+
+
+# params group matching
+
+
+def test_module_matches_select_params_by_module_class() -> None:
+    layernorm = ParamsGroup(
+        name="layernorm",
+        module_matches=[ModuleParameterMatch(class_name="LayerNorm", parameter_names=["weight", "bias"])],
+    )
+
+    assert _param_names(_Model(), _optimizer_args([layernorm, _CATCH_ALL])) == [
+        {
+            "layernorm": ["block.norm.bias", "block.norm.weight"],
+            "normal": ["block.linear.bias", "block.linear.weight", "head.bias", "head.weight"],
+        }
+    ]
+
+
+def test_groups_claim_params_in_list_order() -> None:
+    # a catch-all first claims everything, leaving later groups empty (and dropped)
+    head = ParamsGroup(name="head", patterns=["head.*"])
+
+    assert list(_param_names(_Model(), _optimizer_args([_CATCH_ALL, head]))[0]) == ["normal"]
+    assert _param_names(_Model(), _optimizer_args([head, _CATCH_ALL]))[0]["head"] == ["head.bias", "head.weight"]
+
+
+def test_empty_groups_are_dropped() -> None:
+    nothing = ParamsGroup(name="nothing", patterns=["does_not_exist"])
+    (optimizer,) = get_optimizer_container([_optimizer_args([nothing, _CATCH_ALL])], ModelContainer([_Model()]))
+
+    assert len(optimizer.param_groups) == 1
+
+
+def test_unmatched_params_raise() -> None:
+    with pytest.raises(ValueError, match="didn't match any params group"):
+        _param_names(_Model(), _optimizer_args([ParamsGroup(name="head", patterns=["head.*"])]))
+
+
+def test_frozen_params_arent_given_to_the_optimizers() -> None:
+    model = _Model()
+    model.block.linear.requires_grad_(False)
+
+    # the frozen params don't need to match a group
+    assert _param_names(model, _optimizer_args([ParamsGroup(name="rest", patterns=["block.norm.*", "head.*"])])) == [
+        {"rest": ["block.norm.bias", "block.norm.weight", "head.bias", "head.weight"]}
+    ]
+
+    (optimizer,) = get_optimizer_container([_optimizer_args()], ModelContainer([model]))
+    assert _param_ids(optimizer.param_groups[0]) == {id(p) for p in model.parameters() if p.requires_grad}
+
+
+def test_params_groups_container_behaves_like_a_list() -> None:
+    (params_groups_list,) = get_param_groups_list(
+        ModelContainer([_Model()]), [_optimizer_args([ParamsGroup(name="head", patterns=["head.*"]), _CATCH_ALL])]
+    )
+    (params_groups,) = params_groups_list
+
+    assert isinstance(params_groups, ParamsGroupsContainer)
+    assert len(params_groups) == 2
+    assert [group.name for group in params_groups] == ["head", "normal"]
+    assert params_groups[0].get_param_names() == ["head.bias", "head.weight"]
+
+
+# multiple optimizers
+
+
+def _two_optimizers() -> list[OptimizerArgs]:
+    matrices = ParamsGroup(name="matrices", patterns=["*.weight"])
+    return [_optimizer_args([matrices], type="SGD"), _optimizer_args(type="AdamW")]
+
+
+def test_multiple_optimizers_split_the_parameters() -> None:
+    model = _Model()
+    sgd, adamw = get_optimizer_container(_two_optimizers(), ModelContainer([model]))
+
+    assert isinstance(sgd, SGD)
+    assert isinstance(adamw, AdamW)
+    assert _param_ids(sgd.param_groups[0]) == {
+        id(model.block.linear.weight),
+        id(model.block.norm.weight),
+        id(model.head.weight),
+    }
+    assert _param_ids(adamw.param_groups[0]) == {
+        id(model.block.linear.bias),
+        id(model.block.norm.bias),
+        id(model.head.bias),
+    }
+
+
+def test_multiple_optimizers_for_multiple_models_are_ordered_by_model() -> None:
+    models = ModelContainer([_Model(), _Model()])
+    optimizers = get_optimizer_container(_two_optimizers(), models)
+
+    assert [type(optimizer) for optimizer in optimizers] == [SGD, AdamW, SGD, AdamW]
+    assert optimizers[2].param_groups[0]["params"][0] is models[1].block.linear.weight
+
+
+def test_optimizer_without_params_is_skipped() -> None:
+    # e.g. an optimizer that only owns parameters living on a different pipeline stage
+    embeddings = ParamsGroup(name="embeddings", patterns=["embedding.*"])
+    optimizers = get_optimizer_container(
+        [_optimizer_args([embeddings], type="SGD"), _optimizer_args(type="AdamW")],
+        ModelContainer([_Model()]),
+    )
+
+    assert [type(optimizer) for optimizer in optimizers] == [AdamW]
+
+
+def test_earlier_optimizer_claims_params_first() -> None:
+    # the second optimizer's catch-all never sees what the first one claimed
+    names = _param_names(_Model(), *_two_optimizers())
+
+    assert names[0] == {"matrices": ["block.linear.weight", "block.norm.weight", "head.weight"]}
+    assert names[1] == {"normal": ["block.linear.bias", "block.norm.bias", "head.bias"]}
+
+
+def test_params_unmatched_by_every_optimizer_raise() -> None:
+    with pytest.raises(ValueError, match=r"didn't match any params group.*\.bias"):
+        _param_names(_Model(), _two_optimizers()[0])
+
+
+# state dict
+
+
+def _train_step(models: ModelContainer, optimizers: OptimizerContainer) -> None:
+    for model in models:
+        model(torch.ones(1, 2)).sum().backward()
+
+    optimizers.step()
+    optimizers.zero_grad()
+
+
+def test_optimizer_container_state_dict_round_trip_with_multiple_optimizers_per_model() -> None:
+    torch.manual_seed(0)
+    models = ModelContainer([_Model()])
+    optimizers = get_optimizer_container(_two_optimizers(), models)
+    _train_step(models, optimizers)
+
+    # copied, like a save to disk (the state dict holds the optimizers' own state tensors)
+    state_dict = copy.deepcopy(optimizers.state_dict())
+
+    # flattened and keyed by the parameter names, the 2 optimizers of a model don't collide
+    assert "param_groups.block.linear.weight.lr" in state_dict
+    assert "state.head.bias.exp_avg" in state_dict
+    assert "state.head.bias.step" in state_dict
+
+    new_models = ModelContainer([_Model()])
+    new_models.load_state_dict(models.state_dict())
+    new_optimizers = get_optimizer_container(_two_optimizers(), new_models)
+    new_optimizers.load_state_dict(state_dict)
+
+    for optimizer, new_optimizer in zip(optimizers, new_optimizers):
+        for param, new_param in zip(optimizer.param_groups[0]["params"], new_optimizer.param_groups[0]["params"]):
+            for key, value in optimizer.state[param].items():
+                assert torch.equal(value, new_optimizer.state[new_param][key]), key
+
+    # the same next step
+    _train_step(models, optimizers)
+    _train_step(new_models, new_optimizers)
+
+    for model, new_model in zip(models, new_models):
+        for param, new_param in zip(model.parameters(), new_model.parameters()):
+            assert torch.equal(param, new_param)
+
+
+def test_param_groups_have_the_canonical_parameter_names() -> None:
+    # torch compile and activation checkpointing add segments to the parameter names, the model's state dict doesn't
+    # have them
+    model = _Model()
+    model.block = checkpoint_wrapper(model.block)
+    compiled_model = torch.compile(model)
+
+    (optimizer,) = get_optimizer_container([_optimizer_args()], ModelContainer([compiled_model]))
+
+    assert optimizer.param_groups[0]["param_names"] == sorted(model.state_dict().keys())
+    assert "_orig_mod.block._checkpoint_wrapped_module.linear.weight" in dict(compiled_model.named_parameters())
+
+
+def test_optimizer_container_state_dict_before_the_first_step() -> None:
+    model = _Model()
+    initial = {name: param.detach().clone() for name, param in model.named_parameters()}
+    optimizers = get_optimizer_container(_two_optimizers(), ModelContainer([model]))
+
+    state_dict = optimizers.state_dict()
+
+    # the state is created without changing the parameters, Adam's first real update is still step 1
+    assert all(torch.equal(param, initial[name]) for name, param in model.named_parameters())
+    assert state_dict["state.head.bias.step"] == 0
+    assert torch.equal(state_dict["state.head.bias.exp_avg"], torch.zeros(1))
+    assert all(param.grad is None for param in model.parameters())

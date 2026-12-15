@@ -28,9 +28,20 @@ from trainstation.modeling_utils.activations import (
     clip_gradients,
 )
 from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, resolve_attention_and_position_info
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.depthwise_causal_convolution import DepthwiseCausalConvolution
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import ParameterizedEmbedding
+from trainstation.modeling_utils.init_utils import (
+    BaseInit,
+    ConstantInit,
+    InitContext,
+    KaimingUniformInit,
+    NormalInit,
+    OnesInit,
+    UniformInit,
+    ZerosInit,
+)
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.loss import (
@@ -41,7 +52,6 @@ from trainstation.modeling_utils.loss import (
 )
 from trainstation.modeling_utils.mlp_blocks import (
     MLP,
-    MLPBlockConfig,
     MoE,
     ParameterizedExperts,
     interleave_up_gate_tensor_for_mlp,

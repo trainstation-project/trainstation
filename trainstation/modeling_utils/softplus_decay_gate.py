@@ -7,11 +7,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
-class SoftplusDecayGate(nn.Module, Buildable):
+class SoftplusDecayGate(BaseModule):
     """decay `exp(-exp(A_log) * dt)` with `dt = softplus(x + dt_bias)`, A and dt are per output (head)"""
 
     class Config(BuildableArgs):
@@ -31,6 +34,12 @@ class SoftplusDecayGate(nn.Module, Buildable):
 
             if self.projection is not None:
                 assert self.projection.out_features == self.output_size, "the projection should output `output_size`"
+
+        def resolve(self, context: InitContext) -> SoftplusDecayGate.Config:
+            if self.projection is None:
+                return self
+
+            return self.model_copy(update=dict(projection=self.projection.resolve(context)))
 
     def __init__(self, config: Config) -> SoftplusDecayGate:
         super().__init__()
@@ -85,3 +94,6 @@ class SoftplusDecayGate(nn.Module, Buildable):
         dt = self.dt_bias.uniform_(math.log(config.dt_init_min), math.log(config.dt_init_max))
         dt.exp_().clamp_(min=config.dt_init_floor)
         dt.add_(torch.log(-torch.expm1(-dt)))
+
+        mark_parameter_as_initialized(self.A_log)
+        mark_parameter_as_initialized(self.dt_bias)

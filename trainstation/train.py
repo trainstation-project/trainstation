@@ -8,15 +8,22 @@ import torch.nn as nn
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs, get_args
+from trainstation.checkpointing import (
+    ensure_last_checkpoint_is_saved,
+    killswitch_exists,
+    load_checkpoint_for_training,
+    save_checkpoint,
+)
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
-from trainstation.cuda_graph import cuda_graph_teardown, wrap_with_cuda_graph
-from trainstation.data import ResumableDataLoader, get_next_batch, get_pretraining_dataloaders
+from trainstation.data import MegatronDataLoader, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import (
     distribute_batch,
     reduce_gradients,
     wrap_model_container_for_distributed_training,
 )
+from trainstation.graph_capture import graph_capture_teardown
+from trainstation.kernels import enable_kernels
 from trainstation.logging_utils import (
     DeviceMemoryMonitor,
     ExperimentsTracker,
@@ -35,15 +42,15 @@ from trainstation.modeling_utils import (
     get_model_container,
 )
 from trainstation.optimization import (
-    LRSchedulerContainer,
     OptimizerContainer,
     get_learning_rate,
     get_optimizer_container,
     get_scheduler_container,
 )
+from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import ProcessGroupManager
 from trainstation.train_utils import clip_grad_norm_, track_metrics
-from trainstation.utils import string_to_torch_dtype
+from trainstation.utils import GarbageCollection, string_to_torch_dtype
 
 
 def forward_backward(
@@ -76,13 +83,13 @@ def train_step(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer,
     lr_scheduler_container: LRSchedulerContainer,
-    train_dataloader: ResumableDataLoader,
+    train_dataloader: MegatronDataLoader,
     gradient_clipping: float | None,
     sync_every_gradient_accumulation_step: bool,
     gradient_accumulation_steps: int,
     track_model_statistics: bool,
     forward_backward_function: Callable[..., torch.Tensor],
-    cuda_graphs: bool,
+    graph_capture: bool,
     communication_dtype: torch.dtype,
 ) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
     assert len(model_container) == 1
@@ -92,8 +99,8 @@ def train_step(
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
 
-    # a CUDA graph accumulates the gradients in the same tensors at every replay, so they are zeroed (not freed)
-    optimizer_container.zero_grad(set_to_none=not cuda_graphs)
+    # a captured graph accumulates the gradients in the same tensors at every replay, so they are zeroed (not freed)
+    optimizer_container.zero_grad(set_to_none=not graph_capture)
 
     # load every micro batch upfront to normalize the loss by the number of tokens in the whole step (across the
     # gradient accumulation steps and the data parallel ranks, the batches are DTensors of every rank's micro batch)
@@ -186,7 +193,7 @@ def track_val_metrics(
 
 @torch.no_grad()
 def evaluate(
-    val_dataloaders: list[ResumableDataLoader],
+    val_dataloaders: list[MegatronDataLoader],
     model_container: ModelContainer,
     global_step: int,
     global_step_in_tokens: int,
@@ -199,7 +206,7 @@ def evaluate(
     """main validation loop for the program
 
     Args:
-        val_dataloaders (list[ResumableDataLoader]): list of validation dataloaders
+        val_dataloaders (list[MegatronDataLoader]): list of validation dataloaders
         model_container (ModelContainer): container of models
         global_step (int): global step during training
         global_step_in_tokens (int): global step during training in number of tokens
@@ -257,12 +264,13 @@ def train(
     model_container: ModelContainer,
     optimizer_container: OptimizerContainer,
     lr_scheduler_container: LRSchedulerContainer,
-    train_dataloader: ResumableDataLoader,
-    val_dataloaders: list[ResumableDataLoader],
-    test_dataloaders: list[ResumableDataLoader],
+    train_dataloader: MegatronDataLoader,
+    val_dataloaders: list[MegatronDataLoader],
+    test_dataloaders: list[MegatronDataLoader],
     experiments_tracker: ExperimentsTracker,
     num_flops_per_token: int,
     starting_iteration: int = 0,
+    starting_cumulative_cost_usd: float = 0,
 ) -> None:
     """main training loop for the program
 
@@ -271,12 +279,14 @@ def train(
         model_container (ModelContainer): container of models
         optimizer_container (OptimizerContainer): container of optimizers
         lr_scheduler_container (LRSchedulerContainer): container of learning rate schedulers
-        train_dataloader (ResumableDataLoader): training dataloader
-        val_dataloaders (list[ResumableDataLoader]): validation dataloaders
-        test_dataloaders (list[ResumableDataLoader]): test dataloaders
+        train_dataloader (MegatronDataLoader): training dataloader
+        val_dataloaders (list[MegatronDataLoader]): validation dataloaders
+        test_dataloaders (list[MegatronDataLoader]): test dataloaders
         experiments_tracker (ExperimentsTracker): metrics tracker
         num_flops_per_token (int): training FLOPs per token of the model (for the TFLOPS and MFU)
         starting_iteration (int): starting iteration
+        starting_cumulative_cost_usd (float): cost of the training before the starting iteration (from the
+            checkpoint)
     """
 
     num_training_steps = args.training_parameters.num_training_steps
@@ -286,6 +296,7 @@ def train(
     eval_interval = args.training_parameters.eval_interval
     eval_steps = args.datasets[0].class_args.get("eval_steps")
     log_interval = args.logging_args.log_interval
+    save_interval = args.save_args.save_interval
     track_model_statistics = args.logging_args.track_model_statistics
 
     val_weighted_split_paths = args.datasets[0].class_args.get("val_weighted_split_paths")
@@ -308,7 +319,7 @@ def train(
         experiments_tracker=experiments_tracker,
         eval_steps=eval_steps,
         group_names=group_names,
-        torch_compile=args.distributed_args.torch_compile,
+        torch_compile=args.kernel_args.torch_compile,
     )
 
     if eval_during_training:
@@ -335,9 +346,9 @@ def train(
         if args.logging_args.cost_per_accelerator_per_hour is None
         else args.logging_args.cost_per_accelerator_per_hour / 3600
     )
-    cumulative_cost_usd = 0
+    cumulative_cost_usd = starting_cumulative_cost_usd
 
-    cuda_graphs = args.distributed_args.cuda_graphs
+    graph_capture = args.kernel_args.graph_capture
     model = model_container[0]
 
     # the model and the constants are bound, the micro batch and the loss multiplier are the (tensor) inputs
@@ -345,15 +356,15 @@ def train(
         forward_backward,
         model=model,
         aux_loss_multiplier=1 / gradient_accumulation_steps,
-        torch_compile=args.distributed_args.torch_compile,
+        torch_compile=args.kernel_args.torch_compile,
     )
 
     sync_every_gradient_accumulation_step = args.distributed_args.sync_every_gradient_accumulation_step
 
-    if cuda_graphs:
-        # `reduce_gradients` replaces the partial gradients with reduced ones (new tensors), a CUDA graph would keep
+    if graph_capture:
+        # `reduce_gradients` replaces the partial gradients with reduced ones (new tensors), a captured graph would keep
         # accumulating in the replaced ones
-        raise NotImplementedError("CUDA graphs aren't supported with DTensor training yet")
+        raise NotImplementedError("graph capture isn't supported with DTensor training yet")
 
     start_time = time.perf_counter()
     steps_since_start_time = 0
@@ -362,11 +373,14 @@ def train(
     train_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
+    stopped_by_killswitch = False
+    garbage_collection = GarbageCollection(args.garbage_collection_args.interval)
 
     while global_step < num_training_steps:
         global_step += 1
         steps_since_start_time += 1
         global_step_in_tokens += tokens_per_batch
+        garbage_collection.step(global_step)
 
         _train_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = train_step(
             model_container=model_container,
@@ -378,7 +392,7 @@ def train(
             gradient_accumulation_steps=gradient_accumulation_steps,
             track_model_statistics=track_model_statistics,
             forward_backward_function=forward_backward_function,
-            cuda_graphs=cuda_graphs,
+            graph_capture=graph_capture,
             communication_dtype=string_to_torch_dtype(args.distributed_args.communication_dtype),
         )
 
@@ -456,7 +470,34 @@ def train(
                 **eval_kwargs,
             )
 
-    if eval_during_training:
+        if global_step % save_interval == 0 or global_step == num_training_steps:
+            save_checkpoint(
+                args=args,
+                model_container=model_container,
+                optimizer_container=optimizer_container,
+                lr_scheduler_container=lr_scheduler_container,
+                train_dataloader=train_dataloader,
+                experiments_tracker=experiments_tracker,
+                iteration=global_step,
+                metadata={"cumulative_cost_usd": cumulative_cost_usd},
+            )
+
+            # the time to save isn't counted in the throughput (but is in the cost)
+            current_time = time.perf_counter()
+            if cost_per_accelerator_per_second is not None:
+                cumulative_cost_usd += (current_time - start_time) * num_accelerators * cost_per_accelerator_per_second
+
+            start_time = current_time
+            steps_since_start_time = 0
+            data_loading_time = 0
+
+            # checked in the training loop (not in the callback of an async save, which runs on a background thread)
+            if killswitch_exists(args.save_args.save_path):
+                log_rank_0(logging.INFO, f"KILLSWITCH found, stopping training after the checkpoint at {global_step}")
+                stopped_by_killswitch = True
+                break
+
+    if eval_during_training and not stopped_by_killswitch:
         evaluate(
             val_dataloaders=test_dataloaders,
             global_step=global_step,
@@ -465,16 +506,15 @@ def train(
             **eval_kwargs,
         )
 
+    ensure_last_checkpoint_is_saved()
     torch_profiler.__exit__(None, None, None)
-    cuda_graph_teardown()
+    graph_capture_teardown()
 
 
 def main() -> None:
     """main program"""
 
     args: TrainingArgs = get_args(TrainingArgs)
-
-    assert args.load_args is None, "checkpointing is not supported yet"
 
     # initialize distributed with nccl for multi-node communications
     process_group_manager = ProcessGroupManager(
@@ -516,11 +556,24 @@ def main() -> None:
     )
 
     # the MLP doesn't need a tokenizer, it is only used for FIM
-    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(
-        args, tokenizer=None, consumed_samples=0
-    )
+    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer=None)
 
-    experiments_tracker = ExperimentsTracker(wandb_args=args.logging_args.wandb_args, checkpoint_metadata=None)
+    starting_iteration = 0
+    metadata = {}
+    experiments_tracker_state_dict = None
+
+    if args.load_args is not None:
+        starting_iteration, metadata, experiments_tracker_state_dict = load_checkpoint_for_training(
+            args,
+            model_container=model_container,
+            optimizer_container=optimizer_container,
+            lr_scheduler_container=lr_scheduler_container,
+            train_dataloader=train_dataloader,
+        )
+
+    experiments_tracker = ExperimentsTracker(
+        wandb_args=args.logging_args.wandb_args, checkpoint_metadata=experiments_tracker_state_dict
+    )
     experiments_tracker.log_args(args)
 
     log_rank_0(logging.INFO, process_group_manager)
@@ -536,17 +589,21 @@ def main() -> None:
         log_rank_0(logging.INFO, optimizer)
     log_rank_0(logging.INFO, "-------------------- end of model & optimizer list ---------------------")
 
-    train(
-        args,
-        model_container=model_container,
-        optimizer_container=optimizer_container,
-        lr_scheduler_container=lr_scheduler_container,
-        train_dataloader=train_dataloader,
-        val_dataloaders=val_dataloaders,
-        test_dataloaders=test_dataloaders,
-        experiments_tracker=experiments_tracker,
-        num_flops_per_token=num_flops_per_token,
-    )
+    # the model uses the kernels of `kernel_args` in training and evaluation
+    with enable_kernels(args.kernel_args.kernels):
+        train(
+            args,
+            model_container=model_container,
+            optimizer_container=optimizer_container,
+            lr_scheduler_container=lr_scheduler_container,
+            train_dataloader=train_dataloader,
+            val_dataloaders=val_dataloaders,
+            test_dataloaders=test_dataloaders,
+            experiments_tracker=experiments_tracker,
+            num_flops_per_token=num_flops_per_token,
+            starting_iteration=starting_iteration,
+            starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
+        )
 
     experiments_tracker.finish()
     ProcessGroupManager.destroy_process_groups()

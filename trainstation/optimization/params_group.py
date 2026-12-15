@@ -2,15 +2,28 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+from typing import TYPE_CHECKING
 
 import torch.nn as nn
 
-from trainstation.arguments import BaseArgs, ModuleParameterMatch, OptimizerArgs, ParamsGroup
+from trainstation.config_utils import BaseArgs
 from trainstation.containers import ModelContainer, _Container
 from trainstation.logging_utils import log_rank_0
 
 
+# only annotations, the arguments import the optimization (for LRDecaySchedule)
+if TYPE_CHECKING:
+    from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
+
+
 _LR_MULTIPLIER_M_WIDTH_DIVIDE = "1 / m_width"
+# segments added to the parameter names by wrappers (torch compile and activation checkpointing), they aren't in the
+# model's state dict
+_WRAPPER_NAME_SEGMENTS = {"_orig_mod", "_checkpoint_wrapped_module"}
+
+
+def _get_canonical_parameter_name(name: str) -> str:
+    return ".".join(segment for segment in name.split(".") if segment not in _WRAPPER_NAME_SEGMENTS)
 
 
 class _ParamsGroup(BaseArgs):
@@ -28,6 +41,9 @@ class _ParamsGroup(BaseArgs):
         result["params"] = []
         for param_name in param_names:
             result["params"].append(self.parameter_name_map[param_name])
+
+        # the optimizer's state dict is keyed by the parameter names (like the model's state dict)
+        result["param_names"] = [_get_canonical_parameter_name(param_name) for param_name in param_names]
 
         return result
 
@@ -86,7 +102,7 @@ def _match_by_module_class(
 
 
 def _get_param_groups_with_names(
-    model: nn.Module, remaining_params: dict, optimizer_class_args: dict, param_groups: list[ParamsGroup]
+    model: nn.Module, remaining_params: dict, optimizer_config: dict, param_groups: list[ParamsGroup]
 ) -> ParamsGroupsContainer:
     """claims (pops) the parameters matched by param_groups from remaining_params"""
 
@@ -115,7 +131,7 @@ def _get_param_groups_with_names(
             assert lr_multiplier_method == _LR_MULTIPLIER_M_WIDTH_DIVIDE
             assert "lr" not in params_group_kwargs
 
-            params_group_kwargs["lr"] = optimizer_class_args["lr"] / model.config.m_width
+            params_group_kwargs["lr"] = optimizer_config["lr"] / model.config.m_width
 
         params_groups.append(
             _ParamsGroup(name=group.name, parameter_name_map=matched_params, params_group_kwargs=params_group_kwargs)
@@ -127,16 +143,17 @@ def _get_param_groups_with_names(
 def get_param_groups_with_names(
     model: nn.Module, optimizer_args_list: list[OptimizerArgs]
 ) -> list[ParamsGroupsContainer]:
-    """returns one ParamsGroupsContainer per optimizer, optimizers claim parameters in list order"""
+    """returns one ParamsGroupsContainer per optimizer, optimizers claim parameters in list order, only the trainable
+    parameters (requires_grad) are given to the optimizers"""
 
-    remaining_params = dict(model.named_parameters())
+    remaining_params = {name: param for name, param in model.named_parameters() if param.requires_grad}
     result = []
 
     for optimizer_args in optimizer_args_list:
         params_groups = _get_param_groups_with_names(
-            model, remaining_params, optimizer_args.class_args, optimizer_args.param_groups
+            model, remaining_params, optimizer_args.config, optimizer_args.param_groups
         )
-        log_rank_0(logging.INFO, f"params groups for {optimizer_args.class_name}:\n{params_groups}")
+        log_rank_0(logging.INFO, f"params groups for {optimizer_args.config.get('type')}:\n{params_groups}")
         result.append(params_groups)
 
     if remaining_params:

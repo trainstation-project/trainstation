@@ -1,18 +1,17 @@
 from __future__ import annotations
 
-from typing import Callable
-
 import torch
 import torch.nn as nn
 
-from trainstation.arguments import Buildable
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import BaseInit, OnesInit
 from trainstation.modeling_utils.normalization.base import Normalization
 
 
-class RMSNorm(nn.RMSNorm, Buildable):
+class RMSNorm(nn.RMSNorm, BaseModule):
     class Config(Normalization.Config):
         elementwise_affine: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.ones_
+        weight_initializer: BaseInit.Config = OnesInit.Config()
 
     def __init__(self, config: Config) -> RMSNorm:
         self.config = config

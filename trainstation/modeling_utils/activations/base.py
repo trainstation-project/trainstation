@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from functools import partial
-from typing import Any, Callable, Literal
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import BaseInit, ConstantInit
 
 
 class Activation:
@@ -15,7 +16,7 @@ class Activation:
         pass
 
 
-class Identity(nn.Identity, Buildable):
+class Identity(nn.Identity, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -24,7 +25,7 @@ class Identity(nn.Identity, Buildable):
         self.config = config
 
 
-class GELU(nn.GELU, Buildable):
+class GELU(nn.GELU, BaseModule):
     class Config(Activation.Config):
         approximate: Literal["none", "tanh"] = "none"
 
@@ -33,7 +34,7 @@ class GELU(nn.GELU, Buildable):
         self.config = config
 
 
-class Mish(nn.Mish, Buildable):
+class Mish(nn.Mish, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -42,7 +43,7 @@ class Mish(nn.Mish, Buildable):
         self.config = config
 
 
-class ReLU(nn.ReLU, Buildable):
+class ReLU(nn.ReLU, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -51,7 +52,7 @@ class ReLU(nn.ReLU, Buildable):
         self.config = config
 
 
-class ReLUSquared(nn.Module, Buildable):
+class ReLUSquared(BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -69,7 +70,7 @@ class ReLUSquared(nn.Module, Buildable):
         return y
 
 
-class Sigmoid(nn.Sigmoid, Buildable):
+class Sigmoid(nn.Sigmoid, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -78,7 +79,7 @@ class Sigmoid(nn.Sigmoid, Buildable):
         self.config = config
 
 
-class SiLU(nn.SiLU, Buildable):
+class SiLU(nn.SiLU, BaseModule):
     """also called swish"""
 
     class Config(Activation.Config):
@@ -89,7 +90,7 @@ class SiLU(nn.SiLU, Buildable):
         self.config = config
 
 
-class Softplus(nn.Softplus, Buildable):
+class Softplus(nn.Softplus, BaseModule):
     class Config(Activation.Config):
         beta: float = 1.0
         # linear above this (times beta) for numerical stability
@@ -100,7 +101,7 @@ class Softplus(nn.Softplus, Buildable):
         self.config = config
 
 
-class Tanh(nn.Tanh, Buildable):
+class Tanh(nn.Tanh, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -109,7 +110,7 @@ class Tanh(nn.Tanh, Buildable):
         self.config = config
 
 
-class CELU(nn.CELU, Buildable):
+class CELU(nn.CELU, BaseModule):
     class Config(Activation.Config):
         alpha: float = 1.0
 
@@ -118,7 +119,7 @@ class CELU(nn.CELU, Buildable):
         self.config = config
 
 
-class ELU(nn.ELU, Buildable):
+class ELU(nn.ELU, BaseModule):
     class Config(Activation.Config):
         alpha: float = 1.0
 
@@ -127,7 +128,7 @@ class ELU(nn.ELU, Buildable):
         self.config = config
 
 
-class Hardshrink(nn.Hardshrink, Buildable):
+class Hardshrink(nn.Hardshrink, BaseModule):
     class Config(Activation.Config):
         lambd: float = 0.5
 
@@ -136,7 +137,7 @@ class Hardshrink(nn.Hardshrink, Buildable):
         self.config = config
 
 
-class Hardsigmoid(nn.Hardsigmoid, Buildable):
+class Hardsigmoid(nn.Hardsigmoid, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -145,7 +146,7 @@ class Hardsigmoid(nn.Hardsigmoid, Buildable):
         self.config = config
 
 
-class Hardswish(nn.Hardswish, Buildable):
+class Hardswish(nn.Hardswish, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -154,7 +155,7 @@ class Hardswish(nn.Hardswish, Buildable):
         self.config = config
 
 
-class Hardtanh(nn.Hardtanh, Buildable):
+class Hardtanh(nn.Hardtanh, BaseModule):
     class Config(Activation.Config):
         min_val: float = -1.0
         max_val: float = 1.0
@@ -167,7 +168,7 @@ class Hardtanh(nn.Hardtanh, Buildable):
         self.config = config
 
 
-class LeakyReLU(nn.LeakyReLU, Buildable):
+class LeakyReLU(nn.LeakyReLU, BaseModule):
     class Config(Activation.Config):
         negative_slope: float = 0.01
 
@@ -176,7 +177,7 @@ class LeakyReLU(nn.LeakyReLU, Buildable):
         self.config = config
 
 
-class LogSigmoid(nn.LogSigmoid, Buildable):
+class LogSigmoid(nn.LogSigmoid, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -185,14 +186,14 @@ class LogSigmoid(nn.LogSigmoid, Buildable):
         self.config = config
 
 
-class PReLU(nn.PReLU, Buildable):
+class PReLU(nn.PReLU, BaseModule):
     """leaky ReLU with a learned negative slope (one for all channels or one per channel)"""
 
     class Config(Activation.Config):
         # 1 slope for all channels, or the number of channels (the last dimension of the input)
         num_parameters: int = 1
-        # function that initializes the slopes in place, the default is PyTorch's initialization of nn.PReLU
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = partial(nn.init.constant_, val=0.25)
+        # initializer of the slopes, the default is PyTorch's initialization of nn.PReLU
+        weight_initializer: BaseInit.Config = ConstantInit.Config(value=0.25)
 
     def __init__(self, config: Config) -> PReLU:
         self.config = config
@@ -203,7 +204,7 @@ class PReLU(nn.PReLU, Buildable):
         self.config.weight_initializer(self.weight)
 
 
-class ReLU6(nn.ReLU6, Buildable):
+class ReLU6(nn.ReLU6, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -212,7 +213,7 @@ class ReLU6(nn.ReLU6, Buildable):
         self.config = config
 
 
-class RReLU(nn.RReLU, Buildable):
+class RReLU(nn.RReLU, BaseModule):
     """leaky ReLU with a random negative slope in [lower, upper] in training, the mean in eval"""
 
     class Config(Activation.Config):
@@ -224,7 +225,7 @@ class RReLU(nn.RReLU, Buildable):
         self.config = config
 
 
-class SELU(nn.SELU, Buildable):
+class SELU(nn.SELU, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -233,7 +234,7 @@ class SELU(nn.SELU, Buildable):
         self.config = config
 
 
-class Softshrink(nn.Softshrink, Buildable):
+class Softshrink(nn.Softshrink, BaseModule):
     class Config(Activation.Config):
         lambd: float = 0.5
 
@@ -242,7 +243,7 @@ class Softshrink(nn.Softshrink, Buildable):
         self.config = config
 
 
-class Softsign(nn.Softsign, Buildable):
+class Softsign(nn.Softsign, BaseModule):
     class Config(Activation.Config):
         pass
 
@@ -251,7 +252,7 @@ class Softsign(nn.Softsign, Buildable):
         self.config = config
 
 
-class Tanhshrink(nn.Tanhshrink, Buildable):
+class Tanhshrink(nn.Tanhshrink, BaseModule):
     class Config(Activation.Config):
         pass
 

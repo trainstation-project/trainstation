@@ -1,16 +1,21 @@
 from __future__ import annotations
 
-import math
-from functools import partial
-from typing import Any, Callable
+from typing import Any
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import Field
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import (
+    BaseInit,
+    InitContext,
+    get_torch_linear_bias_initializer,
+    get_torch_linear_weight_initializer,
+)
 
 
 def _apply_mask_to_padding_states(x: torch.Tensor, attention_mask: torch.Tensor | None) -> torch.Tensor:
@@ -37,22 +42,30 @@ def _get_last_state(x: torch.Tensor, kernel_size: int) -> torch.Tensor:
     return x[..., -kernel_size:]
 
 
-class DepthwiseCausalConvolution(nn.Conv1d, Buildable):
+class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
     class Config(BuildableArgs):
         hidden_size: int
         kernel_size: int
         activation: Activation.Config | None = None
         bias: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = partial(nn.init.kaiming_uniform_, a=math.sqrt(5))
-        bias_initializer: Callable[[torch.Tensor], torch.Tensor] = Field(
-            default_factory=lambda data: partial(
-                nn.init.uniform_, a=-1 / math.sqrt(data["kernel_size"]), b=1 / math.sqrt(data["kernel_size"])
-            )
+        # the defaults are PyTorch's initialization of nn.Conv1d (the fan-in of a depthwise kernel is its size)
+        weight_initializer: BaseInit.Config = Field(default_factory=get_torch_linear_weight_initializer)
+        bias_initializer: BaseInit.Config = Field(
+            default_factory=lambda data: get_torch_linear_bias_initializer(data["kernel_size"])
         )
 
         def model_post_init(self, __context: Any) -> None:
             assert self.kernel_size > 1, "kernel_size should be more than 1"
             assert not isinstance(self.activation, GLU.Config), "the convolution can't use a GLU"
+
+        def resolve(self, context: InitContext) -> DepthwiseCausalConvolution.Config:
+            # every channel has its own kernel, the fan-in is the kernel size
+            return self.model_copy(
+                update=dict(
+                    weight_initializer=self.weight_initializer.resolve(context, fan_in=self.kernel_size),
+                    bias_initializer=self.bias_initializer.resolve(context),
+                )
+            )
 
     def __init__(self, config: Config) -> DepthwiseCausalConvolution:
         self.config = config

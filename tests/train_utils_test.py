@@ -1,0 +1,104 @@
+import math
+import re
+
+import pytest
+import torch
+import torch.nn as nn
+
+from trainstation import train_utils
+from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TRAIN
+from trainstation.containers import ModelContainer
+from trainstation.logging_utils import MetricsTrackingDict
+from trainstation.parallel import ProcessGroupManager
+from trainstation.train_utils import clip_grad_norm_
+
+
+class _Tracker:
+    def __init__(self) -> None:
+        self.tracked = {}
+
+    def track(self, values: dict, step: int) -> None:
+        self.tracked = values
+
+
+def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    messages = []
+    monkeypatch.setattr(train_utils, "log_metrics", lambda level, message: messages.append(message))
+
+    experiments_tracker = _Tracker()
+    throughput = {
+        "tps": 57591.4,
+        "tflops": 1113.56,
+        "mfu (%)": 49.49,
+        "billion_tokens_per_day": 159.2,
+        "step_time (sec)": 2.2758,
+        "data_loading (sec)": 0.01,
+        "data_loading (%)": 0.44,
+    }
+    memory = {
+        "max_active(GiB)": 180.0,
+        "max_active(%)": 67.2,
+        "max_reserved(GiB)": 195.05,
+        "max_reserved(%)": 72.87,
+        "num_alloc_retries": 0,
+        "num_ooms": 0,
+    }
+
+    train_utils.track_metrics(
+        global_step=10,
+        global_step_in_tokens=1000,
+        experiments_tracker=experiments_tracker,
+        metrics_trackers=[
+            (MetricsTrackingDict({"loss": 7.5, LEARNING_RATE: 3e-4}), TRAIN),
+            (MetricsTrackingDict({"norm": 1.0}), PARAM_NORM),
+            (MetricsTrackingDict({"norm": 2.0}), GRAD_NORM),
+            (MetricsTrackingDict(throughput), THROUGHPUT),
+            (MetricsTrackingDict(memory), MEMORY),
+        ],
+    )
+
+    # everything is tracked
+    assert experiments_tracker.tracked["throughput/data_loading (%)"] == 0.44
+    assert experiments_tracker.tracked["memory/num_ooms"] == 0
+
+    # only the headline metrics are printed
+    message = re.sub(r"\x1b\[[0-9;]*m", "", messages[0])
+    assert "train-loss = 7.5000" in message
+    assert "memory = 195.05GiB (72.87%)" in message
+    assert "tps = 57,591" in message
+    assert "tflops = 1,113.56" in message
+    assert "mfu (%) = 49.49" in message
+    assert "step_time (sec) = 2.2758" in message
+    assert "billion_tokens_per_day" not in message and "max_active" not in message
+
+
+def _models_with_grads(grads: list[list[float]]) -> ModelContainer:
+    models = []
+    for grad in grads:
+        model = nn.Linear(len(grad), 1, bias=False)
+        model.weight.grad = torch.tensor([grad])
+        models.append(model)
+
+    return ModelContainer(models)
+
+
+@pytest.mark.parametrize("max_norm,expected_scale", [(None, 1), (100, 1), (2.5, 0.5)])
+def test_clip_grad_norm_uses_a_single_norm_for_every_model(max_norm: float | None, expected_scale: float) -> None:
+    # every model (pipeline chunk) gets the same clipping coefficient from the global norm of 5
+    model_container = _models_with_grads([[3.0], [4.0]])
+
+    with ProcessGroupManager.set_dummy_pipeline_parallel_world_size(1):
+        grad_norm = clip_grad_norm_(model_container, max_norm)
+
+    assert grad_norm.item() == pytest.approx(5)
+    assert model_container[0].weight.grad.item() == pytest.approx(3 * expected_scale, rel=1e-5)
+    assert model_container[1].weight.grad.item() == pytest.approx(4 * expected_scale, rel=1e-5)
+
+
+@pytest.mark.parametrize("bad_value", [math.nan, math.inf])
+def test_clip_grad_norm_fails_on_non_finite_gradients(bad_value: float) -> None:
+    model_container = _models_with_grads([[1.0, bad_value]])
+
+    with ProcessGroupManager.set_dummy_pipeline_parallel_world_size(1):
+        with pytest.raises(RuntimeError, match="the gradient norm is not finite"):
+            clip_grad_norm_(model_container, 1.0)
