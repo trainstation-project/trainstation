@@ -9,10 +9,6 @@ from trainstation.data.megatron import BlendedDataset, ConcatenatedDataset, GPTD
 from trainstation.logging_utils import log_rank_0
 
 
-# 1: one global consumed_samples plus the fingerprint of the sample index
-_STATE_VERSION = 1
-
-
 def _get_index_fingerprint(dataset: BlendedDataset | ConcatenatedDataset | GPTDataset) -> str:
     """identifies the sample order by the cache hash of each built index
 
@@ -97,15 +93,11 @@ class MegatronDataLoader:
 
     def state_dict(self) -> dict:
         return {
-            "version": _STATE_VERSION,
             "consumed_samples": self.consumed_samples,
             "index_fingerprint": self.index_fingerprint,
         }
 
     def load_state_dict(self, state_dict: dict) -> None:
-        if state_dict.get("version") != _STATE_VERSION:
-            raise ValueError(f"unsupported MegatronDataLoader state version ({state_dict.get('version')})")
-
         # e.g. num_training_steps or the global batch size changed the number of samples, which reshuffles the index:
         # consumed_samples then points into a new sample order, so some data repeats and some is skipped
         if state_dict["index_fingerprint"] != self.index_fingerprint:

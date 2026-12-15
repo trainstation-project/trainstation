@@ -101,10 +101,3 @@ def test_dataloader_warns_when_the_index_changed(monkeypatch: pytest.MonkeyPatch
 
     assert len(messages) == 1
     assert "follows a different sample order" in messages[0]
-
-
-def test_dataloader_rejects_an_unknown_state_version() -> None:
-    dataloader = _dataloader(_IndexDataset(20))
-
-    with pytest.raises(ValueError, match="unsupported MegatronDataLoader state version"):
-        dataloader.load_state_dict({**dataloader.state_dict(), "version": 0})
