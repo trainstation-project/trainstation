@@ -1,4 +1,5 @@
-"""CUDA graph capture and replay of the forward and backward of a training step (torchtitan's)"""
+"""graph capture and replay of the forward and backward of a training step (torchtitan's), with CUDA graphs on NVIDIA
+GPUs and HIP graphs on AMD GPUs (the ROCm build of torch implements torch.cuda.CUDAGraph with HIP graphs)"""
 
 from __future__ import annotations
 
@@ -14,12 +15,12 @@ from trainstation.accelerator import Accelerator
 from trainstation.logging_utils import log_rank_0
 
 
-class _CUDAGraphManager:
-    """owns the memory pool and the stream shared by every CUDA graph"""
+class _GraphCaptureManager:
+    """owns the memory pool and the stream shared by every captured graph"""
 
     def __init__(self) -> None:
         self._initialized = False
-        self._wrappers: list[CUDAGraphWrapper] = []
+        self._wrappers: list[GraphCaptureWrapper] = []
         self._graph_pool: Any = None
         self._stream: torch.cuda.Stream | None = None
         self._dummy_graph: torch.cuda.CUDAGraph | None = None
@@ -53,7 +54,7 @@ class _CUDAGraphManager:
 
         self._initialized = True
 
-    def register(self, wrapper: CUDAGraphWrapper) -> None:
+    def register(self, wrapper: GraphCaptureWrapper) -> None:
         self._wrappers.append(wrapper)
 
     def teardown(self) -> None:
@@ -70,17 +71,17 @@ class _CUDAGraphManager:
         self._initialized = False
 
 
-_manager = _CUDAGraphManager()
+_manager = _GraphCaptureManager()
 
 
-def cuda_graph_teardown() -> None:
-    """destroys every CUDA graph and releases the shared memory pool"""
+def graph_capture_teardown() -> None:
+    """destroys every captured graph and releases the shared memory pool"""
 
     _manager.teardown()
 
 
-class CUDAGraphWrapper:
-    """runs `fn` eagerly for `num_warmup_iterations` calls (on a side stream), then captures it in a CUDA graph and
+class GraphCaptureWrapper:
+    """runs `fn` eagerly for `num_warmup_iterations` calls (on a side stream), then captures it in a graph and
     replays the graph for every call after, the tensor inputs are copied into the captured inputs before every replay
 
     Args:
@@ -109,23 +110,23 @@ class CUDAGraphWrapper:
 
     def _validate_inputs(self, args: tuple[Any, ...]) -> None:
         if len(args) != self._num_inputs:
-            raise ValueError(f"CUDA graph expected {self._num_inputs} inputs, got {len(args)}")
+            raise ValueError(f"captured graph expected {self._num_inputs} inputs, got {len(args)}")
 
         for i, expected in self._tensor_metadata.items():
             if not isinstance(args[i], torch.Tensor):
-                raise ValueError(f"CUDA graph input {i} changed from a tensor to {type(args[i])}")
+                raise ValueError(f"captured graph input {i} changed from a tensor to {type(args[i])}")
 
             actual = (args[i].shape, args[i].dtype, args[i].device)
             if actual != expected:
                 raise ValueError(
-                    f"CUDA graph tensor inputs must keep the same shape, dtype and device, but input {i} changed "
+                    f"captured graph tensor inputs must keep the same shape, dtype and device, but input {i} changed "
                     f"from {expected} to {actual}"
                 )
 
         for i, expected in self._non_tensor_inputs.items():
             if type(args[i]) is not type(expected) or args[i] != expected:
                 raise ValueError(
-                    f"CUDA graph non tensor inputs must remain constant, but input {i} changed from {expected!r} to "
+                    f"captured graph non tensor inputs must remain constant, but input {i} changed from {expected!r} to "
                     f"{args[i]!r}"
                 )
 
@@ -153,7 +154,7 @@ class CUDAGraphWrapper:
             ):
                 self._output = self._fn(*args)
 
-            log_rank_0(logging.INFO, "recorded CUDA graph")
+            log_rank_0(logging.INFO, "captured the graph")
 
         for i in self._tensor_metadata:
             self._args[i].copy_(args[i])
@@ -169,18 +170,16 @@ class CUDAGraphWrapper:
         self._non_tensor_inputs.clear()
 
 
-def is_cuda_graph_supported() -> bool:
-    """CUDA graphs are only supported on NVIDIA GPUs"""
+def is_graph_capture_supported() -> bool:
+    """graph capture is supported on NVIDIA GPUs (CUDA graphs) and on AMD GPUs (HIP graphs)"""
 
-    return (
-        Accelerator.get_accelerator() == Accelerator.cuda and torch.cuda.is_available() and torch.version.hip is None
-    )
+    return Accelerator.get_accelerator() in [Accelerator.cuda, Accelerator.rocm] and torch.cuda.is_available()
 
 
-def wrap_with_cuda_graph(
+def wrap_with_graph_capture(
     fn: Callable[..., Any], gradient_accumulation_steps: int, num_warmup_steps: int = 2
 ) -> Callable[..., Any]:
-    """wraps a function (the forward and backward of a micro batch) with CUDA graph capture and replay, the function
+    """wraps a function (the forward and backward of a micro batch) with graph capture and replay, the function
     runs eagerly for `num_warmup_steps` optimizer steps (so the lazy initializations, like the optimizer's state and
     torch compile, are done), is captured on the next call and replayed after
 
@@ -193,14 +192,14 @@ def wrap_with_cuda_graph(
         num_warmup_steps (int, optional): eager optimizer steps before the capture. Defaults to 2.
 
     Returns:
-        Callable[..., Any]: the wrapped function (`fn` itself without NVIDIA GPUs)
+        Callable[..., Any]: the wrapped function (`fn` itself without NVIDIA or AMD GPUs)
     """
 
-    if not is_cuda_graph_supported():
-        log_rank_0(logging.WARN, "CUDA graphs are only supported on NVIDIA GPUs, running eagerly")
+    if not is_graph_capture_supported():
+        log_rank_0(logging.WARN, "graph capture is only supported on NVIDIA and AMD GPUs, running eagerly")
         return fn
 
-    graph_wrapper: CUDAGraphWrapper | None = None
+    graph_wrapper: GraphCaptureWrapper | None = None
     tree_spec: pytree.TreeSpec | None = None
 
     def _run(*args: Any, **kwargs: Any) -> Any:
@@ -215,11 +214,11 @@ def wrap_with_cuda_graph(
                 step_args, step_kwargs = pytree.tree_unflatten(list(flat_inputs), tree_spec)
                 return fn(*step_args, **step_kwargs)
 
-            graph_wrapper = CUDAGraphWrapper(
+            graph_wrapper = GraphCaptureWrapper(
                 _flat_fn, flat_inputs, num_warmup_iterations=num_warmup_steps * gradient_accumulation_steps
             )
         elif spec != tree_spec:
-            raise ValueError("CUDA graph input structure must remain constant across training steps")
+            raise ValueError("captured graph input structure must remain constant across training steps")
 
         return graph_wrapper(*flat_inputs)
 
