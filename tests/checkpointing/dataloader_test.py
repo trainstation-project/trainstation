@@ -16,20 +16,18 @@ class _IndexDataset(torch.utils.data.Dataset):
         return {"text": torch.tensor([idx])}
 
 
-def _dataloader() -> MegatronDataLoader:
-    return MegatronDataLoader(
+def test_dataloader_round_trip(tmp_path) -> None:
+    dataloader = MegatronDataLoader(
         _IndexDataset(), micro_batch_size=2, num_replicas=1, rank=0, num_workers=0, pin_memory=False
     )
-
-
-def test_dataloader_round_trip(tmp_path) -> None:
-    dataloader = _dataloader()
     next(dataloader)
     _save_dataloader(str(tmp_path), dataloader)
 
     # one file for all the ranks
     assert os.listdir(tmp_path) == ["dataloader.json"]
 
-    resumed = _dataloader()
+    resumed = MegatronDataLoader(
+        _IndexDataset(), micro_batch_size=2, num_replicas=1, rank=0, num_workers=0, pin_memory=False
+    )
     _load_dataloader(str(tmp_path), resumed)
     assert next(resumed)["text"].flatten().tolist() == [2, 3]
