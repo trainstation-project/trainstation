@@ -4,6 +4,11 @@ import torch
 from trainstation.modeling_utils import Transformer
 
 
+# skips the tests without an NVIDIA GPU (no GPU or a ROCm build of torch)
+needs_nvidia_gpu = pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.cuda is None, reason="needs an NVIDIA GPU"
+)
+
 _DEFAULT_TOLERANCES = {
     torch.float32: dict(atol=1e-5, rtol=1e-5),
     torch.float16: dict(atol=1e-2, rtol=1e-2),
