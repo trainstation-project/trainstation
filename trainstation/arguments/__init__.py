@@ -284,12 +284,6 @@ class DistributedArgs(BaseArgs):
     # dtype for the gradient reduction, fp32 by default so the gradients are not rounded during the reduction even
     # with mixed precision training
     communication_dtype: str = "fp32"
-    # whether to use torch.compile
-    torch_compile: bool = False
-    # capture the forward and backward of a micro batch in a CUDA graph (after 2 eager optimizer steps) and replay it,
-    # NVIDIA GPUs only, the gradients are reduced after every micro batch and MoEs aren't supported (they synchronize
-    # with the CPU)
-    cuda_graphs: bool = False
     # tensor parallel world size
     tensor_parallel_world_size: int = 1
     # whether to use sequence parallel
@@ -368,6 +362,12 @@ class LoggingArgs(BaseArgs):
 class KernelArgs(BaseArgs):
     # custom kernels
     kernels: list[Kernel] = []
+    # whether to use torch.compile
+    torch_compile: bool = False
+    # capture the forward and backward of a micro batch in a CUDA graph (after 2 eager optimizer steps) and replay it,
+    # NVIDIA GPUs only, the gradients are reduced after every micro batch and MoEs aren't supported (they synchronize
+    # with the CPU)
+    cuda_graphs: bool = False
 
     def model_post_init(self, __context: Any) -> None:
         Kernel.validate_enabled(self.kernels)
@@ -407,7 +407,7 @@ class TrainingArgs(BaseArgs):
     mixed_precision_args: MixedPrecisionArgs = MixedPrecisionArgs()
     # distributed training related arguments
     distributed_args: DistributedArgs = DistributedArgs()
-    # kernel args
+    # kernels, torch compile and CUDA graphs
     kernel_args: KernelArgs = KernelArgs()
     # garbage collection related arguments
     garbage_collection_args: GarbageCollectionArgs = GarbageCollectionArgs()

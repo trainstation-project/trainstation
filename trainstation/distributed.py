@@ -77,7 +77,7 @@ def wrap_model_container_for_distributed_training(
 
     stage = args.distributed_args.stage
     cpu_offload = args.distributed_args.cpu_offload
-    torch_compile = args.distributed_args.torch_compile
+    torch_compile = args.kernel_args.torch_compile
     dtype = args.mixed_precision_args.dtype
     communication_dtype = args.distributed_args.communication_dtype
     efficient_initialization = args.model_args.efficient_initialization

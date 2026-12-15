@@ -129,14 +129,15 @@ _DISTRIBUTED_VARIANTS = {
     "stage-0": {"distributed_args": {"stage": 0}},
     "stage-2": {"distributed_args": {"stage": 2}},
     "bf16": {"mixed_precision_args": {"dtype": "bf16"}, "distributed_args": {"communication_dtype": "fp32"}},
-    "torch-compile": {"distributed_args": {"torch_compile": True}},
+    "torch-compile": {"kernel_args": {"torch_compile": True}},
     "efficient-initialization": {"model_args": {"efficient_initialization": True}},
     "activation-checkpointing": {"distributed_args": {"activation_checkpointing_method": "block"}},
     "selective-activation-checkpointing": {"distributed_args": {"activation_checkpointing_method": "selective"}},
     # falls back to eager without NVIDIA GPUs (zeroes the gradients in place and reduces them every micro batch)
-    "cuda-graphs": {"distributed_args": {"cuda_graphs": True}},
+    "cuda-graphs": {"kernel_args": {"cuda_graphs": True}},
     "selective-activation-checkpointing-torch-compile": {
-        "distributed_args": {"activation_checkpointing_method": "selective", "torch_compile": True}
+        "distributed_args": {"activation_checkpointing_method": "selective"},
+        "kernel_args": {"torch_compile": True},
     },
     "cpu-offload": {"distributed_args": {"cpu_offload": True}},
 }

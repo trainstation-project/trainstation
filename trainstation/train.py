@@ -313,7 +313,7 @@ def train(
         experiments_tracker=experiments_tracker,
         eval_steps=eval_steps,
         group_names=group_names,
-        torch_compile=args.distributed_args.torch_compile,
+        torch_compile=args.kernel_args.torch_compile,
     )
 
     if eval_during_training:
@@ -342,7 +342,7 @@ def train(
     )
     cumulative_cost_usd = starting_cumulative_cost_usd
 
-    cuda_graphs = args.distributed_args.cuda_graphs
+    cuda_graphs = args.kernel_args.cuda_graphs
     model = model_container[0]
 
     # the model and the constants are bound, the micro batch and the loss multiplier are the (tensor) inputs
@@ -350,7 +350,7 @@ def train(
         forward_backward,
         model=model,
         aux_loss_multiplier=1 / (gradient_accumulation_steps * ProcessGroupManager.get_data_parallel_world_size()),
-        torch_compile=args.distributed_args.torch_compile,
+        torch_compile=args.kernel_args.torch_compile,
     )
 
     # a CUDA graph replays the same work for every micro batch, so the gradients are reduced after every micro batch
