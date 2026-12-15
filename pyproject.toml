@@ -20,6 +20,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cuda = [
+    "apache-tvm-ffi==0.1.16",
+    "nvidia-cutlass-dsl==4.9.0",
+]
 dev = [
     "pre-commit==4.7.0",
     "pytest==9.1.1",
