@@ -151,7 +151,9 @@ def test_communication_bucketing_and_overlap(monkeypatch: pytest.MonkeyPatch, bu
 
     # None lets inductor pick the bucket size
     assert distributed_config.pre_bucketing_fsdp_collectives_bucket_cap_mb == bucket_cap_mb
-    assert distributed_config.collective_bucketing and distributed_config.insert_overlap_deps
+    assert distributed_config.collective_bucketing
+    # the ordering dependencies cost memory, inductor keeps the scheduled order without them
+    assert not distributed_config.insert_overlap_deps
 
     # the overlap scheduling pass replaces inductor's reordering
     assert not config.allow_buffer_reuse and not config.reorder_for_peak_memory

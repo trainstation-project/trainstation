@@ -253,7 +253,10 @@ def _enable_communication_bucketing_and_overlap(bucket_cap_mb: float | None) -> 
 
     aten_distributed_optimizations.pre_bucketing_fsdp_collectives_bucket_cap_mb = bucket_cap_mb
     aten_distributed_optimizations.collective_bucketing = True
-    aten_distributed_optimizations.insert_overlap_deps = True
+    # no ordering dependencies: inductor materializes every tensor such a dependency points at instead of fusing it
+    # (5.7 GiB more peak memory for a 2B model on 8 MI355X), its own reordering is off so it keeps the scheduled order
+    # anyway (the collectives still overlap with the computation)
+    aten_distributed_optimizations.insert_overlap_deps = False
 
     # the overlap scheduling pass replaces inductor's reordering
     torch._inductor.config.allow_buffer_reuse = False
@@ -318,8 +321,11 @@ def wrap_model_container_for_distributed_training(
     if torch_compile:
         log_rank_0(logging.INFO, "using torch compile")
 
-        # the overlap scheduling estimates the runtimes of the collectives and the computation on CUDA
-        if Accelerator.get_accelerator() == Accelerator.cuda and Accelerator.get_torch_compile_backend() == "inductor":
+        # the overlap scheduling estimates the runtimes of the collectives and the computation on NVIDIA and AMD GPUs
+        if (
+            Accelerator.get_accelerator() in [Accelerator.cuda, Accelerator.rocm]
+            and Accelerator.get_torch_compile_backend() == "inductor"
+        ):
             _enable_communication_bucketing_and_overlap(args.distributed_args.fsdp_bucket_cap_mb)
 
     device = Accelerator.get_current_device()

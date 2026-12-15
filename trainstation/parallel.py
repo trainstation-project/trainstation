@@ -74,6 +74,9 @@ class ProcessGroupManager:
         backend = "cpu:gloo"
         if accelerator == Accelerator.cuda:
             backend += ",cuda:nccl"
+        elif accelerator == Accelerator.rocm:
+            # ROCm GPUs are torch's cuda device type, the nccl backend is RCCL on them
+            backend += ",cuda:nccl"
         elif accelerator == Accelerator.trainium:
             backend += ",neuron:neuron"
 

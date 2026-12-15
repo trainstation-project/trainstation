@@ -294,7 +294,7 @@ class DistributedArgs(BaseArgs):
     # with the CPU)
     cuda_graphs: bool = False
     # size cap (in MB) of the buckets inductor groups the FSDP all-gathers and reduce-scatters into (with torch compile
-    # on NVIDIA GPUs), None lets inductor pick it, smaller buckets use less memory and can be a bit slower
+    # on NVIDIA and AMD GPUs), None lets inductor pick it, smaller buckets use less memory and can be a bit slower
     fsdp_bucket_cap_mb: float | None = None
     # tensor parallel world size
     tensor_parallel_world_size: int = 1
