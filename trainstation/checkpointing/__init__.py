@@ -213,7 +213,7 @@ def load_checkpoint_for_training(
         _load_rng_state(load_path)
 
     if load_args.load_dataloader_state:
-        _load_dataloader(load_path, train_dataloader, metadata)
+        _load_dataloader(load_path, train_dataloader)
 
     experiments_tracker_json = None
     if load_args.load_experiments_tracker_state and os.path.exists(_get_experiments_tracker_path(load_path)):

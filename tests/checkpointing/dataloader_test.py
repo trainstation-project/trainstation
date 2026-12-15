@@ -31,13 +31,5 @@ def test_dataloader_round_trip(tmp_path) -> None:
     assert os.listdir(tmp_path) == ["dataloader.json"]
 
     resumed = _dataloader()
-    _load_dataloader(str(tmp_path), resumed, metadata={})
+    _load_dataloader(str(tmp_path), resumed)
     assert next(resumed)["text"].flatten().tolist() == [2, 3]
-
-
-def test_dataloader_resumes_from_the_metadata_of_an_older_checkpoint(tmp_path) -> None:
-    # checkpoints saved before the dataloader state kept the position in the metadata
-    resumed = _dataloader()
-    _load_dataloader(str(tmp_path), resumed, metadata={"consumed_samples": 4})
-
-    assert next(resumed)["text"].flatten().tolist() == [4, 5]
