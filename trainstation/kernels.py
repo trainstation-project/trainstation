@@ -38,6 +38,8 @@ class Kernel(Enum):
     flash_attention_4_deterministic = "flash_attention_4_deterministic"
     mamba2_ssm = "mamba2_ssm"
     sonicmoe = "sonicmoe"
+    # Primus-Turbo (https://github.com/AMD-AGI/Primus-Turbo)
+    mega_moe = "mega_moe"
 
     @classmethod
     def validate_enabled(cls, kernels: list["Kernel"]) -> None:
@@ -54,6 +56,9 @@ class Kernel(Enum):
 
         if cls.sonicmoe in kernels and cls.scattermoe in kernels:
             raise ValueError("sonicmoe cannot be enabled with scattermoe")
+
+        if cls.mega_moe in kernels and cls.scattermoe in kernels:
+            raise ValueError("mega_moe cannot be enabled with scattermoe")
 
 
 # the kernels enabled by `enable_kernels`, the modules check them with `is_kernel_allowed`

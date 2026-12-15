@@ -98,6 +98,18 @@ def is_multi_storage_client_available() -> bool:
 
 
 try:
+    import primus_turbo
+
+    _IS_PRIMUS_TURBO_AVAILABLE = True
+except ImportError:
+    _IS_PRIMUS_TURBO_AVAILABLE = False
+
+
+def is_primus_turbo_available() -> bool:
+    return _IS_PRIMUS_TURBO_AVAILABLE
+
+
+try:
     import safetensors
 
     _IS_SAFETENSORS_AVAILABLE = True
