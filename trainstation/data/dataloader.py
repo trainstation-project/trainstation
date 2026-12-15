@@ -51,29 +51,12 @@ class MegatronDataLoader:
         self.samples_per_global_batch = micro_batch_size * num_replicas
         self.index_fingerprint = _get_index_fingerprint(dataset)
         self.consumed_samples = 0
-        self._iterator: Iterator[dict] | None = None
+        self._iterator = self._get_iterator()
 
     def __iter__(self) -> MegatronDataLoader:
         return self
 
     def __next__(self) -> dict:
-        # the torch DataLoader is created on the first batch, after the checkpoint is loaded
-        if self._iterator is None:
-            dataloader = DataLoader(
-                self.dataset,
-                batch_sampler=MegatronBatchSampler(
-                    total_samples=len(self.dataset),
-                    consumed_samples=self.consumed_samples,
-                    micro_batch_size=self.micro_batch_size,
-                    num_replicas=self.num_replicas,
-                    rank=self.rank,
-                ),
-                num_workers=self.num_workers,
-                pin_memory=self.pin_memory,
-            )
-
-            self._iterator = iter(dataloader)
-
         # counted when the batch is handed out, not when the workers prefetch it
         batch = next(self._iterator)
         self.consumed_samples += self.samples_per_global_batch
@@ -97,7 +80,22 @@ class MegatronDataLoader:
                 "sample order",
             )
 
-        # the next batch creates a torch DataLoader that starts at the loaded position, dropping the iterator of the
-        # current one shuts down its worker processes
-        self._iterator = None
         self.consumed_samples = state_dict["consumed_samples"]
+        # a new torch DataLoader starts at the loaded position, dropping the old iterator shuts down its workers
+        self._iterator = self._get_iterator()
+
+    def _get_iterator(self) -> Iterator[dict]:
+        dataloader = DataLoader(
+            self.dataset,
+            batch_sampler=MegatronBatchSampler(
+                total_samples=len(self.dataset),
+                consumed_samples=self.consumed_samples,
+                micro_batch_size=self.micro_batch_size,
+                num_replicas=self.num_replicas,
+                rank=self.rank,
+            ),
+            num_workers=self.num_workers,
+            pin_memory=self.pin_memory,
+        )
+
+        return iter(dataloader)
