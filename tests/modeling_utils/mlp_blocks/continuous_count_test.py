@@ -3,6 +3,7 @@ from typing import Callable
 import pytest
 import torch
 
+from tests.helpers import needs_nvidia_gpu
 from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import reset_extra_metrics
 from trainstation.modeling_utils import GLU, MoE, NormalInit, ParameterizedExperts, ParameterizedLinear, SiLU
@@ -17,13 +18,11 @@ _MAX_EXPERTS = 72
 _HIDDEN_SIZE = 64
 _NUM_EXPERTS = 8
 
-_needs_gpu = pytest.mark.skipif(
-    not is_cute_dsl_available() or not torch.cuda.is_available(),
-    reason="continuous_count needs the CuTe DSL and a GPU",
-)
+_needs_cute_dsl = pytest.mark.skipif(not is_cute_dsl_available(), reason="continuous_count needs the CuTe DSL")
 
 
-@_needs_gpu
+@needs_nvidia_gpu
+@_needs_cute_dsl
 @pytest.mark.parametrize("size", [1, 7, 128, 1000, 4096, 65537])
 @pytest.mark.parametrize("dtype", [torch.int32, torch.long])
 @pytest.mark.parametrize("compile", [False, True])
@@ -40,13 +39,15 @@ def test_continuous_count_matches_bincount(size: int, dtype: torch.dtype, compil
     assert torch.equal(y.long(), x.bincount(minlength=_MAX_EXPERTS))
 
 
-@_needs_gpu
+@needs_nvidia_gpu
+@_needs_cute_dsl
 def test_continuous_count_with_one_bin() -> None:
     x = torch.zeros(10, device="cuda", dtype=torch.long)
     assert continuous_count(x, bins=1).tolist() == [10]
 
 
-@_needs_gpu
+@needs_nvidia_gpu
+@_needs_cute_dsl
 def test_moe_expert_frequency_with_continuous_count() -> None:
     normal = NormalInit.Config(std=0.1)
     moe = (
