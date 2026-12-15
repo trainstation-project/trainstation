@@ -54,11 +54,11 @@ class Kernel(Enum):
         if cls.quack_gemm_act in kernels and cls.quack_gemm_gated in kernels:
             raise ValueError("quack_gemm_act cannot be enabled with quack_gemm_gated")
 
-        enabled_moe_kernels = [kernel for kernel in [cls.sonicmoe, cls.scattermoe, cls.mega_moe] if kernel in kernels]
-        if len(enabled_moe_kernels) > 1:
-            first_kernel, *other_kernels = enabled_moe_kernels
-            other_kernel_names = " or ".join(kernel.value for kernel in other_kernels)
-            raise ValueError(f"{first_kernel.value} cannot be enabled with {other_kernel_names}")
+        if cls.sonicmoe in kernels and cls.scattermoe in kernels:
+            raise ValueError("sonicmoe cannot be enabled with scattermoe")
+
+        if cls.mega_moe in kernels and cls.scattermoe in kernels:
+            raise ValueError("mega_moe cannot be enabled with scattermoe")
 
 
 # the kernels enabled by `enable_kernels`, the modules check them with `is_kernel_allowed`
