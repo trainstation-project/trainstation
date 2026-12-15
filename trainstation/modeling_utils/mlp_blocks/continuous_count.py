@@ -226,7 +226,6 @@ def continuous_count(x: torch.Tensor, bins: int) -> torch.Tensor:
 
     assert x.dim() == 1, "x should be 1-dimensional"
     assert x.dtype in [torch.int32, torch.long]
-    assert torch.cuda.get_device_capability(x.device) >= (9, 0), "continuous_count needs a Hopper or newer GPU"
 
     y = torch.zeros(bins, dtype=torch.uint32, device=x.device)
     _continuous_count_cuda(x=x, y=y)
