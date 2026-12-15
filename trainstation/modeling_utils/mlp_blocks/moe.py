@@ -4,6 +4,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.distributed as dist
 import torch.nn.functional as F
 from pydantic import Field, PrivateAttr
 from torch.distributed._functional_collectives import all_reduce
@@ -18,12 +19,21 @@ from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
-from trainstation.packages import is_cute_dsl_available, is_sonicmoe_available, is_triton_available
+from trainstation.packages import (
+    is_cute_dsl_available,
+    is_primus_turbo_available,
+    is_sonicmoe_available,
+    is_triton_available,
+)
 from trainstation.parallel import ProcessGroupManager
 
 
 if is_cute_dsl_available():
     from trainstation.modeling_utils.mlp_blocks.continuous_count import continuous_count
+
+if is_primus_turbo_available():
+    from primus_turbo.flydsl.utils.glu_activation import GLUActivation
+    from primus_turbo.pytorch.ops.moe import fused_mega_moe
 
 if is_sonicmoe_available():
     from sonicmoe import moe_TC_softmax_topk_layer
@@ -41,6 +51,21 @@ def bincount(x: torch.Tensor, minlength: int) -> torch.Tensor:
 @bincount.register_fake
 def _(x: torch.Tensor, minlength: int) -> torch.Tensor:
     return torch.empty(minlength, device=x.device, dtype=torch.uint32)
+
+
+# the group MegaMoE exchanges the tokens in, every rank is its own group until the experts are sharded over ranks
+_MEGA_MOE_GROUP: dist.ProcessGroup | None = None
+
+
+def _get_mega_moe_group() -> dist.ProcessGroup:
+    global _MEGA_MOE_GROUP
+
+    if _MEGA_MOE_GROUP is None:
+        assert dist.is_initialized(), "MegaMoE needs torch.distributed to be initialized"
+        # every rank creates every group, the MoE layers run in the same order on all ranks
+        _MEGA_MOE_GROUP, _ = dist.new_subgroups(group_size=1)
+
+    return _MEGA_MOE_GROUP
 
 
 class ParameterizedExperts(BaseModule):
@@ -263,6 +288,9 @@ class MoE(BaseModule):
                 expert_frequency,
             )
 
+        if is_kernel_allowed(Kernel.mega_moe):
+            return self._compute_experts_with_mega_moe(x, router_weights, selected_experts), expert_frequency
+
         T = x.size(0)
 
         batch_index = sorted_scattered_idxs // self.top_k
@@ -345,6 +373,37 @@ class MoE(BaseModule):
         )
 
         return x
+
+    def _compute_experts_with_mega_moe(
+        self, x: torch.Tensor, router_weights: torch.Tensor, selected_experts: torch.Tensor
+    ) -> torch.Tensor:
+        """the experts with Primus-Turbo's MegaMoE kernels (AMD MI355X): one kernel sends the tokens to their experts
+        and runs the up projection, another runs the down projection and sums the outputs of every token's experts
+        weighted by the router. The rank holds all the experts, so the tokens stay on the rank"""
+
+        assert is_primus_turbo_available(), "MegaMoE needs primus_turbo"
+        assert isinstance(self.config.activation, GLU.Config) and isinstance(
+            self.config.activation.activation, SiLU.Config
+        ), "MegaMoE needs experts with a SwiGLU"
+        assert (
+            not self.config.up_projection.bias and not self.config.down_projection.bias
+        ), "MegaMoE doesn't support the biases of the experts"
+
+        # the GLU reads the gate from the even outputs of the up projection and the up from the odd ones, MegaMoE
+        # reads the gate from the first half and the up from the second half
+        up_projection_weight = self.up_projection.weight
+        up_projection_weight = torch.cat([up_projection_weight[:, ::2], up_projection_weight[:, 1::2]], dim=1)
+
+        return fused_mega_moe(
+            _get_mega_moe_group(),
+            x,
+            selected_experts,
+            router_weights,
+            up_projection_weight,
+            self.down_projection.weight,
+            # without the clamp of the gate and the up projection, which is MegaMoE's default
+            activation=GLUActivation.swiglu(),
+        )
 
     def _compute_shared_expert(self, x: torch.Tensor) -> torch.Tensor:
         g = None

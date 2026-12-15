@@ -1,12 +1,18 @@
+from typing import Iterator
+
 import pytest
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from pydantic import ValidationError
 
+from tests.helpers import needs_amd_mi355x_gpu
 from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import get_extra_metrics, reset_extra_metrics
 from trainstation.modeling_utils import GLU, MLP, MoE, NormalInit, ParameterizedExperts, ParameterizedLinear, SiLU
-from trainstation.packages import is_sonicmoe_available
+from trainstation.modeling_utils.mlp_blocks import moe as moe_module
+from trainstation.packages import is_primus_turbo_available, is_sonicmoe_available
+from trainstation.parallel import ProcessGroupManager
 
 
 _HIDDEN_SIZE = 16
@@ -192,4 +198,83 @@ def test_sonicmoe_needs_sonicmoe() -> None:
 
     with enable_kernels([Kernel.sonicmoe]):
         with pytest.raises(AssertionError, match="needs sonicmoe"):
+            moe(torch.randn(2, 5, _HIDDEN_SIZE))
+
+
+@pytest.fixture
+def single_rank_process_group(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """MegaMoE exchanges the tokens in a process group, a single rank is enough"""
+
+    # the group of the previous test is destroyed with its process group
+    monkeypatch.setattr(moe_module, "_MEGA_MOE_GROUP", None)
+    dist.init_process_group("nccl", store=dist.HashStore(), rank=0, world_size=1)
+
+    try:
+        # the router losses sum the expert frequency over the data parallel ranks
+        with ProcessGroupManager.set_dummy_data_parallel_world_size(1):
+            yield
+    finally:
+        dist.destroy_process_group()
+
+
+@needs_amd_mi355x_gpu
+@pytest.mark.skipif(not is_primus_turbo_available(), reason="MegaMoE needs primus_turbo")
+@pytest.mark.parametrize("normalized_topk", [True, False])
+def test_mega_moe_matches_the_experts_loop(single_rank_process_group: None, normalized_topk: bool) -> None:
+    torch.manual_seed(0)
+    # the smallest sizes MegaMoE supports: the hidden and intermediate sizes are multiples of 64, at least 128
+    hidden_size, intermediate_size, num_experts = 256, 128, 8
+    normal = NormalInit.Config(std=0.1)
+
+    moe = (
+        MoE.Config(
+            router=ParameterizedLinear.Config(
+                in_features=hidden_size, out_features=num_experts, bias=False, weight_initializer=normal
+            ),
+            up_projection=ParameterizedExperts.Config(
+                num_experts=num_experts,
+                in_features=hidden_size,
+                out_features=2 * intermediate_size,
+                bias=False,
+                weight_initializer=normal,
+            ),
+            down_projection=ParameterizedExperts.Config(
+                num_experts=num_experts,
+                in_features=intermediate_size,
+                out_features=hidden_size,
+                bias=False,
+                weight_initializer=normal,
+            ),
+            activation=GLU.Config(activation=SiLU.Config()),
+            num_experts_per_tok=2,
+            normalized_topk=normalized_topk,
+        )
+        .with_inferred(layer_idx=0)()
+        .to(device="cuda", dtype=torch.bfloat16)
+    )
+    x = torch.randn(4, 96, hidden_size, device="cuda", dtype=torch.bfloat16)
+
+    y, gradients = _forward_backward(moe, x)
+
+    with enable_kernels([Kernel.mega_moe]):
+        y_mega_moe, gradients_mega_moe = _forward_backward(moe, x)
+
+    # the gradients are in the thousands, so the two bf16 computations are compared by the relative error (both are
+    # about 0.7% from the same computation in float32)
+    def relative_error(x: torch.Tensor, y: torch.Tensor) -> float:
+        return ((x.float() - y.float()).norm() / y.float().norm()).item()
+
+    assert relative_error(y_mega_moe, y) < 2e-2
+
+    assert gradients_mega_moe.keys() == gradients.keys()
+    for name, gradient in gradients.items():
+        assert relative_error(gradients_mega_moe[name], gradient) < 2e-2, name
+
+
+@pytest.mark.skipif(is_primus_turbo_available(), reason="checks the error without primus_turbo")
+def test_mega_moe_needs_primus_turbo() -> None:
+    moe = MoE.Config(**_moe_config()).with_inferred(layer_idx=0)()
+
+    with enable_kernels([Kernel.mega_moe]):
+        with pytest.raises(AssertionError, match="needs primus_turbo"):
             moe(torch.randn(2, 5, _HIDDEN_SIZE))

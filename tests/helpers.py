@@ -9,6 +9,14 @@ needs_nvidia_gpu = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.version.cuda is None, reason="needs an NVIDIA GPU"
 )
 
+# skips the tests without an AMD MI355X GPU (gfx950)
+needs_amd_mi355x_gpu = pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.version.hip is None
+    or not torch.cuda.get_device_properties(0).gcnArchName.startswith("gfx950"),
+    reason="needs an AMD MI355X GPU",
+)
+
 _DEFAULT_TOLERANCES = {
     torch.float32: dict(atol=1e-5, rtol=1e-5),
     torch.float16: dict(atol=1e-2, rtol=1e-2),
