@@ -10,6 +10,7 @@ from torch.distributed.tensor import Shard
 
 from trainstation.accelerator import Accelerator
 from trainstation.distributed import _get_sharding_function
+from trainstation.packages import is_triton_available
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -34,9 +35,7 @@ def test_torch_compile_backend() -> None:
     assert Accelerator.get_torch_compile_backend() == expected
 
 
-@pytest.mark.parametrize("tie_lm_head", [True, False])
-@pytest.mark.parametrize("zero_stage", [0, 3])
-def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stage: int, tie_lm_head: bool) -> None:
+def _run_two_workers(module: str, env: dict[str, str]) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -54,16 +53,30 @@ def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stag
         "--nproc_per_node",
         "2",
         "-m",
-        "tests.distributed.worker",
+        module,
     ]
-
-    # hide GPUs so every worker runs the CPU (gloo) path
-    env = {
-        **os.environ,
-        "CUDA_VISIBLE_DEVICES": "",
-        "ZERO_STAGE": str(zero_stage),
-        "TIE_LM_HEAD": str(int(tie_lm_head)),
-    }
-    result = subprocess.run(command, cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=300)
+    result = subprocess.run(
+        command, cwd=REPO_ROOT, env={**os.environ, **env}, capture_output=True, text=True, timeout=300
+    )
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("tie_lm_head", [True, False])
+@pytest.mark.parametrize("zero_stage", [0, 3])
+def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stage: int, tie_lm_head: bool) -> None:
+    # hide GPUs so every worker runs the CPU (gloo) path
+    _run_two_workers(
+        "tests.distributed.worker",
+        {"CUDA_VISIBLE_DEVICES": "", "ZERO_STAGE": str(zero_stage), "TIE_LM_HEAD": str(int(tie_lm_head))},
+    )
+
+
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2 or not is_triton_available(), reason="ScatterMoE with NCCL needs 2 GPUs and triton"
+)
+# TODO run on ROCm once ProcessGroupManager creates an RCCL backend
+@pytest.mark.skipif(torch.version.hip is not None, reason="ProcessGroupManager has no GPU backend on ROCm")
+@pytest.mark.parametrize("zero_stage", [0, 3])
+def test_scattermoe_gradients_match_a_single_process_on_two_gpus(zero_stage: int) -> None:
+    _run_two_workers("tests.distributed.scattermoe_worker", {"ZERO_STAGE": str(zero_stage)})

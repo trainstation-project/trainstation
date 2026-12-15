@@ -39,3 +39,8 @@ def test_conflicting_kernels_are_rejected() -> None:
     with pytest.raises(ValueError, match="sonicmoe cannot be enabled with scattermoe"):
         with enable_kernels([Kernel.sonicmoe, Kernel.scattermoe]):
             pass
+
+    with pytest.raises(ValueError, match="sonicmoe cannot be enabled with scattermoe"):
+        with enable_kernels([Kernel.scattermoe]):
+            with enable_kernels([Kernel.sonicmoe]):
+                pass

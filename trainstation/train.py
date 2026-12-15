@@ -19,7 +19,7 @@ from trainstation.containers import ModelContainer
 from trainstation.data import MegatronDataLoader, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
 from trainstation.graph_capture import graph_capture_teardown, wrap_with_graph_capture
-from trainstation.kernels import enable_kernels
+from trainstation.kernels import Kernel, enable_kernels, is_kernel_allowed
 from trainstation.logging_utils import (
     DeviceMemoryMonitor,
     ExperimentsTracker,
@@ -359,9 +359,9 @@ def train(
     )
 
     if graph_capture:
-        assert not any(
+        assert is_kernel_allowed(Kernel.scattermoe) or not any(
             isinstance(module, MoE) for module in model.modules()
-        ), "MoEs can't be captured in a graph, they synchronize with the CPU"
+        ), "MoEs can't be captured in a graph without ScatterMoE, they synchronize with the CPU"
 
         log_rank_0(logging.INFO, "using graph capture")
         forward_backward_function = wrap_with_graph_capture(
