@@ -1,5 +1,8 @@
-"""grouped GEMMs of the routed experts, after ScatterMoE (https://github.com/shawntan/scattermoe) and SonicMoE
-(https://github.com/Dao-AILab/sonic-moe)"""
+"""grouped GEMMs over the expert-sorted rows of the routed experts, after ScatterMoE
+(https://github.com/shawntan/scattermoe) and SonicMoE (https://github.com/Dao-AILab/sonic-moe)
+
+the varlen-M GEMM (`grouped_gemm_m`) computes a row tile of one expert at a time and passes it to an epilogue (a Triton
+function, see `store_epilogue`), the varlen-K GEMM (`grouped_gemm_k`) computes the weight gradient of every expert"""
 
 from __future__ import annotations
 
@@ -17,11 +20,6 @@ from triton.tools.tensor_descriptor import TensorDescriptor
 
 
 logger = logging.getLogger(__name__)
-
-
-EPILOGUE_STORE = 0
-EPILOGUE_SWIGLU = 1
-EPILOGUE_SWIGLU_BACKWARD = 2
 
 
 @dataclass(frozen=True)
@@ -234,6 +232,12 @@ def m_tile_rows(role: str, device_index: int, dtype: torch.dtype) -> int:
     return _M_CONFIGS[_dtype_features(_features(device_index), dtype).arch][role].block_m
 
 
+def m_tile_cols(role: str, a: torch.Tensor, N: int, K: int, features: _Features | None = None) -> int:
+    """BLOCK_N of the varlen-M GEMM `role` with the operand `a`"""
+    features = _dtype_features(_features(a.device.index) if features is None else features, a.dtype)
+    return _m_launch_config(features.arch, role, N, K).block_n
+
+
 def m_tile_table_size(num_rows: int, num_experts: int, block_m: int) -> int:
     return 1 + 3 * (triton.cdiv(num_rows, block_m) + num_experts)
 
@@ -383,244 +387,57 @@ def _split_cols(x, ROWS: tl.constexpr, COLS: tl.constexpr):
 
 
 @triton.jit
-def _unpack_pairs(pairs):
-    # a (gate, up) pair as one integer, gate in the low half
-    if pairs.dtype.primitive_bitwidth == 32:
-        gate = (pairs << 16).to(tl.float32, bitcast=True)
-        up = (pairs & -65536).to(tl.float32, bitcast=True)
-    else:
-        gate = pairs.to(tl.int32).to(tl.float32, bitcast=True)
-        up = (pairs >> 32).to(tl.int32).to(tl.float32, bitcast=True)
-    return gate, up
-
-
-@triton.jit
-def _pack_pairs(gate, up, PAIR: tl.constexpr):
-    if PAIR.primitive_bitwidth == 32:
-        low = gate.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.int32)
-        high = up.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.int32)
-        return low | (high << 16)
-    else:
-        low = gate.to(tl.uint32, bitcast=True).to(tl.int64)
-        high = up.to(tl.uint32, bitcast=True).to(tl.int64)
-        return low | (high << 32)
-
-
-@triton.jit
-def _m_epilogue_part(
+def column_parts(
     acc,
     n0,
-    offs_m,
-    m_mask,
-    s,
-    c_ptr,
-    stride_cm,
-    h_ptr,
-    stride_hm,
-    sa_ptr,
-    stride_sm,
+    PART: tl.constexpr,
+    part_args,
     N: tl.constexpr,
-    EPILOGUE: tl.constexpr,
-    STORE_SA: tl.constexpr,
-    BLOCK_M: tl.constexpr,
-    EPI_N: tl.constexpr,
-):
-    """columns n0 : n0 + EPI_N of one M tile, returns the partial dL/ds of its rows"""
-
-    row_offsets = offs_m[:, None].to(tl.int64)
-    ds = tl.zeros((BLOCK_M,), dtype=tl.float32)
-
-    if EPILOGUE == 0:
-        offs_n = n0 + tl.arange(0, EPI_N)
-        tl.store(
-            c_ptr + row_offsets * stride_cm + offs_n[None, :],
-            acc.to(c_ptr.dtype.element_ty),
-            mask=m_mask[:, None] & (offs_n[None, :] < N),
-        )
-    elif EPILOGUE == 1:
-        # the activation from the fp32 acc, not from the rounded h
-        offs_n = n0 + tl.arange(0, EPI_N)
-        h = acc.to(h_ptr.dtype.element_ty)
-        tl.store(h_ptr + row_offsets * stride_hm + offs_n[None, :], h, mask=m_mask[:, None] & (offs_n[None, :] < N))
-
-        gate, up = acc.reshape(BLOCK_M, EPI_N // 2, 2).split()
-        act = gate * tl.sigmoid(gate) * up
-        offs_f = n0 // 2 + tl.arange(0, EPI_N // 2)
-        tl.store(
-            c_ptr + row_offsets * stride_cm + offs_f[None, :],
-            act.to(c_ptr.dtype.element_ty),
-            mask=m_mask[:, None] & (offs_f[None, :] < N // 2),
-        )
-    else:
-        # acc is dL/da / s, dL/ds is taken from it in fp32 as it can cancel
-        offs_f = n0 + tl.arange(0, EPI_N)
-        f_mask = m_mask[:, None] & (offs_f[None, :] < N)
-        pairs = tl.load(h_ptr + row_offsets * stride_hm + offs_f[None, :], mask=f_mask, other=0)
-        gate, up = _unpack_pairs(pairs)
-
-        sigmoid = tl.sigmoid(gate)
-        silu = gate * sigmoid
-        act = silu * up
-        ds = tl.sum(acc * act, axis=1)
-
-        da = acc * s[:, None]
-        d_gate = da * up * sigmoid * (1.0 + gate * (1.0 - sigmoid))
-        d_up = da * silu
-        tl.store(
-            c_ptr + row_offsets * stride_cm + offs_f[None, :], _pack_pairs(d_gate, d_up, pairs.dtype), mask=f_mask
-        )
-
-        if STORE_SA:
-            # the same 8-byte stores as dL/dh, so no layout conversion
-            offs_sa = n0 + tl.max_contiguous(tl.arange(0, EPI_N), 4)
-            tl.store(
-                sa_ptr + row_offsets * stride_sm + offs_sa[None, :],
-                (act * s[:, None]).to(sa_ptr.dtype.element_ty),
-                mask=f_mask,
-            )
-
-    return ds
-
-
-@triton.jit
-def _m_epilogue_parts(
-    acc,
-    n0,
-    offs_m,
-    m_mask,
-    s,
-    c_ptr,
-    stride_cm,
-    h_ptr,
-    stride_hm,
-    sa_ptr,
-    stride_sm,
-    N: tl.constexpr,
-    EPILOGUE: tl.constexpr,
-    STORE_SA: tl.constexpr,
     BLOCK_M: tl.constexpr,
     COLS: tl.constexpr,
     PARTS: tl.constexpr,
 ):
+    """`PART` on each of `PARTS` column parts of `acc` (smaller parts need fewer registers), returns the sum of the row
+    vectors they return"""
+
     if PARTS == 1:
-        ds = _m_epilogue_part(
-            acc,
-            n0,
-            offs_m,
-            m_mask,
-            s,
-            c_ptr,
-            stride_cm,
-            h_ptr,
-            stride_hm,
-            sa_ptr,
-            stride_sm,
-            N,
-            EPILOGUE,
-            STORE_SA,
-            BLOCK_M,
-            COLS,
-        )
+        out = PART(acc, n0, part_args, N, BLOCK_M, COLS)
     else:
         left, right = _split_cols(acc, BLOCK_M, COLS)
-        ds = _m_epilogue_parts(
-            left,
-            n0,
-            offs_m,
-            m_mask,
-            s,
-            c_ptr,
-            stride_cm,
-            h_ptr,
-            stride_hm,
-            sa_ptr,
-            stride_sm,
-            N,
-            EPILOGUE,
-            STORE_SA,
-            BLOCK_M,
-            COLS // 2,
-            PARTS // 2,
-        )
-        ds += _m_epilogue_parts(
-            right,
-            n0 + COLS // 2,
-            offs_m,
-            m_mask,
-            s,
-            c_ptr,
-            stride_cm,
-            h_ptr,
-            stride_hm,
-            sa_ptr,
-            stride_sm,
-            N,
-            EPILOGUE,
-            STORE_SA,
-            BLOCK_M,
-            COLS // 2,
-            PARTS // 2,
-        )
-    return ds
+        out = column_parts(left, n0, PART, part_args, N, BLOCK_M, COLS // 2, PARTS // 2)
+        out += column_parts(right, n0 + COLS // 2, PART, part_args, N, BLOCK_M, COLS // 2, PARTS // 2)
+    return out
 
 
 @triton.jit
-def _m_epilogue(
+def _store_part(acc, n0, part_args, N: tl.constexpr, BLOCK_M: tl.constexpr, EPI_N: tl.constexpr):
+    offs_m, m_mask, c_ptr, stride_cm = part_args
+    offs_n = n0 + tl.arange(0, EPI_N)
+    tl.store(
+        c_ptr + offs_m[:, None].to(tl.int64) * stride_cm + offs_n[None, :],
+        acc.to(c_ptr.dtype.element_ty),
+        mask=m_mask[:, None] & (offs_n[None, :] < N),
+    )
+    return tl.zeros((BLOCK_M,), dtype=tl.float32)
+
+
+@triton.jit
+def store_epilogue(
     acc,
     n_block,
-    row_start,
-    row_end,
-    c_ptr,
-    stride_cm,
-    h_ptr,
-    stride_hm,
-    sa_ptr,
-    stride_sm,
-    scores_ptr,
-    s_idx_ptr,
-    ds_ptr,
+    offs_m,
+    m_mask,
+    epilogue_args,
     N: tl.constexpr,
-    EPILOGUE: tl.constexpr,
-    STORE_SA: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     EPILOGUE_SUBTILE: tl.constexpr,
 ):
-    offs_m = row_start + tl.arange(0, BLOCK_M)
-    m_mask = offs_m < row_end
+    """writes the tile to `c`, `epilogue_args` is `(c, c.stride(0))`"""
 
-    if EPILOGUE == 2:
-        flat = tl.load(s_idx_ptr + offs_m, mask=m_mask, other=0)
-        s = tl.load(scores_ptr + flat, mask=m_mask, other=0.0).to(tl.float32)
-    else:
-        flat = offs_m
-        s = tl.zeros((BLOCK_M,), dtype=tl.float32)
-
-    n0 = n_block * BLOCK_N
-    ds = _m_epilogue_parts(
-        acc,
-        n0,
-        offs_m,
-        m_mask,
-        s,
-        c_ptr,
-        stride_cm,
-        h_ptr,
-        stride_hm,
-        sa_ptr,
-        stride_sm,
-        N,
-        EPILOGUE,
-        STORE_SA,
-        BLOCK_M,
-        BLOCK_N,
-        EPILOGUE_SUBTILE,
-    )
-
-    if EPILOGUE == 2:
-        # per N tile partials, summed in a fixed order after the GEMM
-        NUM_N: tl.constexpr = tl.cdiv(N, BLOCK_N)
-        tl.store(ds_ptr + flat.to(tl.int64) * NUM_N + n_block, ds, mask=m_mask)
+    c_ptr, stride_cm = epilogue_args
+    part_args = (offs_m, m_mask, c_ptr, stride_cm)
+    column_parts(acc, n_block * BLOCK_N, _store_part, part_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
 
 
 @triton.jit
@@ -631,16 +448,8 @@ def _grouped_gemm_m_kernel(
     a_idx_ptr,
     w_desc,
     w_ptr,
-    c_ptr,
-    stride_cm,
-    h_ptr,
-    stride_hm,
-    sa_ptr,
-    stride_sm,
-    scores_ptr,
-    s_idx_ptr,
-    ds_ptr,
     tile_table_ptr,
+    epilogue_args,
     N: tl.constexpr,
     K: tl.constexpr,
     GATHER_A: tl.constexpr,
@@ -648,7 +457,6 @@ def _grouped_gemm_m_kernel(
     TMA_GATHER: tl.constexpr,
     B_NK: tl.constexpr,
     EPILOGUE: tl.constexpr,
-    STORE_SA: tl.constexpr,
     INPUT_PRECISION: tl.constexpr,
     PERSISTENT: tl.constexpr,
     NUM_SMS: tl.constexpr,
@@ -689,23 +497,14 @@ def _grouped_gemm_m_kernel(
 
             epi_tile += NUM_SMS
             _, epi_row_start, epi_row_end = _expert_tile(epi_tile // num_n, tile_table_ptr)
-            _m_epilogue(
+            offs_m = epi_row_start + tl.arange(0, BLOCK_M)
+            EPILOGUE(
                 acc,
                 epi_tile % num_n,
-                epi_row_start,
-                epi_row_end,
-                c_ptr,
-                stride_cm,
-                h_ptr,
-                stride_hm,
-                sa_ptr,
-                stride_sm,
-                scores_ptr,
-                s_idx_ptr,
-                ds_ptr,
+                offs_m,
+                offs_m < epi_row_end,
+                epilogue_args,
                 N,
-                EPILOGUE,
-                STORE_SA,
                 BLOCK_M,
                 BLOCK_N,
                 EPILOGUE_SUBTILE,
@@ -736,27 +535,8 @@ def _grouped_gemm_m_kernel(
                 BLOCK_N,
                 BLOCK_K,
             )
-            _m_epilogue(
-                acc,
-                tile % num_n,
-                row_start,
-                row_end,
-                c_ptr,
-                stride_cm,
-                h_ptr,
-                stride_hm,
-                sa_ptr,
-                stride_sm,
-                scores_ptr,
-                s_idx_ptr,
-                ds_ptr,
-                N,
-                EPILOGUE,
-                STORE_SA,
-                BLOCK_M,
-                BLOCK_N,
-                EPILOGUE_SUBTILE,
-            )
+            offs_m = row_start + tl.arange(0, BLOCK_M)
+            EPILOGUE(acc, tile % num_n, offs_m, offs_m < row_end, epilogue_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
 
 
 def grouped_gemm_m(
@@ -766,20 +546,14 @@ def grouped_gemm_m(
     *,
     a_idx: torch.Tensor | None,
     b_nk: bool,
-    c: torch.Tensor,
     role: str,
-    epilogue: int = EPILOGUE_STORE,
-    h: torch.Tensor | None = None,
-    sa: torch.Tensor | None = None,
-    scores: torch.Tensor | None = None,
-    s_idx: torch.Tensor | None = None,
-    ds: torch.Tensor | None = None,
+    epilogue: triton.JITFunction,
+    epilogue_args: tuple,
     features: _Features | None = None,
 ) -> None:
-    """`c[r] = a[a_idx[r]] @ W[e]^T` (`b_nk`) or `a[a_idx[r]] @ W[e]` for the rows `r` of expert `e`.
-    EPILOGUE_SWIGLU also writes the pre-activation `h` and stores `silu(gate) * up` in `c`. EPILOGUE_SWIGLU_BACKWARD
-    reads `h` and writes dL/dh to `c`, `s * silu(gate) * up` to `sa` and dL/ds to `ds`.
-    """
+    """`a[a_idx[r]] @ W[e]^T` (`b_nk`) or `a[a_idx[r]] @ W[e]` for the rows `r` of expert `e`, without `a_idx` `a` is
+    already grouped. `epilogue(acc, n_block, offs_m, m_mask, epilogue_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)`
+    writes every tile (see `store_epilogue`)."""
 
     if features is None:
         features = _features(a.device.index)
@@ -792,7 +566,7 @@ def grouped_gemm_m(
 
     E, R, C = w.shape
     N, K = (R, C) if b_nk else (C, R)
-    M = c.size(0)
+    M = a.size(0) if a_idx is None else a_idx.numel()
     config = _m_launch_config(features.arch, role, N, K)
     gather_a = a_idx is not None
     tma_gather = gather_a and features.tma_gather
@@ -808,14 +582,7 @@ def grouped_gemm_m(
     else:
         a_desc, w_desc = a, w
 
-    backward = epilogue == EPILOGUE_SWIGLU_BACKWARD
-    num_n = triton.cdiv(N, block_n)
-    ds_partials = torch.empty(M, num_n, device=a.device, dtype=torch.float32) if backward else c
-    if backward:
-        pair_dtype = {torch.bfloat16: torch.int32, torch.float32: torch.int64}[h.dtype]
-        c, h = c.view(pair_dtype), h.view(pair_dtype)
-
-    num_tiles = (triton.cdiv(M, block_m) + E) * num_n
+    num_tiles = (triton.cdiv(M, block_m) + E) * triton.cdiv(N, block_n)
     grid = (min(num_tiles, features.num_sms) if persistent else num_tiles,)
     meta = dict(
         N=N,
@@ -825,7 +592,6 @@ def grouped_gemm_m(
         TMA_GATHER=tma_gather,
         B_NK=b_nk,
         EPILOGUE=epilogue,
-        STORE_SA=sa is not None,
         INPUT_PRECISION=_input_precision(a.dtype),
         PERSISTENT=persistent,
         NUM_SMS=features.num_sms,
@@ -848,22 +614,11 @@ def grouped_gemm_m(
             a_idx if gather_a else tile_table,
             w_desc,
             w,
-            c,
-            c.stride(0),
-            c if h is None else h,
-            0 if h is None else h.stride(0),
-            c if sa is None else sa,
-            0 if sa is None else sa.stride(0),
-            c if scores is None else scores,
-            tile_table if s_idx is None else s_idx,
-            ds_partials,
             tile_table,
+            epilogue_args,
         ),
         meta,
     )
-
-    if backward:
-        torch.sum(ds_partials, dim=1, out=ds)
 
 
 @triton.jit

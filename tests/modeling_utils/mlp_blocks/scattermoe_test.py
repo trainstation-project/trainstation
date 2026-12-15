@@ -254,6 +254,21 @@ def test_scattermoe_rejects_bad_inputs() -> None:
         scattermoe(x[:, :60], up_weight[:, :, :60], down_weight[:, :60], router_weights, selected_experts)
     with pytest.raises(ValueError, match="every token needs an expert"):
         scattermoe(x, up_weight, down_weight, router_weights[:, :0], selected_experts[:, :0])
+    with pytest.raises(ValueError, match="nonzero hidden and intermediate sizes"):
+        scattermoe(x, up_weight[:0], down_weight[:0], router_weights, selected_experts)
+    with pytest.raises(ValueError, match="nonzero hidden and intermediate sizes"):
+        scattermoe(x[:, :0], up_weight[:, :, :0], down_weight[:, :0], router_weights, selected_experts)
+    with pytest.raises(ValueError, match="nonzero hidden and intermediate sizes"):
+        scattermoe(x, up_weight[:, :0], down_weight[:, :, :0], router_weights, selected_experts)
+    T = 2**28
+    with pytest.raises(ValueError, match="int32"):
+        scattermoe(
+            x[:1].expand(T, -1),
+            up_weight,
+            down_weight,
+            router_weights[:1, :1].expand(T, 8),
+            selected_experts[:1, :1].expand(T, 8),
+        )
     with pytest.raises(ValueError, match="tokens \\(T, D\\)"):
         scattermoe(x[None], up_weight, down_weight, router_weights, selected_experts)
     with pytest.raises(ValueError, match="shape \\(T, K\\)"):
@@ -269,6 +284,28 @@ def test_scattermoe_rejects_bad_inputs() -> None:
 
 
 _BF16_UNIT_ROUNDOFF = 2.0**-8
+
+
+@_needs_gpu
+@pytest.mark.parametrize("poison", ["x_nan", "grad_output_inf"])
+def test_scattermoe_keeps_non_finite_values_in_their_expert(poison: str) -> None:
+    """a non-finite value of one expert doesn't reach another expert's gradient"""
+
+    T, D, F, E = 3300, 264, 40, 3
+    x, up_weight, down_weight, _, _, grad_output = _inputs(T, D, F, E, 1)
+    selected_experts = torch.zeros(T, 1, dtype=torch.long, device="cuda")
+    selected_experts[T // 2 :] = 1
+    if poison == "x_nan":
+        x[T // 2, 3] = float("nan")
+    else:
+        grad_output[T // 2, 3] = float("inf")
+
+    inputs = (x, up_weight, down_weight, torch.rand(T, 1, device="cuda"), selected_experts, grad_output)
+    results = _run(_scattermoe, inputs, torch.bfloat16)
+    expected = _run(_experts_loop, inputs, torch.bfloat16)
+
+    for name, actual, reference in zip(_NAMES, results, expected):
+        assert torch.equal((~actual.isfinite()).flatten(1).any(1), (~reference.isfinite()).flatten(1).any(1)), name
 
 
 def _rounding_scale(
@@ -442,3 +479,66 @@ def test_moe_router_gradients_match_fp64_oracle(routing: str, compile: bool) -> 
     floor = _BF16_UNIT_ROUNDOFF * dlogits.abs() + 4 * 2.0**-24 * (dlogits.abs() + w * (w * ds.abs()).sum(-1, True))
     bad = (actual["logits"].gather(-1, selected_experts).double() - dlogits).abs() > logits_tolerance + floor
     assert not bad.any(), f"router logits: {bad.sum().item()} of {bad.numel()} gradients out of tolerance"
+
+
+@_needs_gpu
+def test_scattermoe_router_weight_gradient_of_cancelling_units() -> None:
+    """dL/ds = <dL/da / s, a> cancels between hidden units, which a bf16 dL/da would lose"""
+
+    T, D, F, E, K = 2, 256, 128, 2, 2
+    up_weight = torch.zeros(E, 2 * F, D, device="cuda", dtype=torch.bfloat16)
+    up_weight[:, :, 0] = 1
+    down_weight = torch.zeros(E, D, F, device="cuda", dtype=torch.bfloat16)
+    down_weight[0, 0, ::2] = 1
+    down_weight[1, 0, :] = 0.5
+    down_weight[1, 1, ::2] = 1
+    down_weight[1, 1, 1::2] = -1
+    x = torch.ones(T, D, device="cuda", dtype=torch.bfloat16)
+    grad_output = torch.zeros_like(x)
+    grad_output[:, 0] = 1 / 256
+    grad_output[:, 1] = 1
+    router_weights = torch.full((T, K), 0.5, device="cuda", requires_grad=True)
+    selected_experts = torch.arange(E, device="cuda").expand(T, E).contiguous()
+
+    _scattermoe(x, up_weight, down_weight, router_weights, selected_experts).backward(grad_output)
+    ds = router_weights.grad.double()
+    inputs = (x, up_weight, down_weight, router_weights, selected_experts, grad_output)
+    expected = _run(_experts_loop, inputs, torch.float64)[4]
+    _, g_abs = _rounding_scale(up_weight, down_weight, x, selected_experts, grad_output)
+    assert ((ds - expected).abs() <= 8 * 2.0**-24 * g_abs).all(), (ds, expected)
+
+
+@_needs_gpu
+@pytest.mark.parametrize("normalized_topk", [True, False])
+def test_compiled_moe_with_scattermoe_matches_fp64_oracle(normalized_topk: bool) -> None:
+    """the whole MoE in one compiled graph, the gradient of the router projection included"""
+
+    T, D, F, E, K = 1024, 512, 256, 32, 4
+    torch.manual_seed(0)
+    moe = _moe(normalized_topk=normalized_topk, sizes=(D, F, E, K), std=0.02).to(device="cuda", dtype=torch.bfloat16)
+    generator = torch.Generator(device="cuda").manual_seed(1)
+    x = torch.randn(T, D, device="cuda", generator=generator).bfloat16()
+    grad_output = torch.randn(T, D, device="cuda", generator=generator).bfloat16()
+
+    def run(module: torch.nn.Module, parameters: MoE, x: torch.Tensor) -> list[torch.Tensor]:
+        parameters.zero_grad()
+        x = x.detach().clone().requires_grad_()
+        reset_extra_metrics()
+        output = module(x)
+        output.backward(grad_output.to(x.dtype))
+        return [output.detach(), x.grad] + [p.grad.clone() for p in parameters.parameters()]
+
+    with enable_kernels([Kernel.scattermoe]):
+        actual = run(torch.compile(moe, fullgraph=True), moe, x)
+    eager = run(moe, moe, x)
+
+    with torch.no_grad():
+        selected_experts = moe.router(x).topk(K, dim=-1).indices
+    oracle_moe = copy.deepcopy(moe).double()
+    oracle_moe._get_topk = lambda t: (t.gather(-1, selected_experts), selected_experts)
+    oracle = run(oracle_moe, oracle_moe, x.double())
+
+    names = ["output", "x"] + [name for name, _ in moe.named_parameters()]
+    for name, a, e, o in zip(names, actual, eager, oracle, strict=True):
+        error, eager_error = _relative_error(a, o).item(), _relative_error(e, o).item()
+        assert error <= 2 * eager_error, f"{name}: relative error {error:.3e}, eager {eager_error:.3e}"

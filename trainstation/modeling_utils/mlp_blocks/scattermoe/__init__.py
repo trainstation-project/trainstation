@@ -5,16 +5,14 @@ from __future__ import annotations
 
 import torch
 
-from trainstation.modeling_utils.mlp_blocks.scattermoe.grouped_gemm import (
-    EPILOGUE_STORE,
-    EPILOGUE_SWIGLU,
-    EPILOGUE_SWIGLU_BACKWARD,
-    grouped_gemm_k,
-    grouped_gemm_m,
-    m_tile_rows,
-    m_tile_table,
-    m_tile_table_size,
+from trainstation.modeling_utils.mlp_blocks.scattermoe.backward import (
+    down_projection_backward,
+    down_weight_gradient,
+    up_projection_backward,
+    up_weight_gradient,
 )
+from trainstation.modeling_utils.mlp_blocks.scattermoe.forward import down_projection, up_projection
+from trainstation.modeling_utils.mlp_blocks.scattermoe.grouped_gemm import m_tile_rows, m_tile_table, m_tile_table_size
 from trainstation.modeling_utils.mlp_blocks.scattermoe.routing import routing_metadata
 from trainstation.modeling_utils.mlp_blocks.scattermoe.token_gather_sum import token_gather_sum
 
@@ -47,20 +45,16 @@ def _up_projection(
     act: torch.Tensor,
     h: torch.Tensor,
 ) -> None:
-    grouped_gemm_m(
-        x, up_weight, tile_table, a_idx=x_idx, b_nk=True, c=act, role="gate_up", epilogue=EPILOGUE_SWIGLU, h=h
-    )
+    up_projection(x, up_weight, tile_table, x_idx, act, h)
 
 
-@torch.library.custom_op("trainstation::scattermoe_grouped_gemm", mutates_args={"c"})
-def _grouped_gemm(
-    a: torch.Tensor, w: torch.Tensor, tile_table: torch.Tensor, c: torch.Tensor, b_nk: bool, role: str
-) -> None:
-    grouped_gemm_m(a, w, tile_table, a_idx=None, b_nk=b_nk, c=c, role=role, epilogue=EPILOGUE_STORE)
+@torch.library.custom_op("trainstation::scattermoe_down_projection", mutates_args={"y"})
+def _down_projection(act: torch.Tensor, down_weight: torch.Tensor, tile_table: torch.Tensor, y: torch.Tensor) -> None:
+    down_projection(act, down_weight, tile_table, y)
 
 
-@torch.library.custom_op("trainstation::scattermoe_swiglu_backward", mutates_args={"dh", "sa", "ds"})
-def _swiglu_backward(
+@torch.library.custom_op("trainstation::scattermoe_down_projection_backward", mutates_args={"dh", "sa", "ds"})
+def _down_projection_backward(
     grad_output: torch.Tensor,
     down_weight: torch.Tensor,
     tile_table: torch.Tensor,
@@ -72,34 +66,28 @@ def _swiglu_backward(
     sa: torch.Tensor | None,
     ds: torch.Tensor,
 ) -> None:
-    grouped_gemm_m(
-        grad_output,
-        down_weight,
-        tile_table,
-        a_idx=x_idx,
-        b_nk=False,
-        c=dh,
-        role="dh",
-        epilogue=EPILOGUE_SWIGLU_BACKWARD,
-        h=h,
-        sa=sa,
-        scores=scores,
-        s_idx=s_idx,
-        ds=ds,
-    )
+    down_projection_backward(grad_output, down_weight, tile_table, x_idx, h, scores, s_idx, dh, sa, ds)
 
 
-@torch.library.custom_op("trainstation::scattermoe_weight_gradient", mutates_args={"dw"})
-def _weight_gradient(
-    l: torch.Tensor,
-    r: torch.Tensor,
-    expert_offsets: torch.Tensor,
-    l_idx: torch.Tensor | None,
-    r_idx: torch.Tensor | None,
-    dw: torch.Tensor,
-    role: str,
+@torch.library.custom_op("trainstation::scattermoe_up_projection_backward", mutates_args={"dx"})
+def _up_projection_backward(
+    dh: torch.Tensor, up_weight: torch.Tensor, tile_table: torch.Tensor, dx: torch.Tensor
 ) -> None:
-    grouped_gemm_k(l, r, expert_offsets, l_idx=l_idx, r_idx=r_idx, dw=dw, role=role)
+    up_projection_backward(dh, up_weight, tile_table, dx)
+
+
+@torch.library.custom_op("trainstation::scattermoe_down_weight_gradient", mutates_args={"dw"})
+def _down_weight_gradient(
+    grad_output: torch.Tensor, sa: torch.Tensor, expert_offsets: torch.Tensor, x_idx: torch.Tensor, dw: torch.Tensor
+) -> None:
+    down_weight_gradient(grad_output, sa, expert_offsets, x_idx, dw)
+
+
+@torch.library.custom_op("trainstation::scattermoe_up_weight_gradient", mutates_args={"dw"})
+def _up_weight_gradient(
+    dh: torch.Tensor, x: torch.Tensor, expert_offsets: torch.Tensor, x_idx: torch.Tensor, dw: torch.Tensor
+) -> None:
+    up_weight_gradient(dh, x, expert_offsets, x_idx, dw)
 
 
 @torch.library.custom_op("trainstation::scattermoe_token_gather_sum", mutates_args={"out"})
@@ -171,7 +159,7 @@ class _ScatterMoE(torch.autograd.Function):
             _up_projection(x, up_weight, tile_tables["gate_up"], x_idx, act, h)
 
             y = torch.empty(M, D, device=x.device, dtype=x.dtype)
-            _grouped_gemm(act, down_weight, tile_tables["down"], y, True, "down")
+            _down_projection(act, down_weight, tile_tables["down"], y)
             del act
 
             _token_gather_sum(y, scores, rev, output, K)
@@ -223,24 +211,24 @@ class _ScatterMoE(torch.autograd.Function):
         dh = torch.empty_like(h)
         sa = torch.empty(M, F, device=x.device, dtype=x.dtype) if need_d_down_weight else None
         d_scores = torch.empty_like(scores, dtype=torch.float32)
-        _swiglu_backward(grad_output, down_weight, dh_tile_table, x_idx, h, scores, s_idx, dh, sa, d_scores)
+        _down_projection_backward(grad_output, down_weight, dh_tile_table, x_idx, h, scores, s_idx, dh, sa, d_scores)
 
         # free each buffer before the next large one is allocated
         if need_d_down_weight:
             d_down_weight = torch.empty_like(down_weight)
-            _weight_gradient(grad_output, sa, expert_offsets, x_idx, None, d_down_weight, "dw_down")
+            _down_weight_gradient(grad_output, sa, expert_offsets, x_idx, d_down_weight)
             del sa
 
         if need_dx:
             dx_grouped = torch.empty(M, D, device=x.device, dtype=x.dtype)
-            _grouped_gemm(dh, up_weight, dx_tile_table, dx_grouped, False, "dx")
+            _up_projection_backward(dh, up_weight, dx_tile_table, dx_grouped)
             dx = torch.empty_like(x)
             _token_gather_sum(dx_grouped, None, rev, dx, K)
             del dx_grouped
 
         if need_d_up_weight:
             d_up_weight = torch.empty_like(up_weight)
-            _weight_gradient(dh, x, expert_offsets, None, x_idx, d_up_weight, "dw_up")
+            _up_weight_gradient(dh, x, expert_offsets, x_idx, d_up_weight)
 
         return dx, d_up_weight, d_down_weight, d_scores.view(T, K).to(scores.dtype), None
 
@@ -278,8 +266,12 @@ def scattermoe(
         raise ValueError(f"expected the up projection weight of shape {(E, 2 * F, D)}")
     if down_weight.size() != (E, D, F):
         raise ValueError(f"expected the down projection weight of shape {(E, D, F)}")
+    if E == 0 or D == 0 or F == 0:
+        raise ValueError("ScatterMoE needs experts and nonzero hidden and intermediate sizes")
     if selected_experts.size(1) == 0:
         raise ValueError("every token needs an expert")
+    if selected_experts.numel() >= 2**31:
+        raise ValueError("ScatterMoE indexes the T * K routing slots with int32")
     if not x.dtype == up_weight.dtype == down_weight.dtype:
         raise ValueError("ScatterMoE needs the tokens and weights in one dtype")
     if x.dtype not in (torch.bfloat16, torch.float32):
