@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Literal
+from typing import Any
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from pydantic import PrivateAttr
 from torch.distributed.tensor import Replicate, Shard
 from torch.distributed.tensor.experimental import register_sharding
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.generation_cache import GenerationCache, GenerationState, LinearCache
 from trainstation.math import divide_if_divisible
 from trainstation.modeling_utils.activations import sigmoid
@@ -18,7 +18,9 @@ from trainstation.modeling_utils.attention_mask_info import (
     _prepare_causal_attention_mask,
     resolve_attention_and_position_info,
 )
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.position_embedding import PositionInfo, apply_rotary_pos_emb
 
@@ -58,9 +60,8 @@ def _sdpa_for_cpu_backward_sharding(
     return _get_sdpa_strategies(num_tensors=6, num_non_tensors=2, attn_mask=attn_mask, num_outputs=3)
 
 
-class SoftmaxAttention(nn.Module, Buildable):
+class SoftmaxAttention(BaseModule):
     class Config(BuildableArgs):
-        sequence_mixer_type: Literal["softmax_attention"] = "softmax_attention"
         # query, key and value projection (and the attention gate's if `attention_gate`), the query heads of a group
         # are stored next to the key and value heads of the group (see `interleave_query_key_value_tensor_for_attention`)
         input_projection: ParameterizedLinear.Config
@@ -77,11 +78,12 @@ class SoftmaxAttention(nn.Module, Buildable):
         attention_gate: bool = False
         exclusive_self_attention: bool = False
         sliding_window: int | None = None
-        causal: bool = True
         # rotate the queries and keys with the cos / sin of `position_info`
         use_rope: bool = True
-        # index of the layer in the generation cache, only needed to generate with a cache
-        layer_idx: int | None = None
+        # whether a token only attends to the previous tokens (a causal language model), False is bidirectional
+        causal: bool = True
+        # index of the layer in the generation cache (inferred by the Transformer), only needed to generate with a cache
+        _layer_idx: int | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             assert self.attention_multiplier_method in [
@@ -123,6 +125,14 @@ class SoftmaxAttention(nn.Module, Buildable):
             ), "output_projection should take every head"
             assert self.output_projection.out_features == hidden_size, "the attention should output its input size"
 
+        def resolve(self, context: InitContext) -> SoftmaxAttention.Config:
+            return self.model_copy(
+                update=dict(
+                    input_projection=self.input_projection.resolve(context),
+                    output_projection=self.output_projection.resolve(context),
+                )
+            )
+
         def get_head_dim(self) -> int:
             if self.head_dim is not None:
                 return self.head_dim
@@ -147,7 +157,7 @@ class SoftmaxAttention(nn.Module, Buildable):
         self.attention_gate = config.attention_gate
         self.exclusive_self_attention = config.exclusive_self_attention
         self.use_rope = config.use_rope
-        self.layer_idx = config.layer_idx
+        self.layer_idx = config._layer_idx
 
         if config.attention_multiplier_method == ATTENTION_MULTIPLIER_INVERSE_SQRT_METHOD:
             self.attention_multiplier = 1 / math.sqrt(self.head_dim)

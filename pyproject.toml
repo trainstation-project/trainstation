@@ -20,16 +20,56 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cuda = [
+    "apache-tvm-ffi==0.1.16",
+    "nvidia-cutlass-dsl==4.9.0",
+]
 dev = [
     "pre-commit==4.7.0",
     "pytest==9.1.1",
 ]
+hf = [
+    "huggingface-hub==2.5.0",
+    "safetensors==0.8.0",
+    "transformers==5.24.1",
+]
 msc = [
     "multi-storage-client[google-cloud-storage]==0.51.0",
+]
+# torch from the PyTorch ROCm index, it needs the ROCm runtime (the rocm and rocm-sdk packages) of that index too, only
+# MI300 (gfx942) and MI350 (gfx950) are installed
+rocm = [
+    "torch==2.15.0; sys_platform == 'linux'",
+    "triton-rocm==3.9.0; sys_platform == 'linux'",
+    "rocm[libraries,device-gfx942,device-gfx950]==10.0.0; sys_platform == 'linux'",
+    "rocm-sdk-core==10.0.0; sys_platform == 'linux'",
+    "rocm-sdk-libraries==10.0.0; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx942==10.0.0; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx950==10.0.0; sys_platform == 'linux'",
 ]
 wandb = [
     "wandb==0.28.0",
 ]
+
+[tool.uv]
+conflicts = [[{ extra = "cuda" }, { extra = "rocm" }]]
+# torch requires the ROCm runtime of every AMD GPU (rocm[device-all])
+override-dependencies = ["rocm[libraries,device-gfx942,device-gfx950]==10.0.0; sys_platform == 'linux'"]
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm10.0"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-rocm", extra = "rocm" }]
+# only on the PyTorch ROCm index, the packages of the same names on PyPI are unrelated
+triton-rocm = { index = "pytorch-rocm" }
+rocm = { index = "pytorch-rocm" }
+rocm-sdk-core = { index = "pytorch-rocm" }
+rocm-sdk-libraries = { index = "pytorch-rocm" }
+rocm-sdk-device-gfx942 = { index = "pytorch-rocm" }
+rocm-sdk-device-gfx950 = { index = "pytorch-rocm" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["trainstation"]

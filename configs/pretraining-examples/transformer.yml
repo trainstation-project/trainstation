@@ -39,7 +39,7 @@ model_args:
           num_key_value_heads: 12
         mlp_block_norm: *norm
         mlp_block:
-          mlp_type: MLP
+          type: MLP
           up_projection:
             in_features: 768
             out_features: 4096
@@ -80,9 +80,9 @@ training_parameters:
   eval_during_training: true
 
 optimizer_args:
-  class_name: TorchAdamW
   param_groups: configs/param-groups/normal.yml
-  class_args:
+  config:
+    type: AdamW
     lr: 3e-4
     weight_decay: 0.1
     betas:
@@ -100,6 +100,8 @@ mixed_precision_args:
 distributed_args:
   stage: 3
   communication_dtype: fp32
+
+kernel_args:
   torch_compile: true
 
 logging_args:

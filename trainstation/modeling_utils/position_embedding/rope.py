@@ -3,18 +3,27 @@ from __future__ import annotations
 import math
 
 import torch
-import torch.nn as nn
 from torch.distributed.tensor import DTensor, distribute_tensor
 
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
-class RoPE(nn.Module):
-    def __init__(self, head_dim: int, max_position_embeddings: int, base: int) -> RoPE:
+
+class RoPE(BaseModule):
+    class Config(BuildableArgs):
+        head_dim: int
+        max_position_embeddings: int
+        base: int
+
+    def __init__(self, config: Config) -> RoPE:
         super().__init__()
 
-        self.head_dim = head_dim
-        self.max_position_embeddings = max_position_embeddings
-        self.base = base
-        self.mscale = 1
+        self.config = config
+        self.head_dim = config.head_dim
+        self.max_position_embeddings = config.max_position_embeddings
+        self.base = config.base
+        self.mscale = self._get_mscale()
 
         self.reset_parameters()
 
@@ -52,51 +61,42 @@ class RoPE(nn.Module):
 
             self.register_buffer(name, cache, persistent=False)
 
+        mark_parameter_as_initialized(self.cos_cached)
+        mark_parameter_as_initialized(self.sin_cached)
+
+    def _get_mscale(self) -> float:
+        return 1
+
     def _get_inv_freq(self) -> torch.Tensor:
         return 1.0 / (self.base ** (torch.arange(0, self.head_dim, 2, dtype=torch.float32) * (1 / self.head_dim)))
 
 
 class YaRNScaledRoPE(RoPE):
-    def __init__(
-        self,
-        head_dim: int,
-        max_position_embeddings: int = 2048,
-        base: int = 10000,
-        scale: float = 1,
-        original_max_position_embeddings: int = 2048,
-        extrapolation_factor: float = 1,
-        attn_factor: float = 1,
-        beta_fast: int = 32,
-        beta_slow: int = 1,
-    ) -> YaRNScaledRoPE:
-        nn.Module.__init__(self)
+    class Config(RoPE.Config):
+        scale: float = 1
+        original_max_position_embeddings: int = 2048
+        extrapolation_factor: float = 1
+        attn_factor: float = 1
+        beta_fast: int = 32
+        beta_slow: int = 1
 
-        self.head_dim = head_dim
-        self.max_position_embeddings = max_position_embeddings
-        self.base = base
-        self.scale = scale
-        self.original_max_position_embeddings = original_max_position_embeddings
-        self.extrapolation_factor = extrapolation_factor
-        self.attn_factor = attn_factor
-        self.beta_fast = beta_fast
-        self.beta_slow = beta_slow
-
+    def _get_mscale(self) -> float:
         # Get n-d magnitude scaling corrected for interpolation
-        self.mscale = _yarn_get_mscale(self.scale) * self.attn_factor
-
-        self.reset_parameters()
+        return _yarn_get_mscale(self.config.scale) * self.config.attn_factor
 
     def _get_inv_freq(self) -> torch.Tensor:
+        config = self.config
+
         pos_freqs = self.base ** (torch.arange(0, self.head_dim, 2).float() * (1 / self.head_dim))
         inv_freq_extrapolation = 1.0 / pos_freqs
-        inv_freq_interpolation = 1.0 / (self.scale * pos_freqs)
+        inv_freq_interpolation = 1.0 / (config.scale * pos_freqs)
 
         low, high = _yarn_find_correction_range(
-            self.beta_fast, self.beta_slow, self.head_dim, self.base, self.original_max_position_embeddings
+            config.beta_fast, config.beta_slow, self.head_dim, self.base, config.original_max_position_embeddings
         )
         inv_freq_mask = (
             1 - _yarn_linear_ramp_mask(low, high, self.head_dim // 2).float()
-        ) * self.extrapolation_factor  # Get n-d rotational scaling corrected for extrapolation
+        ) * config.extrapolation_factor  # Get n-d rotational scaling corrected for extrapolation
         inv_freq = inv_freq_interpolation * (1 - inv_freq_mask) + inv_freq_extrapolation * inv_freq_mask
 
         return inv_freq

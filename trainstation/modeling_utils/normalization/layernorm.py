@@ -1,20 +1,19 @@
 from __future__ import annotations
 
-from typing import Callable
-
 import torch
 import torch.nn as nn
 
-from trainstation.arguments import Buildable
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import BaseInit, OnesInit, ZerosInit
 from trainstation.modeling_utils.normalization.base import Normalization
 
 
-class LayerNorm(nn.LayerNorm, Buildable):
+class LayerNorm(nn.LayerNorm, BaseModule):
     class Config(Normalization.Config):
         elementwise_affine: bool = True
         bias: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.ones_
-        bias_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.zeros_
+        weight_initializer: BaseInit.Config = OnesInit.Config()
+        bias_initializer: BaseInit.Config = ZerosInit.Config()
 
     def __init__(self, config: Config) -> LayerNorm:
         self.config = config

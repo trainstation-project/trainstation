@@ -4,10 +4,11 @@ from typing import Any
 
 import torch.nn as nn
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
 
 
-class Dropout(nn.Dropout, Buildable):
+class Dropout(nn.Dropout, BaseModule):
     class Config(BuildableArgs):
         # probability of an element to be zeroed
         p: float = 0

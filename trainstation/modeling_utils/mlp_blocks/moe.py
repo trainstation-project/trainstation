@@ -1,23 +1,35 @@
 from __future__ import annotations
 
-import math
-from functools import partial
-from typing import Any, Callable, Literal
+from typing import Any
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 from torch.distributed.tensor import DTensor, Partial, Replicate
 from torch.distributed.tensor.experimental import local_map
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
+from trainstation.kernels import Kernel, is_kernel_allowed
 from trainstation.metrics import get_extra_metrics
-from trainstation.modeling_utils.activations import GLU, Activation, sigmoid
+from trainstation.modeling_utils.activations import GLU, Activation, SiLU, sigmoid
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
+from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
+from trainstation.packages import is_cute_dsl_available, is_sonicmoe_available, is_triton_available
+
+
+if is_cute_dsl_available():
+    from trainstation.modeling_utils.mlp_blocks.continuous_count import continuous_count
+
+if is_sonicmoe_available():
+    from sonicmoe import moe_TC_softmax_topk_layer
+
+if is_triton_available():
+    from trainstation.modeling_utils.mlp_blocks.scattermoe import down_projection_experts, up_projection_experts
 
 
 # TODO add support for combileable bincount in PyTorch directly
@@ -40,19 +52,29 @@ def _experts_forward(
     return x
 
 
-def _get_default_initializer(data: dict) -> Callable[[torch.Tensor], torch.Tensor]:
-    bound = 1 / math.sqrt(data["in_features"])
-    return partial(nn.init.uniform_, a=-bound, b=bound)
+class ParameterizedExperts(BaseModule):
+    """experts that apply the initializers of their config, the model resolves them (`resolve`)"""
 
-
-class ParameterizedExperts(nn.Module, Buildable):
     class Config(BuildableArgs):
         num_experts: int
         in_features: int
         out_features: int
         bias: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = Field(default_factory=_get_default_initializer)
-        bias_initializer: Callable[[torch.Tensor], torch.Tensor] = Field(default_factory=_get_default_initializer)
+        # uniform in +- 1 / sqrt(in_features), like the bias of nn.Linear
+        weight_initializer: BaseInit.Config = Field(
+            default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
+        )
+        bias_initializer: BaseInit.Config = Field(
+            default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
+        )
+
+        def resolve(self, context: InitContext) -> ParameterizedExperts.Config:
+            return self.model_copy(
+                update=dict(
+                    weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features),
+                    bias_initializer=self.bias_initializer.resolve(context),
+                )
+            )
 
     def __init__(self, config: Config) -> ParameterizedExperts:
         super().__init__()
@@ -79,9 +101,8 @@ class ParameterizedExperts(nn.Module, Buildable):
         )
 
 
-class MoE(nn.Module, Buildable):
+class MoE(BaseModule):
     class Config(BuildableArgs):
-        mlp_type: Literal["MoE"] = "MoE"
         router: ParameterizedLinear.Config
         up_projection: ParameterizedExperts.Config
         down_projection: ParameterizedExperts.Config
@@ -93,6 +114,8 @@ class MoE(nn.Module, Buildable):
         router_aux_loss_coefficient: float = 0.001
         z_loss_coefficient: float = 0.0001
         normalized_topk: bool = True
+        # index of the layer (inferred by the Transformer), names the router metrics
+        _layer_idx: int | None = PrivateAttr(None)
 
         def model_post_init(self, __context: Any) -> None:
             hidden_size = self.router.in_features
@@ -121,6 +144,19 @@ class MoE(nn.Module, Buildable):
                 assert self.shared_expert_gate.in_features == hidden_size
                 assert self.shared_expert_gate.out_features == 1
 
+        def resolve(self, context: InitContext) -> MoE.Config:
+            return self.model_copy(
+                update=dict(
+                    router=self.router.resolve(context),
+                    up_projection=self.up_projection.resolve(context),
+                    down_projection=self.down_projection.resolve(context),
+                    shared_expert=None if self.shared_expert is None else self.shared_expert.resolve(context),
+                    shared_expert_gate=(
+                        None if self.shared_expert_gate is None else self.shared_expert_gate.resolve(context)
+                    ),
+                )
+            )
+
         def get_num_active_parameters(self) -> int:
             """number of parameters a token goes through: the router, the shared expert (and its gate) and
             `num_experts_per_tok` of the experts"""
@@ -143,11 +179,11 @@ class MoE(nn.Module, Buildable):
 
             return num_parameters
 
-    def __init__(self, config: Config, layer_idx: int) -> MoE:
+    def __init__(self, config: Config) -> MoE:
         super().__init__()
 
         self.config = config
-        self.layer_idx = layer_idx
+        self.layer_idx = config._layer_idx
 
         self.hidden_size = config.router.in_features
         self.num_experts = config.router.out_features
@@ -170,8 +206,11 @@ class MoE(nn.Module, Buildable):
         input_shape = x.size()
         x = x.view(-1, self.hidden_size)
 
-        router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
-        moe_output, expert_frequency = self._compute_experts(x, router_weights, selected_experts)
+        if is_kernel_allowed(Kernel.sonicmoe):
+            moe_output, router_logits, expert_frequency = self._compute_routing_and_experts_with_sonicmoe(x)
+        else:
+            router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
+            moe_output, expert_frequency = self._compute_experts(x, router_weights, selected_experts)
 
         if self.config.shared_expert is None:
             x = moe_output
@@ -247,7 +286,28 @@ class MoE(nn.Module, Buildable):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.no_grad():
             sorted_expert_idxs, sorted_scattered_idxs = selected_experts.flatten().sort()
-            expert_frequency = bincount(sorted_expert_idxs, minlength=self.num_experts)
+
+            if is_kernel_allowed(Kernel.continuous_count):
+                assert is_cute_dsl_available(), "continuous_count needs the CuTe DSL (nvidia-cutlass-dsl)"
+                expert_frequency = continuous_count(sorted_expert_idxs, bins=self.num_experts)
+            else:
+                expert_frequency = bincount(sorted_expert_idxs, minlength=self.num_experts)
+
+        if is_kernel_allowed(Kernel.scattermoe):
+            assert (
+                up_projection_bias is None and down_projection_bias is None
+            ), "ScatterMoE doesn't support the biases of the experts"
+
+            x = self._compute_experts_with_scattermoe(
+                x,
+                router_weights,
+                sorted_expert_idxs,
+                sorted_scattered_idxs,
+                expert_frequency,
+                up_projection_weight,
+                down_projection_weight,
+            )
+            return x, expert_frequency.long()
 
         T = x.size(0)
 
@@ -268,6 +328,68 @@ class MoE(nn.Module, Buildable):
         x = zeros.index_add(0, batch_index, x)
 
         return x, expert_frequency.long()
+
+    def _compute_routing_and_experts_with_sonicmoe(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        assert is_sonicmoe_available(), "SonicMoE needs sonicmoe"
+        assert isinstance(self.config.activation, GLU.Config) and isinstance(
+            self.config.activation.activation, SiLU.Config
+        ), "SonicMoE needs experts with a SwiGLU"
+        assert not self.config.router.bias, "SonicMoE doesn't support the bias of the router"
+
+        return moe_TC_softmax_topk_layer(
+            x=x,
+            router_w=self.router.weight,
+            w1=self.up_projection.weight.permute(1, 2, 0),
+            b1=self.up_projection.bias,
+            w2=self.down_projection.weight.permute(1, 2, 0),
+            b2=self.down_projection.bias,
+            K=self.top_k,
+            stream_id=torch.cuda.current_stream().stream_id,
+            is_inference_mode_enabled=False,
+        )
+
+    def _compute_experts_with_scattermoe(
+        self,
+        x: torch.Tensor,
+        router_weights: torch.Tensor,
+        sorted_expert_idxs: torch.Tensor,
+        sorted_scattered_idxs: torch.Tensor,
+        expert_frequency: torch.Tensor,
+        up_projection_weight: torch.Tensor,
+        down_projection_weight: torch.Tensor,
+    ) -> torch.Tensor:
+        """the experts with the ScatterMoE kernels: the up projection reads the tokens where they are and writes them
+        grouped by expert, the down projection weights the outputs of every token's experts by the router and sums
+        them"""
+
+        assert is_triton_available(), "ScatterMoE needs triton"
+
+        with torch.no_grad():
+            # where the tokens of every expert end in the grouped order
+            expert_offsets = expert_frequency.cumsum(-1, dtype=torch.int32)
+
+        x = up_projection_experts(
+            x=x,
+            expert_weights=up_projection_weight.permute(0, 2, 1),
+            k=self.top_k,
+            sorted_expert_idxs=sorted_expert_idxs,
+            sorted_scattered_idxs=sorted_scattered_idxs,
+            expert_offsets=expert_offsets,
+        )
+        x = self.activation(x)
+        x = down_projection_experts(
+            x=x,
+            expert_weights=down_projection_weight.permute(0, 2, 1),
+            k=1,
+            sorted_expert_idxs=sorted_expert_idxs,
+            sorted_scattered_idxs=sorted_scattered_idxs,
+            expert_offsets=expert_offsets,
+            router_weights=router_weights,
+        )
+
+        return x
 
     def _compute_shared_expert(self, x: torch.Tensor) -> torch.Tensor:
         g = None

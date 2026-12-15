@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 import torch
-import torch.nn as nn
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.activations import GLU, Activation
+from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.linear import ParameterizedLinear
 
 
-class MLP(nn.Module, Buildable):
+class MLP(BaseModule):
     class Config(BuildableArgs):
-        mlp_type: Literal["MLP"] = "MLP"
         up_projection: ParameterizedLinear.Config
         down_projection: ParameterizedLinear.Config
         activation: Activation.Config
@@ -31,9 +31,18 @@ class MLP(nn.Module, Buildable):
                 self.down_projection.out_features == self.up_projection.in_features
             ), "the MLP should output its input size"
 
+        def resolve(self, context: InitContext) -> MLP.Config:
+            return self.model_copy(
+                update=dict(
+                    up_projection=self.up_projection.resolve(context),
+                    down_projection=self.down_projection.resolve(context),
+                )
+            )
+
     def __init__(self, config: Config) -> MLP:
         super().__init__()
 
+        self.config = config
         self.up_projection = config.up_projection()
         self.activation = config.activation()
         self.down_projection = config.down_projection()

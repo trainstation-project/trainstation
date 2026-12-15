@@ -14,6 +14,18 @@ def is_causal_conv1d_available() -> bool:
 
 
 try:
+    import cutlass.cute
+
+    _IS_CUTE_DSL_AVAILABLE = True
+except ImportError:
+    _IS_CUTE_DSL_AVAILABLE = False
+
+
+def is_cute_dsl_available() -> bool:
+    return _IS_CUTE_DSL_AVAILABLE
+
+
+try:
     import flash_attn
 
     _IS_FLASH_ATTENTION_2_AVAILABLE = True
@@ -50,6 +62,18 @@ def is_flash_attention_4_available() -> bool:
 
 
 try:
+    import huggingface_hub
+
+    _IS_HUGGINGFACE_HUB_AVAILABLE = True
+except ImportError:
+    _IS_HUGGINGFACE_HUB_AVAILABLE = False
+
+
+def is_huggingface_hub_available() -> bool:
+    return _IS_HUGGINGFACE_HUB_AVAILABLE
+
+
+try:
     import mamba_ssm
 
     _IS_MAMBA_2_SSM_AVAILABLE = True
@@ -74,6 +98,18 @@ def is_multi_storage_client_available() -> bool:
 
 
 try:
+    import safetensors
+
+    _IS_SAFETENSORS_AVAILABLE = True
+except ImportError:
+    _IS_SAFETENSORS_AVAILABLE = False
+
+
+def is_safetensors_available() -> bool:
+    return _IS_SAFETENSORS_AVAILABLE
+
+
+try:
     import sonicmoe
 
     _IS_SONIC_MOE_AVAILABLE = True
@@ -95,6 +131,18 @@ except ImportError:
 
 def is_torch_neuronx_available() -> bool:
     return _IS_TORCH_NEURONX_AVAILABLE
+
+
+try:
+    import transformers
+
+    _IS_TRANSFORMERS_AVAILABLE = True
+except ImportError:
+    _IS_TRANSFORMERS_AVAILABLE = False
+
+
+def is_transformers_available() -> bool:
+    return _IS_TRANSFORMERS_AVAILABLE
 
 
 try:

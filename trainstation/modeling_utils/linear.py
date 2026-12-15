@@ -1,29 +1,42 @@
 from __future__ import annotations
 
-import math
-from functools import partial
-from typing import Callable
-
 import torch
 import torch.nn as nn
 from pydantic import Field
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import (
+    BaseInit,
+    InitContext,
+    get_torch_linear_bias_initializer,
+    get_torch_linear_weight_initializer,
+)
 
 
-class ParameterizedLinear(nn.Linear, Buildable):
+class ParameterizedLinear(nn.Linear, BaseModule):
+    """linear that applies the initializers of its config, the model resolves them (`resolve`)"""
+
     class Config(BuildableArgs):
         in_features: int
         out_features: int
         bias: bool = True
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = partial(nn.init.kaiming_uniform_, a=math.sqrt(5))
-        bias_initializer: Callable[[torch.Tensor], torch.Tensor] = Field(
-            default_factory=lambda data: partial(
-                nn.init.uniform_, a=-1 / math.sqrt(data["in_features"]), b=1 / math.sqrt(data["in_features"])
-            )
+        # the defaults are PyTorch's initialization of nn.Linear
+        weight_initializer: BaseInit.Config = Field(default_factory=get_torch_linear_weight_initializer)
+        bias_initializer: BaseInit.Config = Field(
+            default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
         )
 
+        def resolve(self, context: InitContext) -> ParameterizedLinear.Config:
+            return self.model_copy(
+                update=dict(
+                    weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features),
+                    bias_initializer=self.bias_initializer.resolve(context),
+                )
+            )
+
     def __init__(self, config: Config) -> ParameterizedLinear:
+        # nn.Linear's __init__ calls reset_parameters, which reads the config
         self.config = config
         super().__init__(config.in_features, config.out_features, config.bias)
 

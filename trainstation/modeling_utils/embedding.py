@@ -1,19 +1,26 @@
 from __future__ import annotations
 
-from typing import Callable
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.arguments import Buildable, BuildableArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.modeling_utils.base import BaseModule
+from trainstation.modeling_utils.init_utils import BaseInit, InitContext, NormalInit
 
 
-class ParameterizedEmbedding(nn.Module, Buildable):
+class ParameterizedEmbedding(BaseModule):
     class Config(BuildableArgs):
         num_embeddings: int
         embedding_dim: int
-        weight_initializer: Callable[[torch.Tensor], torch.Tensor] = nn.init.normal_
+        # the default is PyTorch's initialization of nn.Embedding
+        weight_initializer: BaseInit.Config = NormalInit.Config()
+
+        def resolve(self, context: InitContext) -> ParameterizedEmbedding.Config:
+            # the fan-in of a row is the embedding size
+            return self.model_copy(
+                update=dict(weight_initializer=self.weight_initializer.resolve(context, fan_in=self.embedding_dim))
+            )
 
     def __init__(self, config: Config) -> ParameterizedEmbedding:
         super().__init__()

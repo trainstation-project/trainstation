@@ -1,8 +1,14 @@
+from enum import Enum
+
 import torch.nn as nn
 
 from trainstation.activation_checkpointing.block import block_checkpointing
 from trainstation.activation_checkpointing.selective import selective_checkpointing
-from trainstation.enums import ActivationCheckpointingMethod
+
+
+class ActivationCheckpointingMethod(Enum):
+    block = "block"
+    selective = "selective"
 
 
 _ACTIVATION_CHECKPOINTING_METHODS = {
