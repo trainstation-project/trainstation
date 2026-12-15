@@ -77,7 +77,7 @@ class ProcessGroupManager:
         _WORLD_SIZE = int(os.getenv("WORLD_SIZE", 1))
 
         backend = "cpu:gloo"
-        if accelerator == Accelerator.cuda:
+        if accelerator in [Accelerator.cuda, Accelerator.rocm]:
             backend += ",cuda:nccl"
         elif accelerator == Accelerator.trainium:
             backend += ",neuron:neuron"
