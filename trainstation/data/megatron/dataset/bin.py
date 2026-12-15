@@ -4,8 +4,8 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
-from trainstation.data.megatron.dtype import DType
-from trainstation.data.megatron.utils import MSC_PREFIX
+from trainstation.data.megatron.dataset.dtype import DType
+from trainstation.data.megatron.dataset.utils import MSC_PREFIX
 from trainstation.packages import is_multi_storage_client_available
 
 

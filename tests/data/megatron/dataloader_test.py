@@ -85,7 +85,7 @@ def test_dataloader_load_restarts_a_started_iterator() -> None:
 
 def test_dataloader_warns_when_the_index_changed(monkeypatch: pytest.MonkeyPatch) -> None:
     messages = []
-    monkeypatch.setattr("trainstation.data.dataloader.log_rank_0", lambda level, msg: messages.append(msg))
+    monkeypatch.setattr("trainstation.data.megatron.dataloader.log_rank_0", lambda level, msg: messages.append(msg))
 
     state_dict = _dataloader(_IndexDataset(20, unique_description_hash="old")).state_dict()
     _dataloader(_IndexDataset(20, unique_description_hash="new")).load_state_dict(state_dict)

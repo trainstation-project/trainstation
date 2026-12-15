@@ -10,8 +10,8 @@ from collections import OrderedDict
 import numpy as np
 import torch
 
-from trainstation.data.megatron.gpt_dataset import GPTDataset
-from trainstation.data.megatron.utils import build_blending_indices, normalize
+from trainstation.data.megatron.dataset.gpt_dataset import GPTDataset
+from trainstation.data.megatron.dataset.utils import build_blending_indices, normalize
 from trainstation.logging_utils import log_rank_0
 
 

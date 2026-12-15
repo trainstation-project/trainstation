@@ -15,7 +15,7 @@ from trainstation.data.megatron import (
     get_idx_path,
     normalize,
 )
-from trainstation.data.megatron.blended_megatron_dataset_builder import (
+from trainstation.data.megatron.dataset.blended_megatron_dataset_builder import (
     _get_blend_from_list,
     _get_num_samples_per_prefix,
     _get_sizes_for_blend,

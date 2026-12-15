@@ -5,10 +5,10 @@ import shutil
 import numpy as np
 import torch
 
-from trainstation.data.megatron.bin import get_bin_path
-from trainstation.data.megatron.indexed_dataset.reader import _IndexReader
-from trainstation.data.megatron.indexed_dataset.utils import get_idx_path
-from trainstation.data.megatron.indexed_dataset.writer import _IndexWriter
+from trainstation.data.megatron.dataset.bin import get_bin_path
+from trainstation.data.megatron.dataset.indexed_dataset.reader import _IndexReader
+from trainstation.data.megatron.dataset.indexed_dataset.utils import get_idx_path
+from trainstation.data.megatron.dataset.indexed_dataset.writer import _IndexWriter
 
 
 class MMapIndexedDatasetBuilder:

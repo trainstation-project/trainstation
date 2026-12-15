@@ -5,7 +5,8 @@ from collections.abc import Iterator
 
 from torch.utils.data import DataLoader
 
-from trainstation.data.megatron import BlendedDataset, ConcatenatedDataset, GPTDataset, MegatronBatchSampler
+from trainstation.data.megatron.dataset import BlendedDataset, ConcatenatedDataset, GPTDataset
+from trainstation.data.megatron.sampler import MegatronBatchSampler
 from trainstation.logging_utils import log_rank_0
 
 
