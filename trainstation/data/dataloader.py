@@ -63,33 +63,32 @@ class MegatronDataLoader:
         self.consumed_samples = 0
         self._iterator: Iterator[dict] | None = None
 
-    def _batches(self) -> Iterator[dict]:
-        dataloader = DataLoader(
-            self.dataset,
-            batch_sampler=MegatronBatchSampler(
-                total_samples=len(self.dataset),
-                consumed_samples=self.consumed_samples,
-                micro_batch_size=self.micro_batch_size,
-                num_replicas=self.num_replicas,
-                rank=self.rank,
-            ),
-            num_workers=self.num_workers,
-            pin_memory=self.pin_memory,
-        )
-
-        for batch in dataloader:
-            self.consumed_samples += self.samples_per_global_batch
-            yield batch
-
     def __iter__(self) -> MegatronDataLoader:
         return self
 
     def __next__(self) -> dict:
         # the torch DataLoader is created on the first batch, after the checkpoint is loaded
         if self._iterator is None:
-            self._iterator = self._batches()
+            dataloader = DataLoader(
+                self.dataset,
+                batch_sampler=MegatronBatchSampler(
+                    total_samples=len(self.dataset),
+                    consumed_samples=self.consumed_samples,
+                    micro_batch_size=self.micro_batch_size,
+                    num_replicas=self.num_replicas,
+                    rank=self.rank,
+                ),
+                num_workers=self.num_workers,
+                pin_memory=self.pin_memory,
+            )
 
-        return next(self._iterator)
+            self._iterator = iter(dataloader)
+
+        # counted when the batch is handed out, not when the workers prefetch it
+        batch = next(self._iterator)
+        self.consumed_samples += self.samples_per_global_batch
+
+        return batch
 
     def state_dict(self) -> dict:
         return {
@@ -112,5 +111,5 @@ class MegatronDataLoader:
         self.consumed_samples = state_dict["consumed_samples"]
 
     def close(self) -> None:
-        # dropping the generator releases the torch DataLoader and its worker processes
+        # dropping the iterator of the torch DataLoader shuts down its worker processes
         self._iterator = None
