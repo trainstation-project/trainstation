@@ -16,9 +16,9 @@ from trainstation.checkpointing import (
 )
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
-from trainstation.cuda_graph import cuda_graph_teardown, wrap_with_cuda_graph
 from trainstation.data import MegatronDataLoader, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
+from trainstation.graph_capture import graph_capture_teardown, wrap_with_graph_capture
 from trainstation.kernels import enable_kernels
 from trainstation.logging_utils import (
     DeviceMemoryMonitor,
@@ -85,7 +85,7 @@ def train_step(
     gradient_accumulation_steps: int,
     track_model_statistics: bool,
     forward_backward_function: Callable[..., torch.Tensor],
-    cuda_graphs: bool,
+    graph_capture: bool,
 ) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
     assert len(model_container) == 1
     model = model_container[0]
@@ -98,8 +98,8 @@ def train_step(
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
 
-    # a CUDA graph accumulates the gradients in the same tensors at every replay, so they are zeroed (not freed)
-    optimizer_container.zero_grad(set_to_none=not cuda_graphs)
+    # a captured graph accumulates the gradients in the same tensors at every replay, so they are zeroed (not freed)
+    optimizer_container.zero_grad(set_to_none=not graph_capture)
 
     # load every micro batch upfront to normalize the loss by the number of tokens in the whole step (across the
     # gradient accumulation steps and the data parallel ranks), FSDP sums the gradients across the ranks
@@ -112,7 +112,7 @@ def train_step(
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        # with a CUDA graph, the loss is the graph's output (overwritten by the next replay), it is added to the
+        # with graph capture, the loss is the graph's output (overwritten by the next replay), it is added to the
         # tracker right away
         loss = forward_backward_function(input_ids, labels, lm_loss_multiplier)
 
@@ -342,7 +342,7 @@ def train(
     )
     cumulative_cost_usd = starting_cumulative_cost_usd
 
-    cuda_graphs = args.kernel_args.cuda_graphs
+    graph_capture = args.kernel_args.graph_capture
     model = model_container[0]
 
     # the model and the constants are bound, the micro batch and the loss multiplier are the (tensor) inputs
@@ -353,16 +353,18 @@ def train(
         torch_compile=args.kernel_args.torch_compile,
     )
 
-    # a CUDA graph replays the same work for every micro batch, so the gradients are reduced after every micro batch
-    sync_every_gradient_accumulation_step = args.distributed_args.sync_every_gradient_accumulation_step or cuda_graphs
+    # a captured graph replays the same work for every micro batch, so the gradients are reduced after every micro batch
+    sync_every_gradient_accumulation_step = (
+        args.distributed_args.sync_every_gradient_accumulation_step or graph_capture
+    )
 
-    if cuda_graphs:
+    if graph_capture:
         assert not any(
             isinstance(module, MoE) for module in model.modules()
-        ), "MoEs can't be captured in a CUDA graph, they synchronize with the CPU"
+        ), "MoEs can't be captured in a graph, they synchronize with the CPU"
 
-        log_rank_0(logging.INFO, "using CUDA graphs")
-        forward_backward_function = wrap_with_cuda_graph(
+        log_rank_0(logging.INFO, "using graph capture")
+        forward_backward_function = wrap_with_graph_capture(
             forward_backward_function, gradient_accumulation_steps=gradient_accumulation_steps
         )
 
@@ -392,7 +394,7 @@ def train(
             gradient_accumulation_steps=gradient_accumulation_steps,
             track_model_statistics=track_model_statistics,
             forward_backward_function=forward_backward_function,
-            cuda_graphs=cuda_graphs,
+            graph_capture=graph_capture,
         )
 
         train_metrics_tracker = train_metrics_tracker + _train_metrics_tracker
@@ -507,7 +509,7 @@ def train(
 
     ensure_last_checkpoint_is_saved()
     torch_profiler.__exit__(None, None, None)
-    cuda_graph_teardown()
+    graph_capture_teardown()
 
 
 def main() -> None:

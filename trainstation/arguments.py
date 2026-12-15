@@ -364,10 +364,10 @@ class KernelArgs(BaseArgs):
     kernels: list[Kernel] = []
     # whether to use torch.compile
     torch_compile: bool = False
-    # capture the forward and backward of a micro batch in a CUDA graph (after 2 eager optimizer steps) and replay it,
-    # NVIDIA GPUs only, the gradients are reduced after every micro batch and MoEs aren't supported (they synchronize
-    # with the CPU)
-    cuda_graphs: bool = False
+    # capture the forward and backward of a micro batch in a graph (after 2 eager optimizer steps) and replay it,
+    # NVIDIA and AMD GPUs only (CUDA graphs on NVIDIA, HIP graphs on AMD), the gradients are reduced after every micro
+    # batch and MoEs aren't supported (they synchronize with the CPU)
+    graph_capture: bool = False
 
     def model_post_init(self, __context: Any) -> None:
         Kernel.validate_enabled(self.kernels)
@@ -407,7 +407,7 @@ class TrainingArgs(BaseArgs):
     mixed_precision_args: MixedPrecisionArgs = MixedPrecisionArgs()
     # distributed training related arguments
     distributed_args: DistributedArgs = DistributedArgs()
-    # kernels, torch compile and CUDA graphs
+    # kernels, torch compile and graph capture
     kernel_args: KernelArgs = KernelArgs()
     # garbage collection related arguments
     garbage_collection_args: GarbageCollectionArgs = GarbageCollectionArgs()
