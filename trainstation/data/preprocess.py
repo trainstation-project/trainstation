@@ -14,10 +14,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--input", type=str, required=True, help="path of the .jsonl or .jsonl.gz file")
     parser.add_argument("--json-keys", nargs="+", default=["text"], help="keys of the text to tokenize")
     parser.add_argument("--tokenizer", type=str, required=True, help="name or path of the tokenizer")
+    parser.add_argument(
+        "--trust-remote-code", action="store_true", help="trust the remote code of the tokenizer on the hub"
+    )
     parser.add_argument("--output-prefix", type=str, required=True, help="path of the output files without suffix")
     args = parser.parse_args(argv)
 
-    tokenizer = Tokenizer.Config(name=args.tokenizer)()
+    tokenizer = Tokenizer.Config(name=args.tokenizer, trust_remote_code=args.trust_remote_code)()
     input_file = args.input
     output_prefix = args.output_prefix
     json_keys = args.json_keys
