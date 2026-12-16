@@ -8,19 +8,17 @@ from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
 from trainstation.data.megatron import MMapIndexedDataset
-from trainstation.data.preprocess import convert_file, main
-from trainstation.tokenizer import Tokenizer
+from trainstation.data.preprocess import main
 
 
 _DOCUMENTS = ["hello world", "world", "hello hello world"]
 _TOKEN_IDS = [[2, 3, 1], [3, 1], [2, 2, 3, 1]]
 
 
-def _save_tokenizer(path: str, eos_token: str | None = "<eos>") -> Tokenizer:
+def _save_tokenizer(path: str, eos_token: str | None = "<eos>") -> None:
     tokenizer = RawTokenizer(WordLevel({"<unk>": 0, "<eos>": 1, "hello": 2, "world": 3}, unk_token="<unk>"))
     tokenizer.pre_tokenizer = Whitespace()
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="<unk>", eos_token=eos_token).save_pretrained(path)
-    return Tokenizer.Config(name=path)()
 
 
 def _write_jsonl(path: str, documents: list[dict]) -> None:
@@ -54,12 +52,22 @@ def test_main_writes_every_document_with_an_eos(tmp_path, suffix: str) -> None:
     assert _read_documents(f"{tmp_path}/out_text") == _TOKEN_IDS
 
 
-def test_convert_file_writes_a_dataset_per_json_key(tmp_path) -> None:
-    tokenizer = _save_tokenizer(f"{tmp_path}/tokenizer")
+def test_main_writes_a_dataset_per_json_key(tmp_path) -> None:
+    _save_tokenizer(f"{tmp_path}/tokenizer")
     _write_jsonl(f"{tmp_path}/data.jsonl", [{"input": "hello", "output": "world world"}])
 
-    convert_file(
-        tokenizer, f"{tmp_path}/data.jsonl", f"{tmp_path}/out", json_keys=["input", "output"], append_eod=False
+    main(
+        [
+            "--input",
+            f"{tmp_path}/data.jsonl",
+            "--tokenizer",
+            f"{tmp_path}/tokenizer",
+            "--output-prefix",
+            f"{tmp_path}/out",
+            "--json-keys",
+            "input",
+            "output",
+        ]
     )
 
     assert _read_documents(f"{tmp_path}/out_input") == [[2]]
@@ -67,7 +75,18 @@ def test_convert_file_writes_a_dataset_per_json_key(tmp_path) -> None:
 
 
 def test_appending_the_eod_needs_an_eos_token(tmp_path) -> None:
-    tokenizer = _save_tokenizer(f"{tmp_path}/tokenizer", eos_token=None)
+    _save_tokenizer(f"{tmp_path}/tokenizer", eos_token=None)
+    _write_jsonl(f"{tmp_path}/data.jsonl", [{"text": "hello"}])
 
     with pytest.raises(AssertionError, match="no EOS token"):
-        convert_file(tokenizer, f"{tmp_path}/data.jsonl", f"{tmp_path}/out")
+        main(
+            [
+                "--input",
+                f"{tmp_path}/data.jsonl",
+                "--tokenizer",
+                f"{tmp_path}/tokenizer",
+                "--output-prefix",
+                f"{tmp_path}/out",
+                "--append-eod",
+            ]
+        )
