@@ -1,0 +1,10 @@
+#!/bin/bash
+# an interactive shell on a node with 8 GPUs for 4 hours
+
+salloc -N 1 \
+    --gpus-per-node=8 \
+    --ntasks-per-node=1 \
+    --cpus-per-task=96 \
+    --mem=1000G \
+    -t 04:00:00 \
+    srun --pty bash
