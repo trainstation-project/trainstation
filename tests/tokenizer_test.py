@@ -4,8 +4,9 @@ from tokenizers import decoders, pre_tokenizers
 from tokenizers.models import BPE, WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import BpeTrainer
-from transformers import PreTrainedTokenizerFast
+from transformers import PreTrainedTokenizer, PreTrainedTokenizerFast
 
+import trainstation.tokenizer
 from trainstation.arguments import TrainingArgs
 from trainstation.tokenizer import Tokenizer
 
@@ -104,3 +105,61 @@ def test_token_byte_lengths_of_a_sentencepiece_tokenizer(tmp_path) -> None:
     token_ids = tokenizer.encode("hi 你")
     assert tokenizer.convert_tokens_to_ids("<0xE4>") in token_ids
     assert tokenizer.token_byte_lengths[token_ids].sum().item() == len(" hi 你".encode("utf-8"))
+
+
+class _SlowTokenizer(PreTrainedTokenizer):
+    """a slow (Python) tokenizer like the ones loaded with remote code, its tokens are bytes (tiktoken style) or
+    byte-level characters (GPT-2 style, with a byte decoder)"""
+
+    def __init__(self, tokens: list[bytes | str], byte_decoder: dict | None = None, **kwargs) -> None:
+        self.vocab = {token: token_id for token_id, token in enumerate(tokens)}
+        self.tokens = tokens
+        if byte_decoder is not None:
+            self.byte_decoder = byte_decoder
+        super().__init__(**kwargs)
+
+    @property
+    def vocab_size(self) -> int:
+        return len(self.tokens)
+
+    def get_vocab(self) -> dict:
+        return {str(token): token_id for token, token_id in self.vocab.items()} | self.added_tokens_encoder
+
+    def _tokenize(self, text: str) -> list:
+        return list(text)
+
+    def _convert_token_to_id(self, token) -> int:
+        return self.vocab.get(token, 0)
+
+    def _convert_id_to_token(self, index: int):
+        return self.tokens[index]
+
+
+def _build_with(monkeypatch, tokenizer: PreTrainedTokenizer) -> Tokenizer:
+    monkeypatch.setattr(trainstation.tokenizer.AutoTokenizer, "from_pretrained", lambda *args, **kwargs: tokenizer)
+    return Tokenizer.Config(name="slow", trust_remote_code=True)()
+
+
+def test_token_byte_lengths_of_a_slow_tokenizer_with_byte_tokens(monkeypatch) -> None:
+    tokenizer = _build_with(monkeypatch, _SlowTokenizer([b"h", b"\xc3", b"\xa9", b" w"], eos_token="<eos>"))
+
+    # the raw bytes of every token, the EOS token has none
+    assert tokenizer.token_byte_lengths.tolist() == [1, 1, 1, 2, 0]
+
+
+def test_token_byte_lengths_of_a_slow_byte_level_tokenizer(monkeypatch) -> None:
+    # é is stored as Ã© and the space of " w" as Ġ, every character is a byte
+    tokenizer = _build_with(
+        monkeypatch, _SlowTokenizer(["h", "Ã©", "Ġw"], byte_decoder={"Ã": 0xC3, "©": 0xA9}, eos_token="<eos>")
+    )
+
+    assert tokenizer.token_byte_lengths.tolist() == [1, 2, 2, 0]
+
+
+def test_token_byte_lengths_are_computed_when_first_used(monkeypatch) -> None:
+    tokenizer = _build_with(monkeypatch, _SlowTokenizer([b"h"]))
+
+    # tokenizing (preprocessing, FIM) never needs them
+    assert "token_byte_lengths" not in vars(tokenizer)
+    assert tokenizer.token_byte_lengths.tolist() == [1]
+    assert "token_byte_lengths" in vars(tokenizer)
