@@ -141,7 +141,7 @@ def _get_appropriate_dtype_for_range(max_value: int) -> np.dtype:
 
 
 def build(
-    blend: list[str] | None,
+    blend: list[str],
     index_split: Split,
     num_samples: int,
     sequence_length: int,
@@ -156,12 +156,12 @@ def build(
     """Build a dataset from a blend of whole MMapIndexedDatasets
 
     Args:
-        blend (list[str] | None): The blend, see `_get_blend_from_list`, or None for no dataset
+        blend (list[str]): The blend, see `_get_blend_from_list`
         index_split (Split): Whether this is the train, validation or test dataset
         num_samples (int): The number of samples to draw from the blend
 
     Returns:
-        BlendedDataset | ConcatenatedDataset | GPTDataset | None: The dataset, or None without a blend
+        BlendedDataset | ConcatenatedDataset | GPTDataset | None: The dataset, None on the ranks that don't build it
     """
 
     dataset_kwargs = dict(
@@ -176,161 +176,46 @@ def build(
         node_uses_local_storage=node_uses_local_storage,
     )
 
-    blended_datasets = []
+    prefix_per_dataset, weight_per_dataset = _get_blend_from_list(blend)
 
-    if blend is not None:
-        split_vector = parse_and_normalize_split(split)
-        log_rank_0(logging.INFO, f"Let split_vector = {split_vector}")
+    # Blend consists of a single prefix
+    if len(prefix_per_dataset) == 1:
+        return _build_megatron_dataset(prefix_per_dataset[0], num_samples=num_samples, **dataset_kwargs)
 
-        prefix_per_dataset, weight_per_dataset = _get_blend_from_list(blend)
+    # Blend consists of multiple prefixes; when no weights were provided, the datasets are
+    # concatenated (each contributing samples proportional to its own size) rather than
+    # weighted and randomly interleaved
+    is_concatenated = weight_per_dataset is None
+    if is_concatenated:
+        weight_per_dataset = _get_num_samples_per_prefix(prefix_per_dataset, node_uses_local_storage, path_to_cache)
 
-        # Blend consists of a single prefix
-        if len(prefix_per_dataset) == 1:
-            return _build_megatron_dataset_splits(
-                prefix_per_dataset[0],
-                split_vector,
-                sizes,
-                node_uses_local_storage=node_uses_local_storage,
-                **dataset_kwargs,
-            )
+    weight_per_dataset = normalize(weight_per_dataset)
+    sizes_per_dataset = _get_sizes_for_blend(weight_per_dataset, num_samples)
 
-        # Blend consists of multiple prefixes; when no weights were provided, the datasets are
-        # concatenated (each contributing samples proportional to its own size) rather than
-        # weighted and randomly interleaved
-        is_concatenated = weight_per_dataset is None
-        if is_concatenated:
-            weight_per_dataset = _get_num_samples_per_prefix(
-                prefix_per_dataset, node_uses_local_storage, path_to_cache
-            )
+    megatron_datasets = [
+        _build_megatron_dataset(prefix, num_samples=size, **dataset_kwargs)
+        for prefix, size in zip(prefix_per_dataset, sizes_per_dataset)
+    ]
 
-        weight_per_dataset = normalize(weight_per_dataset)
-        sizes_per_dataset = _get_sizes_for_blend(weight_per_dataset, sizes)
+    if is_concatenated:
+        return _build_generic_dataset(
+            ConcatenatedDataset, node_uses_local_storage=node_uses_local_storage, datasets=megatron_datasets
+        )
 
-        # Sum over all contributing datasets, per split
-        size_per_split = list(map(sum, zip(*sizes_per_dataset)))
-        megatron_datasets = [[] for _ in range(len(Split))]
-
-        for i in range(len(prefix_per_dataset)):
-            megatron_datasets_split = _build_megatron_dataset_splits(
-                prefix_per_dataset[i],
-                split_vector,
-                sizes_per_dataset[i],
-                node_uses_local_storage=node_uses_local_storage,
-                **dataset_kwargs,
-            )
-
-            for j in range(len(megatron_datasets_split)):
-                megatron_datasets[j].append(megatron_datasets_split[j])
-
-        for i in range(len(megatron_datasets)):
-            is_none = map(lambda _: _ is None, megatron_datasets[i])
-
-            if split_vector[i] == 0.0:
-                assert all(is_none)
-                blended_datasets.append(None)
-            elif is_concatenated:
-                assert all(is_none) or not any(is_none)
-                blended_datasets.append(
-                    _build_generic_dataset(
-                        ConcatenatedDataset,
-                        node_uses_local_storage=node_uses_local_storage,
-                        datasets=megatron_datasets[i],
-                    )
-                )
-            else:
-                assert all(is_none) or not any(is_none)
-                blended_datasets.append(
-                    _build_generic_dataset(
-                        BlendedDataset,
-                        node_uses_local_storage=node_uses_local_storage,
-                        datasets=megatron_datasets[i],
-                        weights=weight_per_dataset,
-                        size=size_per_split[i],
-                        path_to_cache=path_to_cache,
-                    )
-                )
-    else:
-        for i in range(len(Split)):
-            split_blend = blend_per_split[i]
-
-            # Blend is not provided
-            if not split_blend:
-                blended_datasets.append(None)
-                continue
-
-            split_spoof = [0.0] * len(Split)
-            split_spoof[i] = 1.0
-            sizes_spoof = [0] * len(Split)
-            sizes_spoof[i] = sizes[i]
-
-            prefix_per_dataset, weight_per_dataset = _get_blend_from_list(split_blend)
-
-            # Blend consists of a sigle prefix
-            if len(prefix_per_dataset) == 1:
-                blended_datasets.append(
-                    _build_megatron_dataset_splits(
-                        prefix_per_dataset[0],
-                        split_spoof,
-                        sizes_spoof,
-                        node_uses_local_storage=node_uses_local_storage,
-                        **dataset_kwargs,
-                    )[i]
-                )
-
-            # Blend consists of multiple prefixes; when no weights were provided, the datasets are
-            # concatenated (each contributing samples proportional to its own size) rather than
-            # weighted and randomly interleaved
-            else:
-                is_concatenated = weight_per_dataset is None
-                if is_concatenated:
-                    weight_per_dataset = _get_num_samples_per_prefix(
-                        prefix_per_dataset, node_uses_local_storage, path_to_cache
-                    )
-
-                weight_per_dataset = normalize(weight_per_dataset)
-                sizes_per_dataset = _get_sizes_for_blend(weight_per_dataset, sizes_spoof)
-
-                size_per_split = list(map(sum, zip(*sizes_per_dataset)))
-                megatron_datasets = []
-
-                for j in range(len(prefix_per_dataset)):
-                    megatron_datasets.append(
-                        _build_megatron_dataset_splits(
-                            prefix_per_dataset[j],
-                            split_spoof,
-                            sizes_per_dataset[j],
-                            node_uses_local_storage=node_uses_local_storage,
-                            **dataset_kwargs,
-                        )[i]
-                    )
-
-                if is_concatenated:
-                    blended_datasets.append(
-                        _build_generic_dataset(
-                            ConcatenatedDataset,
-                            node_uses_local_storage=node_uses_local_storage,
-                            datasets=megatron_datasets,
-                        )
-                    )
-                else:
-                    blended_datasets.append(
-                        _build_generic_dataset(
-                            BlendedDataset,
-                            node_uses_local_storage=node_uses_local_storage,
-                            datasets=megatron_datasets,
-                            weights=weight_per_dataset,
-                            size=size_per_split[i],
-                            path_to_cache=path_to_cache,
-                        )
-                    )
-
-    return blended_datasets
+    return _build_generic_dataset(
+        BlendedDataset,
+        node_uses_local_storage=node_uses_local_storage,
+        datasets=megatron_datasets,
+        weights=weight_per_dataset,
+        size=sum(sizes_per_dataset),
+        path_to_cache=path_to_cache,
+    )
 
 
 def _build_megatron_dataset(
     path_prefix: str,
-    split: list[float],
-    sizes: list[int],
+    index_split: Split,
+    num_samples: int,
     node_uses_local_storage: bool,
     sequence_length: int,
     name: str | None,
@@ -357,47 +242,30 @@ def _build_megatron_dataset(
         indexed_dataset = MMapIndexedDataset(path_prefix, GPTDataset.is_multimodal(), idx_path=idx_path)
 
         if GPTDataset.is_split_by_sequence():
-            split_idx_bounds = _get_split_indices(split, indexed_dataset.sequence_lengths.shape[0])
+            num_elements = indexed_dataset.sequence_lengths.shape[0]
         else:
-            split_idx_bounds = _get_split_indices(split, indexed_dataset.document_indices.shape[0] - 1)
+            num_elements = indexed_dataset.document_indices.shape[0] - 1
 
-        split_indices = [
-            np.arange(
-                start=split_idx_bounds[i],
-                stop=split_idx_bounds[i + 1],
-                step=1,
-                dtype=_get_appropriate_dtype_for_range(split_idx_bounds),
-            )
-            for i, _ in enumerate(Split)
-        ]
+        indexed_indices = np.arange(num_elements, dtype=_get_appropriate_dtype_for_range(num_elements))
     else:
         indexed_dataset = None
-        split_indices = [None for _ in Split]
+        indexed_indices = None
 
-    megatron_datasets = []
-    for i, _split in enumerate(Split):
-        megatron_datasets.append(
-            None
-            if split[i] == 0.0
-            else _build_generic_dataset(
-                GPTDataset,
-                node_uses_local_storage=node_uses_local_storage,
-                indexed_dataset=indexed_dataset,
-                indexed_indices=split_indices[i],
-                num_samples=sizes[i],
-                index_split=_split,
-                tokenizer=tokenizer,
-                sequence_length=sequence_length,
-                name=name,
-                split=split_str,
-                path_to_cache=path_to_cache,
-                fim_rate=fim_rate,
-                fim_spm_rate=fim_spm_rate,
-                random_seed=random_seed,
-            )
-        )
-
-    return megatron_datasets
+    return _build_generic_dataset(
+        GPTDataset,
+        node_uses_local_storage=node_uses_local_storage,
+        indexed_dataset=indexed_dataset,
+        indexed_indices=indexed_indices,
+        num_samples=num_samples,
+        index_split=index_split,
+        tokenizer=tokenizer,
+        sequence_length=sequence_length,
+        name=name,
+        path_to_cache=path_to_cache,
+        fim_rate=fim_rate,
+        fim_spm_rate=fim_spm_rate,
+        random_seed=random_seed,
+    )
 
 
 def _build_generic_dataset(

@@ -152,8 +152,6 @@ def test_build_reads_all_of_its_own_blend(monkeypatch: pytest.MonkeyPatch) -> No
         train_dataset = build([prefix1], index_split=Split.train, num_samples=50, **kwargs)
         val_dataset = build([prefix2], index_split=Split.valid, num_samples=10, **kwargs)
 
-        assert build(None, index_split=Split.test, num_samples=10, **kwargs) is None
-
         # each split reads all of its own dataset
         assert isinstance(train_dataset, GPTDataset)
         assert train_dataset.indexed_dataset.path_prefix == prefix1

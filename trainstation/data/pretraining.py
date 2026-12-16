@@ -104,14 +104,19 @@ def get_pretraining_dataloaders(
     )
 
     train_ds = build(
-        class_args.get("train_data_path"), index_split=Split.train, num_samples=train_samples, **dataset_kwargs
+        class_args["train_data_path"], index_split=Split.train, num_samples=train_samples, **dataset_kwargs
     )
 
-    val_ds = build(class_args.get("val_data_path"), index_split=Split.valid, num_samples=val_samples, **dataset_kwargs)
+    # the validation and test datasets are optional
+    val_ds = None
+    if "val_data_path" in class_args:
+        val_ds = build(class_args["val_data_path"], index_split=Split.valid, num_samples=val_samples, **dataset_kwargs)
 
-    test_ds = build(
-        class_args.get("test_data_path"), index_split=Split.test, num_samples=test_samples, **dataset_kwargs
-    )
+    test_ds = None
+    if "test_data_path" in class_args:
+        test_ds = build(
+            class_args["test_data_path"], index_split=Split.test, num_samples=test_samples, **dataset_kwargs
+        )
 
     val_ds = [val_ds]
     test_ds = [test_ds]
