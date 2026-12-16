@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import functools
 import logging
-from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
@@ -18,43 +17,16 @@ from triton.runtime import _allocation
 from triton.runtime.errors import OutOfResources
 from triton.tools.tensor_descriptor import TensorDescriptor
 
+from trainstation.modeling_utils.mlp_blocks.scattermoe.config import (
+    LONG_SEGMENT_ROWS,
+    gemm_target,
+    k_config,
+    m_config,
+    m_tile_rows,
+)
+
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class _Features:
-    tma: bool
-    tma_gather: bool
-    warp_specialize: bool
-    num_sms: int
-    arch: str
-
-
-@functools.cache
-def _features(device_index: int) -> _Features:
-    props = torch.cuda.get_device_properties(device_index)
-    num_sms = props.multi_processor_count
-
-    if torch.version.hip is not None:
-        return _Features(tma=False, tma_gather=False, warp_specialize=False, num_sms=num_sms, arch="amd")
-    if props.major == 10:
-        return _Features(tma=True, tma_gather=True, warp_specialize=True, num_sms=num_sms, arch="sm100")
-    if props.major == 9:
-        return _Features(tma=True, tma_gather=False, warp_specialize=True, num_sms=num_sms, arch="sm90")
-
-    return _Features(tma=False, tma_gather=False, warp_specialize=False, num_sms=num_sms, arch="other")
-
-
-def _pointer_loads(features: _Features) -> _Features:
-    return replace(features, tma=False, tma_gather=False, warp_specialize=False)
-
-
-def _dtype_features(features: _Features, dtype: torch.dtype) -> _Features:
-    if dtype == torch.float32:
-        return replace(_pointer_loads(features), arch="fp32")
-
-    return features
 
 
 def _input_precision(dtype: torch.dtype) -> str:
@@ -64,71 +36,32 @@ def _input_precision(dtype: torch.dtype) -> str:
     return "ieee"
 
 
-@dataclass(frozen=True)
-class _MConfig:
-    block_m: int
-    block_n: int
-    block_k: int
-    epilogue_subtile: int
-    num_warps: int
-    num_stages: int
+def _use_tma(preset: str, a: torch.Tensor, b: torch.Tensor) -> bool:
+    if preset not in ("sm100", "sm90"):
+        return False
+    # the strides are aligned (D and F are multiples of 8), the base of a view may not be
+    if a.data_ptr() % 16 or b.data_ptr() % 16:
+        _warn_pointer_loads()
+        return False
+    return True
 
 
-@dataclass(frozen=True)
-class _KConfig:
-    block_p: int
-    block_q: int
-    block_m: int
-    num_warps: int
-    num_stages: int
+@functools.cache
+def _warn_pointer_loads() -> None:
+    logger.warning("ScatterMoE: GEMM input is not 16-byte aligned, using pointer loads instead of TMA (slower)")
 
-
-# fixed configs, no autotuning: the same bits on every rank and run
-# TODO tune sm90 on H100
-_M_CONFIGS = {
-    "sm100": {
-        "gate_up": _MConfig(128, 256, 64, 8, 8, 4),
-        "down": _MConfig(128, 256, 64, 2, 8, 4),
-        "dh": _MConfig(128, 128, 64, 8, 8, 4),
-        "dx": _MConfig(128, 256, 64, 2, 8, 4),
-    },
-    "sm90": {
-        "gate_up": _MConfig(128, 256, 64, 1, 8, 3),
-        "down": _MConfig(128, 256, 64, 1, 8, 3),
-        "dh": _MConfig(128, 128, 64, 8, 8, 3),
-        "dx": _MConfig(128, 256, 64, 1, 8, 3),
-    },
-    "amd": {
-        "gate_up": _MConfig(256, 128, 32, 1, 8, 3),
-        "down": _MConfig(256, 128, 32, 1, 8, 3),
-        "dh": _MConfig(256, 128, 32, 8, 8, 3),
-        "dx": _MConfig(128, 256, 32, 1, 8, 3),
-    },
-    "other": dict.fromkeys(("gate_up", "down", "dh", "dx"), _MConfig(128, 128, 64, 1, 8, 2)),
-    "fp32": dict.fromkeys(("gate_up", "down", "dh", "dx"), _MConfig(64, 64, 32, 1, 4, 3)),
-}
-_K_CONFIGS = {
-    "sm100": {"dw_down": _KConfig(128, 256, 64, 4, 3), "dw_up": _KConfig(256, 128, 64, 4, 3)},
-    "sm90": dict.fromkeys(("dw_down", "dw_up"), _KConfig(128, 128, 64, 8, 3)),
-    "amd": {"dw_down": _KConfig(128, 256, 32, 4, 2), "dw_up": _KConfig(128, 256, 32, 4, 3)},
-    "other": dict.fromkeys(("dw_down", "dw_up"), _KConfig(128, 128, 64, 8, 2)),
-    "fp32": dict.fromkeys(("dw_down", "dw_up"), _KConfig(64, 64, 32, 4, 2)),
-}
-_LONG_SEGMENT_ROWS = 1024
-_K_CONFIGS_LONG_SEGMENTS = {
-    "sm100": {"dw_down": _KConfig(128, 256, 128, 8, 2), "dw_up": _KConfig(256, 128, 128, 8, 2)},
-}
 
 # a launch that runs out of shared memory retries with fewer stages
 _REDUCED_NUM_STAGES: dict[tuple, int] = {}
 
 
-def _launch(kernel, grid: tuple[int], key: tuple, num_stages: int, args: tuple, kwargs: dict[str, Any]) -> None:
+def _launch(kernel, grid: tuple[int], num_stages: int, args: tuple, meta: dict[str, Any]) -> None:
+    key = (kernel, *meta.values())
     num_stages = _REDUCED_NUM_STAGES.get(key, num_stages)
 
     while True:
         try:
-            kernel[grid](*args, **kwargs, num_stages=num_stages)
+            kernel[grid](*args, **meta, num_stages=num_stages)
             return
         except OutOfResources:
             if num_stages <= 2:
@@ -137,67 +70,12 @@ def _launch(kernel, grid: tuple[int], key: tuple, num_stages: int, args: tuple, 
             num_stages -= 1
             _REDUCED_NUM_STAGES[key] = num_stages
             logger.warning(
-                f"ScatterMoE: {kernel.__name__} {key} exceeds GPU resources, retrying with {num_stages} stages"
+                f"ScatterMoE: {kernel.__name__} {meta} exceeds GPU resources, retrying with {num_stages} stages"
             )
 
 
 def _descriptor_workspace(size: int, alignment: int, stream: int | None) -> torch.Tensor:
     return torch.empty(size, dtype=torch.int8, device="cuda")
-
-
-def _clamp_block(block: int, size: int, minimum: int) -> int:
-    return min(block, max(minimum, triton.next_power_of_2(size)))
-
-
-@functools.cache
-def _m_launch_config(arch: str, role: str, N: int, K: int) -> _MConfig:
-    config = _M_CONFIGS[arch][role]
-    block_n = _clamp_block(config.block_n, N, 32)
-
-    return _MConfig(
-        block_m=config.block_m,
-        block_n=block_n,
-        block_k=_clamp_block(config.block_k, K, 16),
-        epilogue_subtile=min(config.epilogue_subtile, block_n // 16),
-        num_warps=config.num_warps,
-        num_stages=config.num_stages,
-    )
-
-
-def _padded(size: int, block: int) -> int:
-    return triton.cdiv(size, block) * block
-
-
-@functools.cache
-def _k_launch_config(arch: str, role: str, P: int, Q: int, long_segments: bool) -> _KConfig:
-    configs = _K_CONFIGS_LONG_SEGMENTS if long_segments else _K_CONFIGS
-    config = configs.get(arch, _K_CONFIGS[arch])[role]
-    block_p = _clamp_block(config.block_p, P, 32)
-    block_q = _clamp_block(config.block_q, Q, 32)
-
-    if arch == "sm100" and _padded(P, block_q) * _padded(Q, block_p) < _padded(P, block_p) * _padded(Q, block_q):
-        block_p, block_q = block_q, block_p
-
-    return _KConfig(
-        block_p=block_p,
-        block_q=block_q,
-        block_m=config.block_m,
-        num_warps=config.num_warps,
-        num_stages=config.num_stages,
-    )
-
-
-# TMA needs 16-byte aligned bases and strides
-_TMA_ALIGNMENT = 16
-
-
-def _tma_aligned(*tensors: torch.Tensor) -> bool:
-    return all(t.data_ptr() % _TMA_ALIGNMENT == 0 for t in tensors)
-
-
-@functools.cache
-def _warn_pointer_loads(reason: str) -> None:
-    logger.warning(f"ScatterMoE: {reason}, the grouped GEMMs that read them use pointer loads instead of TMA (slower)")
 
 
 @triton.jit
@@ -227,22 +105,8 @@ def _m_tile_table_kernel(
         tl.store(entry + 2, tl.full((BLOCK_T,), end, tl.int32), mask=mask)
 
 
-def m_tile_rows(role: str, device_index: int, dtype: torch.dtype) -> int:
-    """BLOCK_M of the varlen-M GEMM `role` on this device"""
-    return _M_CONFIGS[_dtype_features(_features(device_index), dtype).arch][role].block_m
-
-
-def m_tile_cols(role: str, a: torch.Tensor, N: int, K: int, features: _Features | None = None) -> int:
-    """BLOCK_N of the varlen-M GEMM `role` with the operand `a`"""
-    features = _dtype_features(_features(a.device.index) if features is None else features, a.dtype)
-    return _m_launch_config(features.arch, role, N, K).block_n
-
-
-def m_tile_table_size(num_rows: int, num_experts: int, block_m: int) -> int:
-    return 1 + 3 * (triton.cdiv(num_rows, block_m) + num_experts)
-
-
-def m_tile_table(expert_offsets: torch.Tensor, table: torch.Tensor, block_m: int) -> None:
+@torch.library.custom_op("trainstation::scattermoe_m_tile_table", mutates_args={"table"})
+def _m_tile_table(expert_offsets: torch.Tensor, table: torch.Tensor, block_m: int) -> None:
     """M tiles of `block_m` rows within one expert: `table[0]` is the tile count, tile `t` is (expert, first row, row
     end) at `table[1 + 3 * t : 4 + 3 * t]`"""
 
@@ -250,6 +114,20 @@ def m_tile_table(expert_offsets: torch.Tensor, table: torch.Tensor, block_m: int
     _m_tile_table_kernel[(E,)](
         expert_offsets, table, E=E, E_POW2=triton.next_power_of_2(E), BLOCK_M=block_m, BLOCK_T=64, num_warps=1
     )
+
+
+def m_tile_tables(expert_offsets: torch.Tensor, num_rows: int, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+    """the M tile table of every role, roles with the same BLOCK_M share one"""
+
+    device = expert_offsets.device
+    num_experts = expert_offsets.numel() - 1
+    rows_by_role = m_tile_rows(device.index, dtype)
+    tables = {}
+    for rows in set(rows_by_role.values()):
+        size = 1 + 3 * (triton.cdiv(num_rows, rows) + num_experts)
+        tables[rows] = torch.empty(size, dtype=torch.int32, device=device)
+        _m_tile_table(expert_offsets, tables[rows], rows)
+    return {role: tables[rows] for role, rows in rows_by_role.items()}
 
 
 @triton.jit
@@ -549,31 +427,23 @@ def grouped_gemm_m(
     role: str,
     epilogue: triton.JITFunction,
     epilogue_args: tuple,
-    features: _Features | None = None,
 ) -> None:
     """`a[a_idx[r]] @ W[e]^T` (`b_nk`) or `a[a_idx[r]] @ W[e]` for the rows `r` of expert `e`, without `a_idx` `a` is
     already grouped. `epilogue(acc, n_block, offs_m, m_mask, epilogue_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)`
     writes every tile (see `store_epilogue`)."""
 
-    if features is None:
-        features = _features(a.device.index)
-
-    features = _dtype_features(features, a.dtype)
-
-    if features.tma and not _tma_aligned(a, w):
-        _warn_pointer_loads("an input or weight is not 16-byte aligned")
-        features = _pointer_loads(features)
-
+    preset, num_sms = gemm_target(a.device.index, a.dtype)
+    tma = _use_tma(preset, a, w)
     E, R, C = w.shape
     N, K = (R, C) if b_nk else (C, R)
     M = a.size(0) if a_idx is None else a_idx.numel()
-    config = _m_launch_config(features.arch, role, N, K)
+    config = m_config(preset, role, N, K)
     gather_a = a_idx is not None
-    tma_gather = gather_a and features.tma_gather
-    persistent = features.warp_specialize and (tma_gather or not gather_a)
+    tma_gather = tma and gather_a and preset == "sm100"
+    persistent = tma and (not gather_a or tma_gather)
     block_m, block_n, block_k = config.block_m, config.block_n, config.block_k
 
-    if features.tma:
+    if tma:
         a_desc = TensorDescriptor.from_tensor(a, [1, block_k] if gather_a else [block_m, block_k])
         if b_nk:
             w_desc = TensorDescriptor.from_tensor(w.view(E * R, C), [block_n, block_k])
@@ -583,18 +453,18 @@ def grouped_gemm_m(
         a_desc, w_desc = a, w
 
     num_tiles = (triton.cdiv(M, block_m) + E) * triton.cdiv(N, block_n)
-    grid = (min(num_tiles, features.num_sms) if persistent else num_tiles,)
+    grid = (min(num_tiles, num_sms) if persistent else num_tiles,)
     meta = dict(
         N=N,
         K=K,
         GATHER_A=gather_a,
-        TMA=features.tma,
+        TMA=tma,
         TMA_GATHER=tma_gather,
         B_NK=b_nk,
         EPILOGUE=epilogue,
         INPUT_PRECISION=_input_precision(a.dtype),
         PERSISTENT=persistent,
-        NUM_SMS=features.num_sms,
+        NUM_SMS=num_sms,
         BLOCK_M=block_m,
         BLOCK_N=block_n,
         BLOCK_K=block_k,
@@ -605,7 +475,6 @@ def grouped_gemm_m(
     _launch(
         _grouped_gemm_m_kernel,
         grid,
-        tuple(meta.values()),
         config.num_stages,
         (
             a_desc,
@@ -824,32 +693,20 @@ def grouped_gemm_k(
     l: torch.Tensor,
     r: torch.Tensor,
     expert_offsets: torch.Tensor,
+    idx: torch.Tensor,
     *,
-    l_idx: torch.Tensor | None,
-    r_idx: torch.Tensor | None,
+    gather_l: bool,
     dw: torch.Tensor,
     role: str,
-    features: _Features | None = None,
 ) -> None:
-    """`dw[e] = L_e^T @ R_e` over the rows of expert `e`, one of `l` and `r` is gathered"""
+    """`dw[e] = L_e^T @ R_e` over the rows of expert `e`, `l` (`gather_l`) or `r` is gathered with `idx`"""
 
-    assert (l_idx is None) != (r_idx is None), "exactly one operand is gathered"
-
-    if features is None:
-        features = _features(l.device.index)
-
-    features = _dtype_features(features, l.dtype)
-
-    if features.tma and not _tma_aligned(l, r):
-        _warn_pointer_loads("an input or upstream gradient is not 16-byte aligned")
-        features = _pointer_loads(features)
-
-    gather_l = l_idx is not None
+    preset, num_sms = gemm_target(l.device.index, l.dtype)
+    tma = _use_tma(preset, l, r)
     E, P, Q = dw.shape
     num_rows = (r if gather_l else l).size(0)
-    config = _k_launch_config(features.arch, role, P, Q, num_rows >= _LONG_SEGMENT_ROWS * E)
-    tma_gather = features.tma_gather
-    persistent = features.warp_specialize and tma_gather
+    config = k_config(preset, role, P, Q, long_segments=num_rows >= LONG_SEGMENT_ROWS * E)
+    tma_gather = tma and preset == "sm100"
     block_m, block_p, block_q = config.block_m, config.block_p, config.block_q
 
     if tma_gather:
@@ -858,32 +715,30 @@ def grouped_gemm_k(
     else:
         l_desc, r_desc = l, r
 
-    # only for this launch: the caller's allocator stays
-    allocator = _allocation._allocator.set(_descriptor_workspace) if features.tma else None
-
     num_tiles = E * triton.cdiv(P, block_p) * triton.cdiv(Q, block_q)
-    grid = (min(num_tiles, features.num_sms) if persistent else num_tiles,)
+    grid = (min(num_tiles, num_sms) if tma_gather else num_tiles,)
     meta = dict(
         P=P,
         Q=Q,
         E=E,
         GATHER_L=gather_l,
         TMA_GATHER=tma_gather,
-        EXPERT_DESC=features.tma,
+        EXPERT_DESC=tma,
         INPUT_PRECISION=_input_precision(l.dtype),
-        PERSISTENT=persistent,
-        NUM_SMS=features.num_sms,
+        PERSISTENT=tma_gather,
+        NUM_SMS=num_sms,
         BLOCK_P=block_p,
         BLOCK_Q=block_q,
         BLOCK_M=block_m,
         num_warps=config.num_warps,
     )
 
+    # only for this launch: the caller's allocator stays
+    allocator = _allocation._allocator.set(_descriptor_workspace) if tma else None
     try:
         _launch(
             _grouped_gemm_k_kernel,
             grid,
-            tuple(meta.values()),
             config.num_stages,
             (
                 l_desc,
@@ -892,7 +747,7 @@ def grouped_gemm_k(
                 r_desc,
                 r,
                 r.stride(0),
-                l_idx if gather_l else r_idx,
+                idx,
                 dw,
                 expert_offsets,
             ),

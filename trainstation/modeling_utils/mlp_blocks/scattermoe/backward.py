@@ -7,11 +7,11 @@ import torch
 import triton
 import triton.language as tl
 
+from trainstation.modeling_utils.mlp_blocks.scattermoe.config import m_tile_cols
 from trainstation.modeling_utils.mlp_blocks.scattermoe.grouped_gemm import (
     column_parts,
     grouped_gemm_k,
     grouped_gemm_m,
-    m_tile_cols,
     store_epilogue,
 )
 
@@ -97,6 +97,7 @@ def _swiglu_backward_epilogue(
     tl.store(ds_ptr + flat.to(tl.int64) * NUM_N + n_block, ds, mask=m_mask)
 
 
+@torch.library.custom_op("trainstation::scattermoe_down_projection_backward", mutates_args={"dh", "sa", "ds"})
 def down_projection_backward(
     grad_output: torch.Tensor,
     down_weight: torch.Tensor,
@@ -142,6 +143,7 @@ def down_projection_backward(
     torch.sum(ds_partials, dim=1, out=ds)
 
 
+@torch.library.custom_op("trainstation::scattermoe_up_projection_backward", mutates_args={"dx"})
 def up_projection_backward(
     dh: torch.Tensor, up_weight: torch.Tensor, tile_table: torch.Tensor, dx: torch.Tensor
 ) -> None:
@@ -159,17 +161,19 @@ def up_projection_backward(
     )
 
 
+@torch.library.custom_op("trainstation::scattermoe_down_weight_gradient", mutates_args={"dw"})
 def down_weight_gradient(
     grad_output: torch.Tensor, sa: torch.Tensor, expert_offsets: torch.Tensor, x_idx: torch.Tensor, dw: torch.Tensor
 ) -> None:
     """`dw[e] = grad_output[x_idx[rows of e]]^T @ sa[rows of e]`"""
 
-    grouped_gemm_k(grad_output, sa, expert_offsets, l_idx=x_idx, r_idx=None, dw=dw, role="dw_down")
+    grouped_gemm_k(grad_output, sa, expert_offsets, x_idx, gather_l=True, dw=dw, role="dw_down")
 
 
+@torch.library.custom_op("trainstation::scattermoe_up_weight_gradient", mutates_args={"dw"})
 def up_weight_gradient(
     dh: torch.Tensor, x: torch.Tensor, expert_offsets: torch.Tensor, x_idx: torch.Tensor, dw: torch.Tensor
 ) -> None:
     """`dw[e] = dh[rows of e]^T @ x[x_idx[rows of e]]`"""
 
-    grouped_gemm_k(dh, x, expert_offsets, l_idx=None, r_idx=x_idx, dw=dw, role="dw_up")
+    grouped_gemm_k(dh, x, expert_offsets, x_idx, gather_l=False, dw=dw, role="dw_up")

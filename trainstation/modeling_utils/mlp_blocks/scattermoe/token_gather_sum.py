@@ -46,6 +46,7 @@ def _token_gather_sum_kernel(
     )
 
 
+@torch.library.custom_op("trainstation::scattermoe_token_gather_sum", mutates_args={"out"})
 def token_gather_sum(
     y: torch.Tensor,
     weights: torch.Tensor | None,

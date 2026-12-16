@@ -47,6 +47,7 @@ def _swiglu_epilogue(
     column_parts(acc, n_block * BLOCK_N, _swiglu_part, part_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
 
 
+@torch.library.custom_op("trainstation::scattermoe_up_projection", mutates_args={"act", "h"})
 def up_projection(
     x: torch.Tensor,
     up_weight: torch.Tensor,
@@ -70,6 +71,7 @@ def up_projection(
     )
 
 
+@torch.library.custom_op("trainstation::scattermoe_down_projection", mutates_args={"y"})
 def down_projection(act: torch.Tensor, down_weight: torch.Tensor, tile_table: torch.Tensor, y: torch.Tensor) -> None:
     """`y[r] = act[r] @ down_weight[e]^T` for the rows `r` of expert `e`"""
 

@@ -98,8 +98,9 @@ def _scatter_kernel(
     tl.store(rev_ptr + src, dst, mask=valid)
 
 
-def routing_metadata(
-    topk_expert_ids: torch.Tensor,
+@torch.library.custom_op("trainstation::scattermoe_routing", mutates_args={"expert_offsets", "x_idx", "s_idx", "rev"})
+def _routing(
+    selected_experts: torch.Tensor,
     expert_offsets: torch.Tensor,
     x_idx: torch.Tensor,
     s_idx: torch.Tensor,
@@ -108,19 +109,19 @@ def routing_metadata(
     """stable sort of the flat slots `t * K + k` by expert: `expert_offsets` `(E + 1,)`, `x_idx` (grouped row -> token),
     `s_idx` (grouped row -> slot) and `rev` (slot -> grouped row)"""
 
-    M = topk_expert_ids.numel()
+    M = selected_experts.numel()
     E = expert_offsets.numel() - 1
     if M == 0:
         expert_offsets.zero_()
         return
-    K = topk_expert_ids.size(1)
+    K = selected_experts.size(1)
     e_pow2 = triton.next_power_of_2(E)
     block = 256 if E <= 512 else 512
     num_blocks = triton.cdiv(M, block)
     counts = torch.empty(E, num_blocks, dtype=torch.int32, device=x_idx.device)
     totals = torch.empty(E, dtype=torch.int32, device=x_idx.device)
     _block_counts_kernel[(num_blocks,)](
-        topk_expert_ids,
+        selected_experts,
         counts,
         M,
         num_blocks,
@@ -137,7 +138,7 @@ def routing_metadata(
         num_warps=4,
     )
     _scatter_kernel[(num_blocks,)](
-        topk_expert_ids,
+        selected_experts,
         counts,
         totals,
         expert_offsets,
@@ -152,3 +153,14 @@ def routing_metadata(
         BLOCK=block,
         num_warps=4,
     )
+
+
+def routing_metadata(
+    selected_experts: torch.Tensor, num_experts: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    device = selected_experts.device
+    num_slots = selected_experts.numel()
+    expert_offsets = torch.empty(num_experts + 1, dtype=torch.int32, device=device)
+    x_idx, s_idx, rev = (torch.empty(num_slots, dtype=torch.int32, device=device) for _ in range(3))
+    _routing(selected_experts, expert_offsets, x_idx, s_idx, rev)
+    return expert_offsets, x_idx, s_idx, rev
