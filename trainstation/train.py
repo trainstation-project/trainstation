@@ -546,8 +546,7 @@ def main() -> None:
         extra_lr_scheduler_args=args.lr_scheduler_args.extra_lr_scheduler_args,
     )
 
-    # the MLP doesn't need a tokenizer, it is only used for FIM
-    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer=None)
+    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args)
 
     starting_iteration = 0
     metadata = {}
