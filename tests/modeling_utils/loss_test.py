@@ -7,8 +7,10 @@ import torch.nn.functional as F
 from trainstation.modeling_utils import (
     IGNORE_INDEX,
     get_autoregressive_language_modeling_loss,
+    get_bits_per_byte,
     get_global_num_tokens,
     get_input_ids_and_labels,
+    get_num_bytes,
 )
 from trainstation.parallel import ProcessGroupManager
 
@@ -157,3 +159,18 @@ def test_uniform_logits_give_log_vocab_size_loss() -> None:
     )
 
     assert loss.item() == pytest.approx(math.log(_VOCAB_SIZE))
+
+
+def test_num_bytes_skips_ignored_labels() -> None:
+    token_byte_lengths = torch.tensor([0, 1, 2, 3])
+    labels = torch.tensor([[1, 2, IGNORE_INDEX], [3, 3, 0]])
+
+    assert get_num_bytes(labels, token_byte_lengths).item() == 1 + 2 + 3 + 3 + 0
+
+
+def test_bits_per_byte_is_the_loss_in_bits_per_byte() -> None:
+    # a uniform model over 256 values of a byte each needs 8 bits per byte
+    num_bytes = torch.tensor(10)
+    loss = num_bytes * math.log(256)
+
+    assert get_bits_per_byte(loss, num_bytes).item() == pytest.approx(8)

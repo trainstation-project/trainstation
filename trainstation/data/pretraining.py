@@ -15,6 +15,7 @@ from trainstation.data.megatron import (
 )
 from trainstation.logging_utils import log_rank_0
 from trainstation.parallel import ProcessGroupManager
+from trainstation.tokenizer import Tokenizer
 
 
 def _get_dataloader(
@@ -45,7 +46,7 @@ def _get_dataloader(
 
 
 def get_pretraining_dataloaders(
-    args: TrainingArgs,
+    args: TrainingArgs, tokenizer: Tokenizer | None = None
 ) -> tuple[MegatronDataLoader, list[MegatronDataLoader], list[MegatronDataLoader]]:
     """builds the train, validation and test dataloaders, all start at the first sample
 
@@ -65,10 +66,7 @@ def get_pretraining_dataloaders(
     ), f"only MegatronDataset is supported, got ({args.datasets[0].class_name})"
 
     # the data is already tokenized, a tokenizer is only needed for FIM
-    tokenizer = None
-    if class_args.get("fim_rate", 0) != 0:
-        assert args.tokenizer_args is not None, "FIM needs a tokenizer, set tokenizer_args"
-        tokenizer = args.tokenizer_args()
+    assert class_args.get("fim_rate", 0) == 0 or tokenizer is not None, "FIM needs a tokenizer, set tokenizer_args"
 
     compile_helpers()
 
