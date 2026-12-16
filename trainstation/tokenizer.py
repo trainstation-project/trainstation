@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import cached_property
 
 import torch
 
@@ -49,14 +50,19 @@ class Tokenizer(Buildable):
         if config.additional_special_tokens is not None:
             self.tokenizer.add_special_tokens({"additional_special_tokens": config.additional_special_tokens})
 
-        # the number of UTF-8 bytes of the text of every token, to normalize the loss per byte (bits per byte)
-        self.token_byte_lengths = self._get_token_byte_lengths()
+    def _is_byte_level(self) -> bool:
+        if self.tokenizer.is_fast:
+            return _uses_byte_level_decoder(json.loads(self.tokenizer.backend_tokenizer.to_str())["decoder"])
 
-    def _get_token_byte_lengths(self) -> torch.Tensor:
-        assert self.tokenizer.is_fast, "the byte lengths need a fast (Rust) tokenizer"
+        # a slow (Python) byte-level BPE (GPT-2 style) maps every byte to a character with a byte decoder
+        return hasattr(self.tokenizer, "byte_decoder")
 
-        decoder = json.loads(self.tokenizer.backend_tokenizer.to_str())["decoder"]
-        is_byte_level = _uses_byte_level_decoder(decoder)
+    @cached_property
+    def token_byte_lengths(self) -> torch.Tensor:
+        """the number of UTF-8 bytes of the text of every token, to normalize the loss per byte (bits per byte),
+        computed when first used, so a tokenizer that only tokenizes doesn't need it"""
+
+        is_byte_level = self._is_byte_level()
 
         special_ids = set(self.tokenizer.all_special_ids)
         added_tokens = self.tokenizer.added_tokens_decoder
@@ -65,10 +71,14 @@ class Tokenizer(Buildable):
         for token_id, token in enumerate(self.tokenizer.convert_ids_to_tokens(range(len(self.tokenizer)))):
             added_token = added_tokens.get(token_id)
 
-            if token_id in special_ids or (added_token is not None and added_token.special):
+            # an id without a token (a gap in the vocabulary) or a special token has no text
+            if token is None or token_id in special_ids or (added_token is not None and added_token.special):
                 continue
 
-            if added_token is not None:
+            if isinstance(token, bytes):
+                # tiktoken style tokenizers (often loaded with remote code) store the raw bytes of a token
+                byte_lengths[token_id] = len(token)
+            elif added_token is not None:
                 # added tokens are stored as their text, not in the encoding of the vocabulary
                 byte_lengths[token_id] = len(token.encode("utf-8"))
             elif is_byte_level:
