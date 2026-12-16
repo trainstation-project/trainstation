@@ -81,9 +81,14 @@ class GPTDataset(torch.utils.data.Dataset):
         if self.fim_rate != 0:
             assert self.fim_rate <= 1 and self.fim_rate >= 0, "FIM rate must be a probability 0 <= rate <= 1"
 
-            self.suffix_tok_id, self.prefix_tok_id, self.middle_tok_id, self.pad_tok_id = (
-                self.tokenizer.convert_tokens_to_ids(tok) for tok in [_FIM_SUFFIX, _FIM_PREFIX, _FIM_MIDDLE, _FIM_PAD]
-            )
+            fim_tokens = [_FIM_SUFFIX, _FIM_PREFIX, _FIM_MIDDLE, _FIM_PAD]
+            fim_token_ids = [self.tokenizer.convert_tokens_to_ids(token) for token in fim_tokens]
+            # a token missing from the vocabulary is converted to the unknown token (or None)
+            assert all(
+                token_id is not None and token_id != self.tokenizer.unk_token_id for token_id in fim_token_ids
+            ), f"FIM needs the tokens {fim_tokens} in the tokenizer, add them with tokenizer_args.additional_special_tokens"
+
+            self.suffix_tok_id, self.prefix_tok_id, self.middle_tok_id, self.pad_tok_id = fim_token_ids
 
             self.eos_token_id = self.tokenizer.eos_token_id
             assert self.eos_token_id is not None

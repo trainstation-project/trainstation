@@ -69,7 +69,15 @@ def test_pretraining_dataloaders_only_support_megatron(tmp_path) -> None:
     args.datasets[0].class_name = "HuggingFaceDataset"
 
     with pytest.raises(AssertionError, match="only MegatronDataset is supported"):
-        get_pretraining_dataloaders(args, tokenizer=None)
+        get_pretraining_dataloaders(args)
+
+
+def test_pretraining_dataloaders_need_a_tokenizer_for_fim(tmp_path) -> None:
+    args = _training_args(tmp_path)
+    args.datasets[0].class_args["fim_rate"] = 0.5
+
+    with pytest.raises(AssertionError, match="FIM needs a tokenizer"):
+        get_pretraining_dataloaders(args)
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
@@ -77,7 +85,7 @@ def test_pretraining_dataloaders(tmp_path, monkeypatch: pytest.MonkeyPatch) -> N
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
 
-    train, val, test = get_pretraining_dataloaders(args, tokenizer=None)
+    train, val, test = get_pretraining_dataloaders(args)
 
     assert len(val) == 1
     assert len(test) == 1
@@ -96,13 +104,13 @@ def test_pretraining_dataloaders_resume_from_state_dict(tmp_path, monkeypatch: p
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
 
-    train, _, _ = get_pretraining_dataloaders(args, tokenizer=None)
+    train, _, _ = get_pretraining_dataloaders(args)
     batches = [next(train)["text"] for _ in range(2)]
     state_dict = train.state_dict()
     assert state_dict["consumed_samples"] == 2 * _MICRO_BATCH_SIZE
     batches.append(next(train)["text"])
 
-    resumed, _, _ = get_pretraining_dataloaders(args, tokenizer=None)
+    resumed, _, _ = get_pretraining_dataloaders(args)
     resumed.load_state_dict(state_dict)
 
     assert torch.equal(next(resumed)["text"], batches[2])
@@ -126,7 +134,7 @@ def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its
     args.datasets[0].class_args["val_data_path"] = [args.datasets[0].class_args["val_data_path"][0], other]
     del args.datasets[0].class_args["test_data_path"]
 
-    _, val, test = get_pretraining_dataloaders(args, tokenizer=None)
+    _, val, test = get_pretraining_dataloaders(args)
 
     assert test == []
     assert len(val) == 2
