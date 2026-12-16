@@ -8,7 +8,6 @@ from torch.utils.cpp_extension import is_ninja_available
 
 from trainstation.data.megatron import (
     BlendedDataset,
-    ConcatenatedDataset,
     GPTDataset,
     MMapIndexedDatasetBuilder,
     Split,
@@ -99,7 +98,7 @@ def _expected_sizes(num_samples_per_prefix: list[int], target_num_samples: int) 
 
 
 @_requires_helpers
-def test_build_with_unweighted_blend_is_concatenated_by_num_samples(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_with_unweighted_blend_is_weighted_by_num_samples(monkeypatch: pytest.MonkeyPatch) -> None:
     _force_single_process(monkeypatch)
     compile_helpers()
 
@@ -107,8 +106,7 @@ def test_build_with_unweighted_blend_is_concatenated_by_num_samples(monkeypatch:
         prefix1 = os.path.join(tmpdir, "dataset1")
         prefix2 = os.path.join(tmpdir, "dataset2")
 
-        # unequal dataset sizes: an unweighted blend should be concatenated as-is, contributing
-        # samples proportional to 200:400, not split equally
+        # unequal dataset sizes: an unweighted blend should be weighted 200:400, not split equally
         _build_dataset(get_bin_path(prefix1), get_idx_path(prefix1), num_documents=200, document=np.arange(8))
         _build_dataset(get_bin_path(prefix2), get_idx_path(prefix2), num_documents=400, document=np.arange(8))
 
@@ -123,11 +121,9 @@ def test_build_with_unweighted_blend_is_concatenated_by_num_samples(monkeypatch:
             random_seed=1234,
         )
 
-        assert isinstance(train_dataset, ConcatenatedDataset)
-
-        expected_sizes = _expected_sizes([200, 400], 50)
-        assert [len(dataset) for dataset in train_dataset.datasets] == expected_sizes
-        assert len(train_dataset) == sum(expected_sizes)
+        assert isinstance(train_dataset, BlendedDataset)
+        assert train_dataset.weights == normalize([200, 400])
+        assert len(train_dataset) == sum(_expected_sizes([200, 400], 50))
 
 
 @_requires_helpers
@@ -182,8 +178,7 @@ def test_build_with_explicitly_weighted_blend_uses_blended_dataset(monkeypatch: 
             index_split=Split.train,
             num_samples=50,
             sequence_length=4,
-            # explicit weights ignore the datasets' actual sizes: this should still be a
-            # weighted random blend, not a concatenation
+            # explicit weights ignore the datasets' actual sizes
             blend=["30", prefix1, "70", prefix2],
             path_to_cache=os.path.join(tmpdir, "cache"),
             tokenizer=None,

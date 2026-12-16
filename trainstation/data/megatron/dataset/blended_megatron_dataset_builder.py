@@ -9,7 +9,6 @@ import numpy as np
 import torch.distributed
 
 from trainstation.data.megatron.dataset.blended_dataset import BlendedDataset
-from trainstation.data.megatron.dataset.concatenated_dataset import ConcatenatedDataset
 from trainstation.data.megatron.dataset.gpt_dataset import GPTDataset
 from trainstation.data.megatron.dataset.indexed_dataset import MMapIndexedDataset, get_idx_path
 from trainstation.data.megatron.dataset.utils import MSC_PREFIX, Split, normalize
@@ -67,13 +66,13 @@ def _get_blend_from_list(blend: list[str]) -> tuple[list[str], list[float] | Non
     Args:
         blend (list[str]): Either a plain list of dataset prefixes, e.g.
         ["path/to/dataset_1_prefix", "path/to/dataset_2_prefix"], in which case the datasets are
-        sampled equally, or a flattened sequence of weight-prefix pairs, e.g. ["30",
+        weighted by their size, or a flattened sequence of weight-prefix pairs, e.g. ["30",
         "path/to/dataset_1_prefix", "70", "path/to/dataset_2_prefix"]
 
     Returns:
         tuple[list[str], list[float] | None]: The dataset prefixes, and the (unnormalized)
-        weights, or None if the blend contains no weights and the datasets should be sampled
-        equally
+        weights, or None if the blend contains no weights and the datasets should be weighted
+        by their size
     """
 
     # An odd-length blend can't be weight-prefix pairs, so it must be a plain list of prefixes
@@ -95,7 +94,7 @@ def _get_blend_from_list(blend: list[str]) -> tuple[list[str], list[float] | Non
 
 def _get_num_samples_per_prefix(prefixes: list[str], node_uses_local_storage: bool, path_to_cache: str) -> list[int]:
     """Get the number of samples available in each dataset prefix, used to weight an unweighted
-    blend as if the datasets were simply concatenated
+    blend by the size of its datasets
 
     Args:
         prefixes (list[str]): The MMapIndexedDataset .bin and .idx file prefixes
@@ -152,7 +151,7 @@ def build(
     path_to_cache: str | None = None,
     fim_rate: float = 0,
     fim_spm_rate: float = 0,
-) -> BlendedDataset | ConcatenatedDataset | GPTDataset | None:
+) -> BlendedDataset | GPTDataset | None:
     """Build a dataset from a blend of whole MMapIndexedDatasets
 
     Args:
@@ -161,7 +160,7 @@ def build(
         num_samples (int): The number of samples to draw from the blend
 
     Returns:
-        BlendedDataset | ConcatenatedDataset | GPTDataset | None: The dataset, None on the ranks that don't build it
+        BlendedDataset | GPTDataset | None: The dataset, None on the ranks that don't build it
     """
 
     dataset_kwargs = dict(
@@ -182,11 +181,8 @@ def build(
     if len(prefix_per_dataset) == 1:
         return _build_megatron_dataset(prefix_per_dataset[0], num_samples=num_samples, **dataset_kwargs)
 
-    # Blend consists of multiple prefixes; when no weights were provided, the datasets are
-    # concatenated (each contributing samples proportional to its own size) rather than
-    # weighted and randomly interleaved
-    is_concatenated = weight_per_dataset is None
-    if is_concatenated:
+    # Blend consists of multiple prefixes; when no weights were provided, each dataset is weighted by its size
+    if weight_per_dataset is None:
         weight_per_dataset = _get_num_samples_per_prefix(prefix_per_dataset, node_uses_local_storage, path_to_cache)
 
     weight_per_dataset = normalize(weight_per_dataset)
@@ -196,11 +192,6 @@ def build(
         _build_megatron_dataset(prefix, num_samples=size, **dataset_kwargs)
         for prefix, size in zip(prefix_per_dataset, sizes_per_dataset)
     ]
-
-    if is_concatenated:
-        return _build_generic_dataset(
-            ConcatenatedDataset, node_uses_local_storage=node_uses_local_storage, datasets=megatron_datasets
-        )
 
     return _build_generic_dataset(
         BlendedDataset,
@@ -269,10 +260,10 @@ def _build_megatron_dataset(
 
 
 def _build_generic_dataset(
-    cls: type[BlendedDataset | ConcatenatedDataset | GPTDataset | MMapIndexedDataset],
+    cls: type[BlendedDataset | GPTDataset | MMapIndexedDataset],
     node_uses_local_storage: bool,
     **kwargs,
-) -> BlendedDataset | ConcatenatedDataset | GPTDataset | MMapIndexedDataset | None:
+) -> BlendedDataset | GPTDataset | MMapIndexedDataset | None:
     if ProcessGroupManager.is_initialized():
         caching_allowed = ProcessGroupManager.get_global_rank() == 0 or (
             node_uses_local_storage and ProcessGroupManager.get_local_rank() == 0

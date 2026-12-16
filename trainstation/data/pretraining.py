@@ -7,7 +7,6 @@ from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs
 from trainstation.data.megatron import (
     BlendedDataset,
-    ConcatenatedDataset,
     GPTDataset,
     MegatronDataLoader,
     Split,
@@ -33,7 +32,7 @@ def _get_train_val_test_samples(
 
 
 def _get_dataloader(
-    dataset: BlendedDataset | ConcatenatedDataset | GPTDataset | None,
+    dataset: BlendedDataset | GPTDataset | None,
     micro_batch_size: int,
     gradient_accumulation_steps: int,
     num_pipeline_stages: int,
