@@ -32,8 +32,9 @@ def _training_config(tmp_path, **training_parameters) -> dict:
             {
                 "class_name": "MegatronDataset",
                 "class_args": {
-                    "data_path": [f"{tmp_path}/dataset"],
-                    "split": "98,1,1",
+                    "train_data_path": [f"{tmp_path}/dataset"],
+                    "val_data_path": [f"{tmp_path}/dataset"],
+                    "test_data_path": [f"{tmp_path}/dataset"],
                     "sequence_length": 8,
                     "eval_steps": 2,
                     "data_cache_path": f"{tmp_path}/cache",

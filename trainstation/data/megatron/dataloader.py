@@ -76,7 +76,7 @@ class MegatronDataLoader:
         if state_dict["index_fingerprint"] != self.index_fingerprint:
             log_rank_0(
                 logging.WARN,
-                "the sample index differs from the checkpoint's (the data paths, the split, the seed or the number "
+                "the sample index differs from the checkpoint's (the data paths, the seed or the number "
                 f"of samples changed), resuming at sample {state_dict['consumed_samples']} follows a different "
                 "sample order",
             )

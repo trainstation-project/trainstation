@@ -41,8 +41,9 @@ def _training_args(tmp_path, num_documents: int = 100) -> TrainingArgs:
             {
                 "class_name": "MegatronDataset",
                 "class_args": {
-                    "data_path": [prefix],
-                    "split": "98,1,1",
+                    "train_data_path": [prefix],
+                    "val_data_path": [prefix],
+                    "test_data_path": [prefix],
                     "sequence_length": _SEQUENCE_LENGTH,
                     "eval_steps": 2,
                     "data_cache_path": str(tmp_path / "cache"),

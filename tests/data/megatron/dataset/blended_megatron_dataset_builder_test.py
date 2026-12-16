@@ -9,7 +9,9 @@ from torch.utils.cpp_extension import is_ninja_available
 from trainstation.data.megatron import (
     BlendedDataset,
     ConcatenatedDataset,
+    GPTDataset,
     MMapIndexedDatasetBuilder,
+    Split,
     compile_helpers,
     get_bin_path,
     get_idx_path,
@@ -58,15 +60,8 @@ def test_get_blend_from_list(
 
 
 def test_get_sizes_for_blend() -> None:
-    weights = [0.5, 0.5]
-    target_num_samples_per_split = [100, 10, 0]
-
-    sizes_per_dataset = _get_sizes_for_blend(weights, target_num_samples_per_split)
-
-    assert sizes_per_dataset == [
-        [int(np.ceil(100 * 0.5 * 1.005)), int(np.ceil(10 * 0.5 * 1.005)), 0],
-        [int(np.ceil(100 * 0.5 * 1.005)), int(np.ceil(10 * 0.5 * 1.005)), 0],
-    ]
+    assert _get_sizes_for_blend([0.5, 0.5], 100) == [int(np.ceil(100 * 0.5 * 1.005))] * 2
+    assert _get_sizes_for_blend([0.3, 0.7], 0) == [0, 0]
 
 
 def test_resolve_idx_path_returns_none_for_local_prefix() -> None:
@@ -100,8 +95,7 @@ def test_get_num_samples_per_prefix() -> None:
 
 
 def _expected_sizes(num_samples_per_prefix: list[int], target_num_samples: int) -> list[int]:
-    weights = normalize(num_samples_per_prefix)
-    return [sizes[0] for sizes in _get_sizes_for_blend(weights, [target_num_samples])]
+    return _get_sizes_for_blend(normalize(num_samples_per_prefix), target_num_samples)
 
 
 @_requires_helpers
@@ -121,8 +115,7 @@ def test_build_with_unweighted_blend_is_concatenated_by_num_samples(monkeypatch:
         train_dataset, val_dataset, test_dataset = build(
             sizes=[50, 0, 0],
             sequence_length=4,
-            blend=[prefix1, prefix2],
-            split="100,0,0",
+            train_blend=[prefix1, prefix2],
             path_to_cache=os.path.join(tmpdir, "cache"),
             tokenizer=None,
             node_uses_local_storage=False,
@@ -140,7 +133,7 @@ def test_build_with_unweighted_blend_is_concatenated_by_num_samples(monkeypatch:
 
 
 @_requires_helpers
-def test_build_with_unweighted_blend_per_split_is_concatenated_by_num_samples(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_uses_a_separate_blend_per_split(monkeypatch: pytest.MonkeyPatch) -> None:
     _force_single_process(monkeypatch)
     compile_helpers()
 
@@ -152,23 +145,30 @@ def test_build_with_unweighted_blend_per_split_is_concatenated_by_num_samples(mo
         _build_dataset(get_bin_path(prefix2), get_idx_path(prefix2), num_documents=400, document=np.arange(8))
 
         train_dataset, val_dataset, test_dataset = build(
-            sizes=[50, 0, 0],
+            sizes=[50, 10, 0],
             sequence_length=4,
-            blend_per_split=[[prefix1, prefix2], None, None],
+            train_blend=[prefix1],
+            val_blend=[prefix2],
             path_to_cache=os.path.join(tmpdir, "cache"),
             tokenizer=None,
             node_uses_local_storage=False,
             random_seed=1234,
         )
 
-        assert val_dataset is None
         assert test_dataset is None
 
-        assert isinstance(train_dataset, ConcatenatedDataset)
+        # each split reads all of its own dataset
+        assert isinstance(train_dataset, GPTDataset)
+        assert train_dataset.indexed_dataset.path_prefix == prefix1
+        assert train_dataset.index_split == Split.train
+        assert len(train_dataset.indexed_indices) == 200
+        assert len(train_dataset) >= 50
 
-        expected_sizes = _expected_sizes([200, 400], 50)
-        assert [len(dataset) for dataset in train_dataset.datasets] == expected_sizes
-        assert len(train_dataset) == sum(expected_sizes)
+        assert isinstance(val_dataset, GPTDataset)
+        assert val_dataset.indexed_dataset.path_prefix == prefix2
+        assert val_dataset.index_split == Split.valid
+        assert len(val_dataset.indexed_indices) == 400
+        assert len(val_dataset) >= 10
 
 
 @_requires_helpers
@@ -188,8 +188,7 @@ def test_build_with_explicitly_weighted_blend_uses_blended_dataset(monkeypatch: 
             sequence_length=4,
             # explicit weights ignore the datasets' actual sizes: this should still be a
             # weighted random blend, not a concatenation
-            blend=["30", prefix1, "70", prefix2],
-            split="100,0,0",
+            train_blend=["30", prefix1, "70", prefix2],
             path_to_cache=os.path.join(tmpdir, "cache"),
             tokenizer=None,
             node_uses_local_storage=False,

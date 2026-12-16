@@ -36,7 +36,6 @@ class GPTDataset(torch.utils.data.Dataset):
         tokenizer: PreTrainedTokenizerBase,
         sequence_length: int,
         name: str | None,
-        split: str | None,
         path_to_cache: str | None,
         fim_rate: float,
         fim_spm_rate: float,
@@ -53,7 +52,6 @@ class GPTDataset(torch.utils.data.Dataset):
         self.index_split = index_split
         self.sequence_length = sequence_length
         self.name = name
-        self.split = split
         self.path_to_cache = path_to_cache
         self.random_seed = random_seed
 
@@ -69,7 +67,6 @@ class GPTDataset(torch.utils.data.Dataset):
         self.unique_identifiers["num_samples"] = self.num_samples
         self.unique_identifiers["index_split"] = self.index_split.name
         self.unique_identifiers["name"] = self.name
-        self.unique_identifiers["split"] = self.split
         self.unique_identifiers["random_seed"] = self.random_seed
         self.unique_identifiers["sequence_length"] = self.sequence_length
 

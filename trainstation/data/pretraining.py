@@ -85,9 +85,6 @@ def get_pretraining_dataloaders(
 
     log_rank_0(logging.INFO, "> building train, validation, and test datasets for GPT ...")
 
-    # Option 1: data loading using --data-path with single file
-    # Option 2: data loading using --data-path with multiple weighted files
-    # Option 3: data loading using --(train|val|test)-data-path with multiple weighted files
     train_ds, val_ds, test_ds = build(
         sizes=_get_train_val_test_samples(
             args.training_parameters.num_training_steps,
@@ -96,13 +93,9 @@ def get_pretraining_dataloaders(
             class_args.get("eval_steps"),
         ),
         sequence_length=class_args.get("sequence_length"),
-        blend=class_args.get("data_path"),
-        blend_per_split=[
-            class_args.get("train_data_path"),
-            class_args.get("val_data_path"),
-            class_args.get("test_data_path"),
-        ],
-        split=class_args.get("split"),
+        train_blend=class_args.get("train_data_path"),
+        val_blend=class_args.get("val_data_path"),
+        test_blend=class_args.get("test_data_path"),
         path_to_cache=class_args.get("data_cache_path"),
         fim_rate=class_args.get("fim_rate", 0),
         fim_spm_rate=class_args.get("fim_spm_rate", 0.5),
