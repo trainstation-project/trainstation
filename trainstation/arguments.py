@@ -10,6 +10,7 @@ from trainstation.logging_utils import set_logger
 from trainstation.math import divide_if_divisible
 from trainstation.optimization import LRDecaySchedule
 from trainstation.parallel import ContextParallelLoadBalancerMethod
+from trainstation.tokenizer import Tokenizer
 from trainstation.utils import load_yaml, normalize_dtype_string
 
 
@@ -21,13 +22,6 @@ def _check_not_None(object_name_list: list[tuple[Any, str]]) -> None:
 class RandomArgs(BaseArgs):
     # random seed
     seed: int = 42
-
-
-class TokenizerArgs(BaseArgs):
-    # override model's tokenizer with this
-    tokenizer_name: str | None = None
-    # add special tokens to the tokenizer
-    additional_special_tokens: list[str] | None = None
 
 
 class ModelArgs(BaseArgs):
@@ -381,8 +375,8 @@ class GarbageCollectionArgs(BaseArgs):
 class TrainingArgs(BaseArgs):
     # randomization related arguments
     random_args: RandomArgs = RandomArgs()
-    # tokenizer related arguments
-    tokenizer_args: TokenizerArgs = TokenizerArgs()
+    # tokenizer, only needed for FIM (the data is already tokenized)
+    tokenizer_args: Tokenizer.Config | None = None
     # model related arguments
     model_args: ModelArgs = None
     # optimizer related arguments, multiple optimizers claim parameters (in order) through their param_groups

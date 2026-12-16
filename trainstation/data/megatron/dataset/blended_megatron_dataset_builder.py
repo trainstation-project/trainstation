@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch.distributed
@@ -15,10 +14,7 @@ from trainstation.data.megatron.dataset.utils import MSC_PREFIX, Split, normaliz
 from trainstation.logging_utils import log_rank_0
 from trainstation.packages import is_multi_storage_client_available
 from trainstation.parallel import ProcessGroupManager
-
-
-if TYPE_CHECKING:
-    from transformers import PreTrainedTokenizerBase
+from trainstation.tokenizer import Tokenizer
 
 
 if is_multi_storage_client_available():
@@ -144,7 +140,7 @@ def build(
     index_split: Split,
     num_samples: int,
     sequence_length: int,
-    tokenizer: PreTrainedTokenizerBase,
+    tokenizer: Tokenizer | None,
     node_uses_local_storage: bool,
     random_seed: int,
     name: str | None = None,
@@ -207,7 +203,7 @@ def build_gpt_dataset(
     path_prefix: str,
     index_split: Split,
     sequence_length: int,
-    tokenizer: PreTrainedTokenizerBase,
+    tokenizer: Tokenizer | None,
     node_uses_local_storage: bool,
     random_seed: int,
     num_samples: int | None = None,
