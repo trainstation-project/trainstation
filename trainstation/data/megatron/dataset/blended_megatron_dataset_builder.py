@@ -152,25 +152,28 @@ def build(
     path_to_cache: str | None = None,
     fim_rate: float = 0,
     fim_spm_rate: float = 0,
-) -> list[BlendedDataset | ConcatenatedDataset | GPTDataset | None]:
-    if blend_per_split is not None and any(blend_per_split):
-        assert blend is None, "blend and blend_per_split are incompatible"
-        assert len(blend_per_split) == len(Split), f"blend_per_split must contain {len(Split)} blends"
-        if split is not None:
-            split = None
-            log_rank_0(logging.WARNING, f"Let split = {split}")
-    elif blend is not None:
-        assert split is not None, "both blend and split must be provided"
+) -> BlendedDataset | ConcatenatedDataset | GPTDataset | None:
+    """Build a dataset from a blend of whole MMapIndexedDatasets
+
+    Args:
+        blend (list[str] | None): The blend, see `_get_blend_from_list`, or None for no dataset
+        index_split (Split): Whether this is the train, validation or test dataset
+        num_samples (int): The number of samples to draw from the blend
+
+    Returns:
+        BlendedDataset | ConcatenatedDataset | GPTDataset | None: The dataset, or None without a blend
+    """
 
     dataset_kwargs = dict(
+        index_split=index_split,
         sequence_length=sequence_length,
         name=name,
-        split_str=split,
         path_to_cache=path_to_cache,
         fim_rate=fim_rate,
         fim_spm_rate=fim_spm_rate,
         tokenizer=tokenizer,
         random_seed=random_seed,
+        node_uses_local_storage=node_uses_local_storage,
     )
 
     blended_datasets = []
@@ -324,29 +327,28 @@ def build(
     return blended_datasets
 
 
-def _build_megatron_dataset_splits(
+def _build_megatron_dataset(
     path_prefix: str,
     split: list[float],
     sizes: list[int],
     node_uses_local_storage: bool,
     sequence_length: int,
     name: str | None,
-    split_str: str | None,
     path_to_cache: str | None,
     fim_rate: float,
     fim_spm_rate: float,
     tokenizer: PreTrainedTokenizerBase,
     random_seed: int,
-) -> list[GPTDataset | None]:
-    """Build each MegatronDataset split from a single MMapIndexedDataset
+) -> GPTDataset | None:
+    """Build a GPTDataset from all of a MMapIndexedDataset
 
     Args:
         path_prefix (str): The MMapIndexedDataset .bin and .idx file prefix
-        split (list[float]): The dataset split ratios (must sum to 1.00)
-        sizes (list[int]): The number of total samples to draw from each split
+        index_split (Split): Whether this is the train, validation or test dataset
+        num_samples (int): The number of samples to draw
 
     Returns:
-        list[GPTDataset | None]: The GPTDataset (or None) per split
+        GPTDataset | None: The GPTDataset, None on the ranks that don't build it
     """
 
     idx_path = _resolve_idx_path(path_prefix, node_uses_local_storage, path_to_cache)
@@ -432,26 +434,3 @@ def _build_generic_dataset(
         return dataset
 
     return cls(**kwargs, caching_allowed=True)
-
-
-def _get_split_indices(split: list[float], num_elements: int) -> list[int]:
-    """Determine the document index bounds per split
-
-    Args:
-        split (list[float]): The dataset split ratios (must sum to 1.00)
-        num_elements (int): The number of elements, e.g. sequences or documents, available for
-        the split
-
-    Returns:
-        list[int]: The indices for all three splits e.g. [0, 900, 990, 1000] for a 1000-document
-        set and a [90.0, 9.0, 1.0] split
-    """
-    split_indices = [0]
-    for split_pct in split:
-        split_indices.append(split_indices[-1] + int(round(split_pct * float(num_elements))))
-    split_indices[1:] = list(map(lambda _: _ - (split_indices[-1] - num_elements), split_indices[1:]))
-
-    assert len(split_indices) == len(split) + 1
-    assert split_indices[-1] == num_elements
-
-    return split_indices
