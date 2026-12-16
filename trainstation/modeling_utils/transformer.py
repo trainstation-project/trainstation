@@ -325,9 +325,8 @@ class Transformer(BaseModule):
         position_info.reset_parameters(
             attention_mask=attention_mask_info.attention_mask,
             past_length=past_length,
-            query_length=query_length,
             key_length=key_length,
-            device=input_ids.device,
+            input_ids=input_ids,
         )
 
         x = self.embedding(input_ids)
@@ -341,8 +340,7 @@ class Transformer(BaseModule):
             x = x * self.m_emb
 
         if hasattr(self, "rope"):
-            cos, sin = self.rope(key_length)
-            position_info.rope_cos_sin = (cos[position_info.position_ids], sin[position_info.position_ids])
+            position_info.rope_cos_sin = self.rope(key_length, position_ids=position_info.position_ids)
 
         for block in self.blocks:
             x = block(
