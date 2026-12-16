@@ -179,7 +179,7 @@ def build(
 
     # Blend consists of a single prefix
     if len(prefix_per_dataset) == 1:
-        return _build_megatron_dataset(prefix_per_dataset[0], num_samples=num_samples, **dataset_kwargs)
+        return build_gpt_dataset(prefix_per_dataset[0], num_samples=num_samples, **dataset_kwargs)
 
     # Blend consists of multiple prefixes; when no weights were provided, each dataset is weighted by its size
     if weight_per_dataset is None:
@@ -189,7 +189,7 @@ def build(
     sizes_per_dataset = _get_sizes_for_blend(weight_per_dataset, num_samples)
 
     megatron_datasets = [
-        _build_megatron_dataset(prefix, num_samples=size, **dataset_kwargs)
+        build_gpt_dataset(prefix, num_samples=size, **dataset_kwargs)
         for prefix, size in zip(prefix_per_dataset, sizes_per_dataset)
     ]
 
@@ -203,25 +203,25 @@ def build(
     )
 
 
-def _build_megatron_dataset(
+def build_gpt_dataset(
     path_prefix: str,
     index_split: Split,
-    num_samples: int,
-    node_uses_local_storage: bool,
     sequence_length: int,
-    name: str | None,
-    path_to_cache: str | None,
-    fim_rate: float,
-    fim_spm_rate: float,
     tokenizer: PreTrainedTokenizerBase,
+    node_uses_local_storage: bool,
     random_seed: int,
+    num_samples: int | None = None,
+    name: str | None = None,
+    path_to_cache: str | None = None,
+    fim_rate: float = 0,
+    fim_spm_rate: float = 0,
 ) -> GPTDataset | None:
     """Build a GPTDataset from all of a MMapIndexedDataset
 
     Args:
         path_prefix (str): The MMapIndexedDataset .bin and .idx file prefix
         index_split (Split): Whether this is the train, validation or test dataset
-        num_samples (int): The number of samples to draw
+        num_samples (int | None): The number of samples to draw, None for all the samples of an epoch
 
     Returns:
         GPTDataset | None: The GPTDataset, None on the ranks that don't build it

@@ -31,7 +31,7 @@ class GPTDataset(torch.utils.data.Dataset):
         self,
         indexed_dataset: MMapIndexedDataset,
         indexed_indices: np.ndarray,
-        num_samples: int,
+        num_samples: int | None,
         index_split: Split,
         tokenizer: PreTrainedTokenizerBase,
         sequence_length: int,
@@ -43,8 +43,13 @@ class GPTDataset(torch.utils.data.Dataset):
         random_seed: int,
     ) -> GPTDataset:
         assert indexed_indices.size > 0
-        assert num_samples > 0
         assert self.is_multimodal() == indexed_dataset.multimodal
+
+        # all the samples of an epoch, -1 as a sample reads sequence_length + 1 tokens and shares the last with the next
+        if num_samples is None:
+            num_samples = int(np.sum(indexed_dataset.sequence_lengths[indexed_indices]) - 1) // sequence_length
+
+        assert num_samples > 0
 
         self.indexed_dataset = indexed_dataset
         self.indexed_indices = indexed_indices

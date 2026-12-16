@@ -171,10 +171,6 @@ class DatasetArgs(BaseArgs):
     class_args: dict = {}
     # data sampling proportions
     data_sampling_ratio: int | None = None
-    # max tokens for input text
-    max_input_tokens: int | None = None
-    # max tokens for output text
-    max_output_tokens: int | None = None
 
     def model_post_init(self, __context: Any) -> None:
         _check_not_None([(self.class_name, "dataset class_name")])
