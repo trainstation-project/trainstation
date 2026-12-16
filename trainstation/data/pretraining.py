@@ -10,6 +10,7 @@ from trainstation.data.megatron import (
     ConcatenatedDataset,
     GPTDataset,
     MegatronDataLoader,
+    Split,
     build,
     compile_helpers,
 )
@@ -85,17 +86,15 @@ def get_pretraining_dataloaders(
 
     log_rank_0(logging.INFO, "> building train, validation, and test datasets for GPT ...")
 
-    train_ds, val_ds, test_ds = build(
-        sizes=_get_train_val_test_samples(
-            args.training_parameters.num_training_steps,
-            args.training_parameters.global_batch_size,
-            args.training_parameters.eval_interval,
-            class_args.get("eval_steps"),
-        ),
+    train_samples, val_samples, test_samples = _get_train_val_test_samples(
+        args.training_parameters.num_training_steps,
+        args.training_parameters.global_batch_size,
+        args.training_parameters.eval_interval,
+        class_args.get("eval_steps"),
+    )
+
+    dataset_kwargs = dict(
         sequence_length=class_args.get("sequence_length"),
-        train_blend=class_args.get("train_data_path"),
-        val_blend=class_args.get("val_data_path"),
-        test_blend=class_args.get("test_data_path"),
         path_to_cache=class_args.get("data_cache_path"),
         fim_rate=class_args.get("fim_rate", 0),
         fim_spm_rate=class_args.get("fim_spm_rate", 0.5),
@@ -104,10 +103,18 @@ def get_pretraining_dataloaders(
         random_seed=class_args.get("seed", args.random_args.seed),
     )
 
-    if not isinstance(val_ds, list):
-        val_ds = [val_ds]
-    if not isinstance(test_ds, list):
-        test_ds = [test_ds]
+    train_ds = build(
+        class_args.get("train_data_path"), index_split=Split.train, num_samples=train_samples, **dataset_kwargs
+    )
+
+    val_ds = build(class_args.get("val_data_path"), index_split=Split.valid, num_samples=val_samples, **dataset_kwargs)
+
+    test_ds = build(
+        class_args.get("test_data_path"), index_split=Split.test, num_samples=test_samples, **dataset_kwargs
+    )
+
+    val_ds = [val_ds]
+    test_ds = [test_ds]
 
     log_rank_0(logging.INFO, "> finished creating GPT datasets ...")
 

@@ -12,7 +12,7 @@ from trainstation.data.megatron.dataset.blended_dataset import BlendedDataset
 from trainstation.data.megatron.dataset.concatenated_dataset import ConcatenatedDataset
 from trainstation.data.megatron.dataset.gpt_dataset import GPTDataset
 from trainstation.data.megatron.dataset.indexed_dataset import MMapIndexedDataset, get_idx_path
-from trainstation.data.megatron.dataset.utils import MSC_PREFIX, Split, normalize, parse_and_normalize_split
+from trainstation.data.megatron.dataset.utils import MSC_PREFIX, Split, normalize
 from trainstation.logging_utils import log_rank_0
 from trainstation.packages import is_multi_storage_client_available
 from trainstation.parallel import ProcessGroupManager

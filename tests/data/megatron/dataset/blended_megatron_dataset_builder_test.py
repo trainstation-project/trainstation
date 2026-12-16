@@ -112,18 +112,16 @@ def test_build_with_unweighted_blend_is_concatenated_by_num_samples(monkeypatch:
         _build_dataset(get_bin_path(prefix1), get_idx_path(prefix1), num_documents=200, document=np.arange(8))
         _build_dataset(get_bin_path(prefix2), get_idx_path(prefix2), num_documents=400, document=np.arange(8))
 
-        train_dataset, val_dataset, test_dataset = build(
-            sizes=[50, 0, 0],
+        train_dataset = build(
+            index_split=Split.train,
+            num_samples=50,
             sequence_length=4,
-            train_blend=[prefix1, prefix2],
+            blend=[prefix1, prefix2],
             path_to_cache=os.path.join(tmpdir, "cache"),
             tokenizer=None,
             node_uses_local_storage=False,
             random_seed=1234,
         )
-
-        assert val_dataset is None
-        assert test_dataset is None
 
         assert isinstance(train_dataset, ConcatenatedDataset)
 
@@ -133,7 +131,7 @@ def test_build_with_unweighted_blend_is_concatenated_by_num_samples(monkeypatch:
 
 
 @_requires_helpers
-def test_build_uses_a_separate_blend_per_split(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_reads_all_of_its_own_blend(monkeypatch: pytest.MonkeyPatch) -> None:
     _force_single_process(monkeypatch)
     compile_helpers()
 
@@ -144,18 +142,17 @@ def test_build_uses_a_separate_blend_per_split(monkeypatch: pytest.MonkeyPatch) 
         _build_dataset(get_bin_path(prefix1), get_idx_path(prefix1), num_documents=200, document=np.arange(8))
         _build_dataset(get_bin_path(prefix2), get_idx_path(prefix2), num_documents=400, document=np.arange(8))
 
-        train_dataset, val_dataset, test_dataset = build(
-            sizes=[50, 10, 0],
+        kwargs = dict(
             sequence_length=4,
-            train_blend=[prefix1],
-            val_blend=[prefix2],
             path_to_cache=os.path.join(tmpdir, "cache"),
             tokenizer=None,
             node_uses_local_storage=False,
             random_seed=1234,
         )
+        train_dataset = build([prefix1], index_split=Split.train, num_samples=50, **kwargs)
+        val_dataset = build([prefix2], index_split=Split.valid, num_samples=10, **kwargs)
 
-        assert test_dataset is None
+        assert build(None, index_split=Split.test, num_samples=10, **kwargs) is None
 
         # each split reads all of its own dataset
         assert isinstance(train_dataset, GPTDataset)
@@ -183,20 +180,18 @@ def test_build_with_explicitly_weighted_blend_uses_blended_dataset(monkeypatch: 
         _build_dataset(get_bin_path(prefix1), get_idx_path(prefix1), num_documents=200, document=np.arange(8))
         _build_dataset(get_bin_path(prefix2), get_idx_path(prefix2), num_documents=400, document=np.arange(8))
 
-        train_dataset, val_dataset, test_dataset = build(
-            sizes=[50, 0, 0],
+        train_dataset = build(
+            index_split=Split.train,
+            num_samples=50,
             sequence_length=4,
             # explicit weights ignore the datasets' actual sizes: this should still be a
             # weighted random blend, not a concatenation
-            train_blend=["30", prefix1, "70", prefix2],
+            blend=["30", prefix1, "70", prefix2],
             path_to_cache=os.path.join(tmpdir, "cache"),
             tokenizer=None,
             node_uses_local_storage=False,
             random_seed=1234,
         )
-
-        assert val_dataset is None
-        assert test_dataset is None
 
         assert isinstance(train_dataset, BlendedDataset)
         assert train_dataset.weights == normalize([30.0, 70.0])
