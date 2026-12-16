@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 from functools import partial
 from typing import Callable
@@ -31,6 +32,7 @@ from trainstation.logging_utils import (
     log_rank_0,
 )
 from trainstation.modeling_utils import (
+    IGNORE_INDEX,
     MoE,
     get_autoregressive_language_modeling_loss,
     get_global_num_tokens,
@@ -147,7 +149,7 @@ def track_val_metrics(
     global_step_in_tokens: int,
     experiments_tracker: ExperimentsTracker,
     metrics_tracker: MetricsTrackingDict,
-    group_name: str | None = None,
+    group_name: str,
     context: str = "val",
 ) -> None:
     """tracks metrics like validation loss
@@ -157,16 +159,14 @@ def track_val_metrics(
         global_step_in_tokens (int): global step during training in number of tokens
         experiments_tracker (ExperimentsTracker): experiments tracker
         metrics_tracker (MetricsTrackingDict): metrics tracker
-        group_name (str | None): group name for the validation / test set
+        group_name (str): name of the validation / test dataset
         context (str): context
     """
 
     # same colors as torchtitan's validation logs
     color = get_color()
 
-    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}"
-    if group_name is not None:
-        message += f", group_name = {group_name}"
+    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}, group_name = {group_name}"
 
     for key in metrics_tracker:
         if key == "tokens":
@@ -176,38 +176,30 @@ def track_val_metrics(
 
     log_rank_0(logging.INFO, message + color.reset)
 
-    if group_name is None:
-        message = metrics_tracker.get_dict()
-    else:
-        message = {}
-        for key in metrics_tracker:
-            message[f"{group_name}-{key}"] = metrics_tracker[key]
-
+    message = {f"{group_name}-{key}": metrics_tracker[key] for key in metrics_tracker}
     experiments_tracker.track(message, step=global_step, context=context)
 
 
 @torch.no_grad()
 def evaluate(
     val_dataloaders: list[MegatronDataLoader],
+    group_names: list[str],
     model_container: ModelContainer,
     global_step: int,
     global_step_in_tokens: int,
     experiments_tracker: ExperimentsTracker,
-    eval_steps: int,
-    group_names: list[str | None],
     context: str,
     torch_compile: bool,
 ) -> None:
-    """main validation loop for the program
+    """main validation loop for the program, every dataset is read entirely
 
     Args:
-        val_dataloaders (list[MegatronDataLoader]): list of validation dataloaders
+        val_dataloaders (list[MegatronDataLoader]): a dataloader per validation (or test) dataset
+        group_names (list[str]): names of the datasets
         model_container (ModelContainer): container of models
         global_step (int): global step during training
         global_step_in_tokens (int): global step during training in number of tokens
         experiments_tracker (ExperimentsTracker): metrics tracker
-        eval_steps (int): number of steps to run eval for
-        group_names (list[str | None]): names of the datasets in validation/test group
         context (str): context
         torch_compile (bool): compile the loss
     """
@@ -217,29 +209,28 @@ def evaluate(
     assert len(model_container) == 1
     model = model_container[0]
 
-    assert eval_steps is not None
-
     for group_name, val_dataloader in zip(group_names, val_dataloaders):
         if val_dataloader is None:
             continue
 
-        # normalized by the global number of tokens, like the training loss
-        batches = [get_input_ids_and_labels(get_next_batch(val_dataloader)) for _ in range(eval_steps)]
-        lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
+        val_dataloader.reset()
 
-        metrics_tracker = MetricsTrackingDict({})
-        for input_ids, labels in batches:
+        # the summed loss and number of tokens, in fp64 to sum a whole dataset exactly
+        totals = torch.zeros(2, dtype=torch.float64, device=Accelerator.get_current_device())
+        for batch in val_dataloader:
+            input_ids, labels = get_input_ids_and_labels(batch)
             loss = get_autoregressive_language_modeling_loss(
                 model(input_ids, compute_logits=False).last_hidden_state,
                 model.get_lm_head_weight(),
                 labels,
-                lm_loss_multiplier,
                 torch_compile=torch_compile,
             )
-            metrics_tracker = metrics_tracker + {"loss": loss}
+            totals += torch.stack([loss.double(), (labels != IGNORE_INDEX).sum().double()])
 
-        metrics_tracker = metrics_tracker.all_reduce(average=False)
-        metrics_tracker["tokens"] = global_step_in_tokens
+        totals = MetricsTrackingDict({"totals": totals}).all_reduce(average=False)["totals"]
+
+        # normalized by the global number of tokens, like the training loss
+        metrics_tracker = MetricsTrackingDict({"loss": totals[0] / totals[1], "tokens": global_step_in_tokens})
 
         track_val_metrics(
             global_step=global_step,
@@ -288,15 +279,13 @@ def train(
 
     eval_during_training = args.training_parameters.eval_during_training
     eval_interval = args.training_parameters.eval_interval
-    eval_steps = args.datasets[0].class_args.get("eval_steps")
     log_interval = args.logging_args.log_interval
     save_interval = args.save_args.save_interval
     track_model_statistics = args.logging_args.track_model_statistics
 
-    val_weighted_split_paths = args.datasets[0].class_args.get("val_weighted_split_paths")
-    group_names = [None]
-    if val_weighted_split_paths is not None:
-        group_names = list(val_weighted_split_paths.keys())
+    # the datasets are named by their prefix in the metrics
+    val_group_names = [os.path.basename(path) for path in args.datasets[0].class_args.get("val_data_path", [])]
+    test_group_names = [os.path.basename(path) for path in args.datasets[0].class_args.get("test_data_path", [])]
 
     model_container.train()
 
@@ -311,14 +300,13 @@ def train(
     eval_kwargs = dict(
         model_container=model_container,
         experiments_tracker=experiments_tracker,
-        eval_steps=eval_steps,
-        group_names=group_names,
         torch_compile=args.kernel_args.torch_compile,
     )
 
     if eval_during_training:
         evaluate(
             val_dataloaders=val_dataloaders,
+            group_names=val_group_names,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
             context="val",
@@ -465,6 +453,7 @@ def train(
         if eval_during_training and (global_step % eval_interval == 0 or global_step == num_training_steps):
             evaluate(
                 val_dataloaders=val_dataloaders,
+                group_names=val_group_names,
                 global_step=global_step,
                 global_step_in_tokens=global_step_in_tokens,
                 context="val",
@@ -501,6 +490,7 @@ def train(
     if eval_during_training and not stopped_by_killswitch:
         evaluate(
             val_dataloaders=test_dataloaders,
+            group_names=test_group_names,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
             context="test",

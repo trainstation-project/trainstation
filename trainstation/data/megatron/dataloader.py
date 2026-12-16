@@ -57,6 +57,12 @@ class MegatronDataLoader:
 
         return batch
 
+    def reset(self) -> None:
+        """restarts at the first sample, an evaluation reads all of its dataset every time"""
+
+        self.consumed_samples = 0
+        self._iterator = self._get_iterator()
+
     def state_dict(self) -> dict:
         return {
             "consumed_samples": self.consumed_samples,
