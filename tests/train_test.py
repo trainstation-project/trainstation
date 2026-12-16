@@ -203,3 +203,15 @@ def test_pretraining_tracks_the_bits_per_byte_with_a_tokenizer(tmp_path) -> None
     # the labels are t0 ... t15 in turn, 38 bytes every 16 tokens
     for loss, bpb in zip(val_losses, val_bpbs):
         assert bpb == pytest.approx(loss / (math.log(2) * 38 / 16), rel=0.02, abs=1e-3)
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_pretraining_tracks_the_perplexity(tmp_path) -> None:
+    output = _run_pretraining(tmp_path, nproc=1)
+
+    val_losses = _get_losses(output, "val")
+    val_perplexities = [float(perplexity) for perplexity in re.findall(r"val-perplexity = ([\d.]+)", output)]
+    assert len(val_perplexities) == len(val_losses) == 3
+
+    for loss, perplexity in zip(val_losses, val_perplexities):
+        assert perplexity == pytest.approx(math.exp(loss), rel=0.02, abs=1e-3)

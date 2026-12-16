@@ -244,7 +244,10 @@ def evaluate(
         totals = MetricsTrackingDict({"totals": totals}).all_reduce(average=False)["totals"]
 
         # normalized by the global number of tokens, like the training loss
-        metrics_tracker = MetricsTrackingDict({"loss": totals[0] / totals[1], "tokens": global_step_in_tokens})
+        loss = totals[0] / totals[1]
+        metrics_tracker = MetricsTrackingDict(
+            {"loss": loss, "perplexity": torch.exp(loss), "tokens": global_step_in_tokens}
+        )
 
         if token_byte_lengths is not None:
             metrics_tracker["bits-per-byte"] = get_bits_per_byte(totals[0], totals[2])
