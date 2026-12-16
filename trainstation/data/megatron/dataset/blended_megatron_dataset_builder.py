@@ -114,49 +114,41 @@ def _get_num_samples_per_prefix(prefixes: list[str], node_uses_local_storage: bo
     return num_samples
 
 
-def _get_sizes_for_blend(weights: list[float], target_num_samples_per_split: list[int]) -> list[list[int]]:
-    """Determine the contribution of the MegatronDataset splits to the BlendedDataset splits
+def _get_sizes_for_blend(weights: list[float], num_samples: int) -> list[int]:
+    """Determine the contribution of each MegatronDataset to a BlendedDataset
 
     Args:
         weights (list[float]): The normalized weight for each dataset in the blend e.g. [0.3, 0.7]
-
-        target_num_samples_per_split (list[int]): The number of samples to target for each
-        BlendedDataset split
+        num_samples (int): The number of samples to target for the BlendedDataset
 
     Returns:
-        list[list[int]]: The number of samples to request per MegatronDataset per split
+        list[int]: The number of samples to request per MegatronDataset
     """
 
     # Use 0.5% target margin to ensure we satiate the network
-    return [
-        [int(math.ceil(target_num_samples * weight * 1.005)) for target_num_samples in target_num_samples_per_split]
-        for weight in weights
-    ]
+    return [int(math.ceil(num_samples * weight * 1.005)) for weight in weights]
 
 
-def _get_appropriate_dtype_for_range(split_idx_bounds: list[int]) -> np.dtype:
-    max_value = max(split_idx_bounds)
-
+def _get_appropriate_dtype_for_range(max_value: int) -> np.dtype:
     if max_value <= np.iinfo(np.int32).max:
         dtype = np.int32
     elif max_value <= np.iinfo(np.int64).max:
         dtype = np.int64
     else:
-        raise ValueError("value for split idx is too large")
+        raise ValueError("value for idx is too large")
 
     return dtype
 
 
 def build(
-    sizes: list[int],
+    blend: list[str] | None,
+    index_split: Split,
+    num_samples: int,
     sequence_length: int,
     tokenizer: PreTrainedTokenizerBase,
     node_uses_local_storage: bool,
     random_seed: int,
     name: str | None = None,
-    blend: list[str] | None = None,
-    blend_per_split: list[list[str] | None] | None = None,
-    split: str | None = None,
     path_to_cache: str | None = None,
     fim_rate: float = 0,
     fim_spm_rate: float = 0,
