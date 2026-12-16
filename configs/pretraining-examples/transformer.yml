@@ -6,11 +6,11 @@ datasets:
   - class_name: MegatronDataset
     data_sampling_ratio: 1
     class_args:
-      eval_steps: 2
       data_cache_path: cache
-      # each is a list of Megatron prefixes (the .bin and .idx files), or of weights and prefixes to blend several datasets
+      # a list of Megatron prefixes (the .bin and .idx files), or of weights and prefixes to blend several datasets
       train_data_path:
         - data_text
+      # lists of Megatron prefixes, each evaluated separately on all of its samples
       val_data_path:
         - data_text_val
       test_data_path:

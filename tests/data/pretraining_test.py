@@ -45,7 +45,6 @@ def _training_args(tmp_path, num_documents: int = 100) -> TrainingArgs:
                     "val_data_path": [prefix],
                     "test_data_path": [prefix],
                     "sequence_length": _SEQUENCE_LENGTH,
-                    "eval_steps": 2,
                     "data_cache_path": str(tmp_path / "cache"),
                     "num_workers": 0,
                 },
@@ -107,3 +106,39 @@ def test_pretraining_dataloaders_resume_from_state_dict(tmp_path, monkeypatch: p
     resumed.load_state_dict(state_dict)
 
     assert torch.equal(next(resumed)["text"], batches[2])
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its_samples(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _single_process(monkeypatch)
+    args = _training_args(tmp_path)
+
+    # 2 validation datasets of 100 and 50 documents of 8 tokens, not blended
+    other = str(tmp_path / "other")
+    builder = MMapIndexedDatasetBuilder(get_bin_path(other))
+    for _ in range(50):
+        builder.add_item(torch.arange(8))
+        builder.end_document()
+    builder.finalize(get_idx_path(other))
+
+    args.datasets[0].class_args["val_data_path"] = [args.datasets[0].class_args["val_data_path"][0], other]
+    del args.datasets[0].class_args["test_data_path"]
+
+    _, val, test = get_pretraining_dataloaders(args, tokenizer=None)
+
+    assert test == []
+    assert len(val) == 2
+
+    for dataloader, num_tokens in zip(val, [800, 400]):
+        # all the samples of an epoch, the last token of a sample is the first of the next
+        num_samples = (num_tokens - 1) // _SEQUENCE_LENGTH
+        assert len(dataloader.dataset) == num_samples
+
+        num_batches = sum(1 for _ in dataloader)
+        assert num_batches == num_samples // _MICRO_BATCH_SIZE
+
+        # an evaluation reads the whole dataset again
+        dataloader.reset()
+        assert sum(1 for _ in dataloader) == num_batches

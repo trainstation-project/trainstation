@@ -11,6 +11,7 @@ from trainstation.data.megatron import (
     MegatronDataLoader,
     Split,
     build,
+    build_gpt_dataset,
     compile_helpers,
 )
 from trainstation.logging_utils import log_rank_0
@@ -19,16 +20,6 @@ from trainstation.parallel import ProcessGroupManager
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizerBase
-
-
-def _get_train_val_test_samples(
-    num_training_steps: int, global_batch_size: int, eval_interval: int, eval_steps: int
-) -> tuple[int, int, int]:
-    train_samples = num_training_steps * global_batch_size
-    val_samples = (num_training_steps // eval_interval + 1) * eval_steps * global_batch_size
-    test_samples = eval_steps * global_batch_size
-
-    return train_samples, val_samples, test_samples
 
 
 def _get_dataloader(
@@ -69,9 +60,6 @@ def get_pretraining_dataloaders(
     assert len(args.datasets) == 1
     class_args = args.datasets[0].class_args
 
-    assert args.datasets[0].max_input_tokens is None
-    assert args.datasets[0].max_output_tokens is None
-
     micro_batch_size = args.training_parameters.micro_batch_size
     gradient_accumulation_steps = args.training_parameters.gradient_accumulation_steps
     num_pipeline_stages = args.distributed_args.num_pipeline_stages
@@ -85,13 +73,6 @@ def get_pretraining_dataloaders(
 
     log_rank_0(logging.INFO, "> building train, validation, and test datasets for GPT ...")
 
-    train_samples, val_samples, test_samples = _get_train_val_test_samples(
-        args.training_parameters.num_training_steps,
-        args.training_parameters.global_batch_size,
-        args.training_parameters.eval_interval,
-        class_args.get("eval_steps"),
-    )
-
     dataset_kwargs = dict(
         sequence_length=class_args.get("sequence_length"),
         path_to_cache=class_args.get("data_cache_path"),
@@ -103,22 +84,21 @@ def get_pretraining_dataloaders(
     )
 
     train_ds = build(
-        class_args["train_data_path"], index_split=Split.train, num_samples=train_samples, **dataset_kwargs
+        class_args["train_data_path"],
+        index_split=Split.train,
+        num_samples=args.training_parameters.num_training_steps * args.training_parameters.global_batch_size,
+        **dataset_kwargs,
     )
 
-    # the validation and test datasets are optional
-    val_ds = None
-    if "val_data_path" in class_args:
-        val_ds = build(class_args["val_data_path"], index_split=Split.valid, num_samples=val_samples, **dataset_kwargs)
+    val_ds = [
+        build_gpt_dataset(prefix, index_split=Split.valid, **dataset_kwargs)
+        for prefix in class_args.get("val_data_path", [])
+    ]
 
-    test_ds = None
-    if "test_data_path" in class_args:
-        test_ds = build(
-            class_args["test_data_path"], index_split=Split.test, num_samples=test_samples, **dataset_kwargs
-        )
-
-    val_ds = [val_ds]
-    test_ds = [test_ds]
+    test_ds = [
+        build_gpt_dataset(prefix, index_split=Split.test, **dataset_kwargs)
+        for prefix in class_args.get("test_data_path", [])
+    ]
 
     log_rank_0(logging.INFO, "> finished creating GPT datasets ...")
 
