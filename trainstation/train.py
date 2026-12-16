@@ -35,9 +35,11 @@ from trainstation.modeling_utils import (
     IGNORE_INDEX,
     MoE,
     get_autoregressive_language_modeling_loss,
+    get_bits_per_byte,
     get_global_num_tokens,
     get_input_ids_and_labels,
     get_model_container,
+    get_num_bytes,
 )
 from trainstation.optimization import (
     OptimizerContainer,
@@ -47,6 +49,7 @@ from trainstation.optimization import (
 )
 from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import ProcessGroupManager
+from trainstation.tokenizer import Tokenizer
 from trainstation.train_utils import clip_grad_norm_, track_metrics
 from trainstation.utils import GarbageCollection
 
@@ -190,6 +193,7 @@ def evaluate(
     experiments_tracker: ExperimentsTracker,
     context: str,
     torch_compile: bool,
+    token_byte_lengths: torch.Tensor | None = None,
 ) -> None:
     """main validation loop for the program, every dataset is read entirely
 
@@ -202,6 +206,8 @@ def evaluate(
         experiments_tracker (ExperimentsTracker): metrics tracker
         context (str): context
         torch_compile (bool): compile the loss
+        token_byte_lengths (torch.Tensor | None): number of bytes of every token (`Tokenizer`), on the device, the
+            bits per byte are tracked with it
     """
 
     model_container.eval()
@@ -215,8 +221,8 @@ def evaluate(
 
         val_dataloader.reset()
 
-        # the summed loss and number of tokens, in fp64 to sum a whole dataset exactly
-        totals = torch.zeros(2, dtype=torch.float64, device=Accelerator.get_current_device())
+        # the summed loss, number of tokens and number of bytes, in fp64 to sum a whole dataset exactly
+        totals = torch.zeros(3, dtype=torch.float64, device=Accelerator.get_current_device())
         for batch in val_dataloader:
             input_ids, labels = get_input_ids_and_labels(batch)
             loss = get_autoregressive_language_modeling_loss(
@@ -225,12 +231,23 @@ def evaluate(
                 labels,
                 torch_compile=torch_compile,
             )
-            totals += torch.stack([loss.double(), (labels != IGNORE_INDEX).sum().double()])
+
+            num_tokens = (labels != IGNORE_INDEX).sum()
+
+            if token_byte_lengths is None:
+                num_bytes = num_tokens.new_zeros(())
+            else:
+                num_bytes = get_num_bytes(labels, token_byte_lengths)
+
+            totals += torch.stack([loss.double(), num_tokens.double(), num_bytes.double()])
 
         totals = MetricsTrackingDict({"totals": totals}).all_reduce(average=False)["totals"]
 
         # normalized by the global number of tokens, like the training loss
         metrics_tracker = MetricsTrackingDict({"loss": totals[0] / totals[1], "tokens": global_step_in_tokens})
+
+        if token_byte_lengths is not None:
+            metrics_tracker["bits-per-byte"] = get_bits_per_byte(totals[0], totals[2])
 
         track_val_metrics(
             global_step=global_step,
@@ -256,6 +273,7 @@ def train(
     num_flops_per_token: int,
     starting_iteration: int = 0,
     starting_cumulative_cost_usd: float = 0,
+    tokenizer: Tokenizer | None = None,
 ) -> None:
     """main training loop for the program
 
@@ -301,6 +319,9 @@ def train(
         model_container=model_container,
         experiments_tracker=experiments_tracker,
         torch_compile=args.kernel_args.torch_compile,
+        token_byte_lengths=(
+            None if tokenizer is None else tokenizer.token_byte_lengths.to(Accelerator.get_current_device())
+        ),
     )
 
     if eval_during_training:
@@ -546,7 +567,9 @@ def main() -> None:
         extra_lr_scheduler_args=args.lr_scheduler_args.extra_lr_scheduler_args,
     )
 
-    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args)
+    # the data is already tokenized, the tokenizer is used for FIM and the bits per byte of the evaluation
+    tokenizer = None if args.tokenizer_args is None else args.tokenizer_args()
+    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer)
 
     starting_iteration = 0
     metadata = {}
@@ -593,6 +616,7 @@ def main() -> None:
             num_flops_per_token=num_flops_per_token,
             starting_iteration=starting_iteration,
             starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
+            tokenizer=tokenizer,
         )
 
     experiments_tracker.finish()

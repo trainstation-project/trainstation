@@ -1,11 +1,32 @@
 from __future__ import annotations
 
+import json
+import re
+
+import torch
+
 from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.packages import is_transformers_available
 
 
 if is_transformers_available():
     from transformers import AutoTokenizer
+
+
+# a byte fallback token of a SentencePiece tokenizer (Llama 2, Mistral), a single raw byte
+_BYTE_FALLBACK_TOKEN = re.compile(r"<0x[0-9A-Fa-f]{2}>")
+# the SentencePiece (Metaspace) marker of a space
+_METASPACE = "▁"
+
+
+def _uses_byte_level_decoder(decoder: dict | None) -> bool:
+    if decoder is None:
+        return False
+
+    if decoder["type"] == "Sequence":
+        return any(_uses_byte_level_decoder(child) for child in decoder["decoders"])
+
+    return decoder["type"] == "ByteLevel"
 
 
 class Tokenizer(Buildable):
@@ -27,6 +48,38 @@ class Tokenizer(Buildable):
 
         if config.additional_special_tokens is not None:
             self.tokenizer.add_special_tokens({"additional_special_tokens": config.additional_special_tokens})
+
+        # the number of UTF-8 bytes of the text of every token, to normalize the loss per byte (bits per byte)
+        self.token_byte_lengths = self._get_token_byte_lengths()
+
+    def _get_token_byte_lengths(self) -> torch.Tensor:
+        assert self.tokenizer.is_fast, "the byte lengths need a fast (Rust) tokenizer"
+
+        decoder = json.loads(self.tokenizer.backend_tokenizer.to_str())["decoder"]
+        is_byte_level = _uses_byte_level_decoder(decoder)
+
+        special_ids = set(self.tokenizer.all_special_ids)
+        added_tokens = self.tokenizer.added_tokens_decoder
+
+        byte_lengths = torch.zeros(len(self.tokenizer), dtype=torch.long)
+        for token_id, token in enumerate(self.tokenizer.convert_ids_to_tokens(range(len(self.tokenizer)))):
+            added_token = added_tokens.get(token_id)
+
+            if token_id in special_ids or (added_token is not None and added_token.special):
+                continue
+
+            if added_token is not None:
+                # added tokens are stored as their text, not in the encoding of the vocabulary
+                byte_lengths[token_id] = len(token.encode("utf-8"))
+            elif is_byte_level:
+                # every character of a byte-level token stands for a single byte
+                byte_lengths[token_id] = len(token)
+            elif _BYTE_FALLBACK_TOKEN.fullmatch(token):
+                byte_lengths[token_id] = 1
+            else:
+                byte_lengths[token_id] = len(token.replace(_METASPACE, " ").encode("utf-8"))
+
+        return byte_lengths
 
     @property
     def eos_token_id(self) -> int | None:

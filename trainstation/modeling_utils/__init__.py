@@ -47,8 +47,10 @@ from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.loss import (
     IGNORE_INDEX,
     get_autoregressive_language_modeling_loss,
+    get_bits_per_byte,
     get_global_num_tokens,
     get_input_ids_and_labels,
+    get_num_bytes,
 )
 from trainstation.modeling_utils.mlp_blocks import (
     MLP,
