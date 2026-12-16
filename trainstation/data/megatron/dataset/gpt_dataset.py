@@ -6,7 +6,6 @@ import logging
 import os
 import time
 from collections import OrderedDict
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -14,10 +13,7 @@ import torch
 from trainstation.data.megatron.dataset.indexed_dataset import MMapIndexedDataset
 from trainstation.data.megatron.dataset.utils import Split, build_sample_idx
 from trainstation.logging_utils import log_rank_0
-
-
-if TYPE_CHECKING:
-    from transformers import PreTrainedTokenizerBase
+from trainstation.tokenizer import Tokenizer
 
 
 _FIM_PREFIX = "<fim_prefix>"
@@ -33,7 +29,7 @@ class GPTDataset(torch.utils.data.Dataset):
         indexed_indices: np.ndarray,
         num_samples: int | None,
         index_split: Split,
-        tokenizer: PreTrainedTokenizerBase,
+        tokenizer: Tokenizer | None,
         sequence_length: int,
         name: str | None,
         path_to_cache: str | None,
@@ -470,7 +466,7 @@ def permute(
     np_rng: np.random.RandomState,
     fim_rate: float,
     fim_spm_rate: float,
-    tokenizer: PreTrainedTokenizerBase,
+    tokenizer: Tokenizer,
     truncate_or_pad: bool = True,
     suffix_tok_id: int | None = None,
     prefix_tok_id: int | None = None,

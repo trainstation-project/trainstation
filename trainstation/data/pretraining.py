@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
 
 from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs
@@ -15,34 +14,7 @@ from trainstation.data.megatron import (
     compile_helpers,
 )
 from trainstation.logging_utils import log_rank_0
-from trainstation.packages import is_transformers_available
 from trainstation.parallel import ProcessGroupManager
-
-
-if is_transformers_available():
-    from transformers import AutoTokenizer
-
-if TYPE_CHECKING:
-    from transformers import PreTrainedTokenizerBase
-
-
-def _get_tokenizer(args: TrainingArgs) -> PreTrainedTokenizerBase | None:
-    """the data is already tokenized, a tokenizer is only needed for FIM (fim_rate > 0)"""
-
-    if args.datasets[0].class_args.get("fim_rate", 0) == 0:
-        return None
-
-    assert is_transformers_available(), "FIM needs a tokenizer, install transformers"
-
-    tokenizer_name = args.tokenizer_args.tokenizer_name or args.model_args.model_name
-    assert tokenizer_name is not None, "FIM needs a tokenizer, set tokenizer_args.tokenizer_name"
-
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, trust_remote_code=args.model_args.trust_remote_code)
-
-    if args.tokenizer_args.additional_special_tokens is not None:
-        tokenizer.add_special_tokens({"additional_special_tokens": args.tokenizer_args.additional_special_tokens})
-
-    return tokenizer
 
 
 def _get_dataloader(
@@ -92,7 +64,11 @@ def get_pretraining_dataloaders(
         args.datasets[0].class_name == "MegatronDataset"
     ), f"only MegatronDataset is supported, got ({args.datasets[0].class_name})"
 
-    tokenizer = _get_tokenizer(args)
+    # the data is already tokenized, a tokenizer is only needed for FIM
+    tokenizer = None
+    if class_args.get("fim_rate", 0) != 0:
+        assert args.tokenizer_args is not None, "FIM needs a tokenizer, set tokenizer_args"
+        tokenizer = args.tokenizer_args()
 
     compile_helpers()
 
