@@ -1,6 +1,5 @@
 import logging
 import os
-import re
 from enum import Enum
 
 import numpy as np
@@ -60,13 +59,3 @@ def normalize(weights: list[float]) -> list[float]:
     w_sum = np.sum(w)
     w = (w / w_sum).tolist()
     return w
-
-
-def parse_and_normalize_split(split: str) -> list[float]:
-    split = list(map(float, re.findall(r"[.0-9]+", split)))
-    split = split + [0.0 for _ in range(len(Split) - len(split))]
-
-    assert len(split) == len(Split)
-    assert all(map(lambda _: _ >= 0.0, split))
-
-    return normalize(split)

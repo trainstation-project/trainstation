@@ -1,7 +1,6 @@
 from trainstation.data.megatron.dataloader import MegatronDataLoader
 from trainstation.data.megatron.dataset import (
     BlendedDataset,
-    ConcatenatedDataset,
     GPTDataset,
     MMapIndexedDataset,
     MMapIndexedDatasetBuilder,

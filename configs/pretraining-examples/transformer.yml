@@ -8,9 +8,13 @@ datasets:
     class_args:
       eval_steps: 2
       data_cache_path: cache
-      data_path:
+      # each is a list of Megatron prefixes (the .bin and .idx files), or of weights and prefixes to blend several datasets
+      train_data_path:
         - data_text
-      split: 98,1,1
+      val_data_path:
+        - data_text_val
+      test_data_path:
+        - data_text_test
       sequence_length: 2048
 
 model_args:

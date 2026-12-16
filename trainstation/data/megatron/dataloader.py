@@ -5,16 +5,9 @@ from collections.abc import Iterator
 
 from torch.utils.data import DataLoader
 
-from trainstation.data.megatron.dataset import BlendedDataset, ConcatenatedDataset, GPTDataset
+from trainstation.data.megatron.dataset import BlendedDataset, GPTDataset
 from trainstation.data.megatron.sampler import MegatronBatchSampler
 from trainstation.logging_utils import log_rank_0
-
-
-def _get_index_fingerprint(dataset: BlendedDataset | ConcatenatedDataset | GPTDataset) -> str:
-    if isinstance(dataset, ConcatenatedDataset):
-        return ",".join(subset.dataset.unique_description_hash for subset in dataset.datasets)
-
-    return dataset.unique_description_hash
 
 
 class MegatronDataLoader:
@@ -25,7 +18,7 @@ class MegatronDataLoader:
     the same on every rank, so a run can resume with a different data parallel world size.
 
     Args:
-        dataset (BlendedDataset | ConcatenatedDataset | GPTDataset): the dataset
+        dataset (BlendedDataset | GPTDataset): the dataset
         micro_batch_size (int): samples in a batch of this rank
         num_replicas (int): data parallel world size
         rank (int): data parallel rank
@@ -35,7 +28,7 @@ class MegatronDataLoader:
 
     def __init__(
         self,
-        dataset: BlendedDataset | ConcatenatedDataset | GPTDataset,
+        dataset: BlendedDataset | GPTDataset,
         micro_batch_size: int,
         num_replicas: int,
         rank: int,
@@ -50,7 +43,7 @@ class MegatronDataLoader:
         self.pin_memory = pin_memory
 
         self.samples_per_global_batch = micro_batch_size * num_replicas
-        self.index_fingerprint = _get_index_fingerprint(dataset)
+        self.index_fingerprint = dataset.unique_description_hash
         self.consumed_samples = 0
         self._iterator = self._get_iterator()
 
@@ -76,7 +69,7 @@ class MegatronDataLoader:
         if state_dict["index_fingerprint"] != self.index_fingerprint:
             log_rank_0(
                 logging.WARN,
-                "the sample index differs from the checkpoint's (the data paths, the split, the seed or the number "
+                "the sample index differs from the checkpoint's (the data paths, the seed or the number "
                 f"of samples changed), resuming at sample {state_dict['consumed_samples']} follows a different "
                 "sample order",
             )

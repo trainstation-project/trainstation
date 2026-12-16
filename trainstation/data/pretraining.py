@@ -7,9 +7,9 @@ from trainstation.accelerator import Accelerator
 from trainstation.arguments import TrainingArgs
 from trainstation.data.megatron import (
     BlendedDataset,
-    ConcatenatedDataset,
     GPTDataset,
     MegatronDataLoader,
+    Split,
     build,
     compile_helpers,
 )
@@ -32,7 +32,7 @@ def _get_train_val_test_samples(
 
 
 def _get_dataloader(
-    dataset: BlendedDataset | ConcatenatedDataset | GPTDataset | None,
+    dataset: BlendedDataset | GPTDataset | None,
     micro_batch_size: int,
     gradient_accumulation_steps: int,
     num_pipeline_stages: int,
@@ -85,24 +85,15 @@ def get_pretraining_dataloaders(
 
     log_rank_0(logging.INFO, "> building train, validation, and test datasets for GPT ...")
 
-    # Option 1: data loading using --data-path with single file
-    # Option 2: data loading using --data-path with multiple weighted files
-    # Option 3: data loading using --(train|val|test)-data-path with multiple weighted files
-    train_ds, val_ds, test_ds = build(
-        sizes=_get_train_val_test_samples(
-            args.training_parameters.num_training_steps,
-            args.training_parameters.global_batch_size,
-            args.training_parameters.eval_interval,
-            class_args.get("eval_steps"),
-        ),
+    train_samples, val_samples, test_samples = _get_train_val_test_samples(
+        args.training_parameters.num_training_steps,
+        args.training_parameters.global_batch_size,
+        args.training_parameters.eval_interval,
+        class_args.get("eval_steps"),
+    )
+
+    dataset_kwargs = dict(
         sequence_length=class_args.get("sequence_length"),
-        blend=class_args.get("data_path"),
-        blend_per_split=[
-            class_args.get("train_data_path"),
-            class_args.get("val_data_path"),
-            class_args.get("test_data_path"),
-        ],
-        split=class_args.get("split"),
         path_to_cache=class_args.get("data_cache_path"),
         fim_rate=class_args.get("fim_rate", 0),
         fim_spm_rate=class_args.get("fim_spm_rate", 0.5),
@@ -111,10 +102,23 @@ def get_pretraining_dataloaders(
         random_seed=class_args.get("seed", args.random_args.seed),
     )
 
-    if not isinstance(val_ds, list):
-        val_ds = [val_ds]
-    if not isinstance(test_ds, list):
-        test_ds = [test_ds]
+    train_ds = build(
+        class_args["train_data_path"], index_split=Split.train, num_samples=train_samples, **dataset_kwargs
+    )
+
+    # the validation and test datasets are optional
+    val_ds = None
+    if "val_data_path" in class_args:
+        val_ds = build(class_args["val_data_path"], index_split=Split.valid, num_samples=val_samples, **dataset_kwargs)
+
+    test_ds = None
+    if "test_data_path" in class_args:
+        test_ds = build(
+            class_args["test_data_path"], index_split=Split.test, num_samples=test_samples, **dataset_kwargs
+        )
+
+    val_ds = [val_ds]
+    test_ds = [test_ds]
 
     log_rank_0(logging.INFO, "> finished creating GPT datasets ...")
 
