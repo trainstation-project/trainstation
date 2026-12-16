@@ -14,7 +14,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--input", type=str, required=True, help="path of the .jsonl or .jsonl.gz file")
     parser.add_argument("--json-keys", nargs="+", default=["text"], help="keys of the text to tokenize")
     parser.add_argument("--tokenizer", type=str, required=True, help="name or path of the tokenizer")
-    parser.add_argument("--append-eod", action="store_true", help="append the EOS token to every document")
     parser.add_argument("--output-prefix", type=str, required=True, help="path of the output files without suffix")
     args = parser.parse_args(argv)
 
@@ -22,9 +21,8 @@ def main(argv: list[str] | None = None) -> None:
     input_file = args.input
     output_prefix = args.output_prefix
     json_keys = args.json_keys
-    append_eod = args.append_eod
 
-    assert not append_eod or tokenizer.eos_token_id is not None, "the tokenizer has no EOS token to append"
+    assert tokenizer.eos_token_id is not None, "the tokenizer has no EOS token to append"
 
     dtype = DType.optimal_dtype(len(tokenizer))
     builders = {
@@ -37,8 +35,7 @@ def main(argv: list[str] | None = None) -> None:
 
             for key in json_keys:
                 token_ids = tokenizer.encode(document[key])
-                if append_eod:
-                    token_ids.append(tokenizer.eos_token_id)
+                token_ids.append(tokenizer.eos_token_id)
 
                 builders[key].add_item(torch.tensor(token_ids, dtype=torch.int64))
                 builders[key].end_document()

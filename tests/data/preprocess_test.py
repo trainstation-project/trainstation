@@ -45,7 +45,6 @@ def test_main_writes_every_document_with_an_eos(tmp_path, suffix: str) -> None:
             f"{tmp_path}/tokenizer",
             "--output-prefix",
             f"{tmp_path}/out",
-            "--append-eod",
         ]
     )
 
@@ -70,11 +69,11 @@ def test_main_writes_a_dataset_per_json_key(tmp_path) -> None:
         ]
     )
 
-    assert _read_documents(f"{tmp_path}/out_input") == [[2]]
-    assert _read_documents(f"{tmp_path}/out_output") == [[3, 3]]
+    assert _read_documents(f"{tmp_path}/out_input") == [[2, 1]]
+    assert _read_documents(f"{tmp_path}/out_output") == [[3, 3, 1]]
 
 
-def test_appending_the_eod_needs_an_eos_token(tmp_path) -> None:
+def test_main_needs_an_eos_token(tmp_path) -> None:
     _save_tokenizer(f"{tmp_path}/tokenizer", eos_token=None)
     _write_jsonl(f"{tmp_path}/data.jsonl", [{"text": "hello"}])
 
@@ -87,6 +86,5 @@ def test_appending_the_eod_needs_an_eos_token(tmp_path) -> None:
                 f"{tmp_path}/tokenizer",
                 "--output-prefix",
                 f"{tmp_path}/out",
-                "--append-eod",
             ]
         )
