@@ -5,6 +5,7 @@ from pydantic import field_validator
 
 from trainstation.activation_checkpointing import ActivationCheckpointingMethod
 from trainstation.config_utils import BaseArgs
+from trainstation.data import MegatronDatasetBuilder
 from trainstation.kernels import Kernel
 from trainstation.logging_utils import set_logger
 from trainstation.math import divide_if_divisible
@@ -156,22 +157,6 @@ class LoadArgs(BaseArgs):
 
         if self.load_lr_scheduler:
             assert self.resume_learning_rate, "resume learning rate needs to be True when reloading LR scheduler"
-
-
-class DatasetArgs(BaseArgs):
-    # dataset class
-    class_name: str = None
-    # class args for dataset
-    class_args: dict = {}
-    # data sampling proportions
-    data_sampling_ratio: int | None = None
-
-    def model_post_init(self, __context: Any) -> None:
-        _check_not_None([(self.class_name, "dataset class_name")])
-
-        # data_sampling_ratios
-        if self.data_sampling_ratio is not None:
-            assert self.data_sampling_ratio > 0, "data_sampling_ratio should be a positive integer"
 
 
 class ModuleParameterMatch(BaseArgs):
@@ -383,8 +368,8 @@ class TrainingArgs(BaseArgs):
     optimizer_args: list[OptimizerArgs] = None
     # lr_scheduler related arguments
     lr_scheduler_args: LRSchedulerArgs = LRSchedulerArgs()
-    # list of datasets to use
-    datasets: list[DatasetArgs] = []
+    # the pretraining data
+    dataset: MegatronDatasetBuilder.Config | None = None
     # save related arguments
     save_args: SaveArgs = None
     # load related arguments
@@ -413,12 +398,9 @@ class TrainingArgs(BaseArgs):
                 (self.model_args, "model_args"),
                 (self.optimizer_args, "optimizer_args"),
                 (self.save_args, "save_args"),
-                (self.datasets, "datasets"),
+                (self.dataset, "dataset"),
             ]
         )
-
-        # datasets
-        assert len(self.datasets) != 0, "datasets cannot be an empty list"
 
         # optimizers
         assert len(self.optimizer_args) != 0, "optimizer_args cannot be an empty list"

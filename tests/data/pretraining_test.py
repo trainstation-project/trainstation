@@ -4,7 +4,7 @@ import torch
 from torch.utils.cpp_extension import is_ninja_available
 
 from trainstation.arguments import TrainingArgs
-from trainstation.data import get_pretraining_dataloaders
+from trainstation.data import MegatronDatasetBuilder, get_pretraining_dataloaders
 from trainstation.data.megatron import MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
 from trainstation.parallel import ProcessGroupManager
 
@@ -37,19 +37,14 @@ def _training_args(tmp_path, num_documents: int = 100) -> TrainingArgs:
     args = TrainingArgs(
         model_args={"pretrained_config": {"model_type": "gpt_base"}},
         optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
-        datasets=[
-            {
-                "class_name": "MegatronDataset",
-                "class_args": {
-                    "train_data_path": [prefix],
-                    "val_data_path": [prefix],
-                    "test_data_path": [prefix],
-                    "sequence_length": _SEQUENCE_LENGTH,
-                    "data_cache_path": str(tmp_path / "cache"),
-                    "num_workers": 0,
-                },
-            }
-        ],
+        dataset={
+            "train_data_path": [prefix],
+            "val_data_path": [prefix],
+            "test_data_path": [prefix],
+            "sequence_length": _SEQUENCE_LENGTH,
+            "data_cache_path": str(tmp_path / "cache"),
+            "num_workers": 0,
+        },
         save_args={"save_path": str(tmp_path / "checkpoints"), "save_interval": 10},
         training_parameters={
             "num_training_steps": 10,
@@ -64,17 +59,9 @@ def _training_args(tmp_path, num_documents: int = 100) -> TrainingArgs:
     return args
 
 
-def test_pretraining_dataloaders_only_support_megatron(tmp_path) -> None:
-    args = _training_args(tmp_path)
-    args.datasets[0].class_name = "HuggingFaceDataset"
-
-    with pytest.raises(AssertionError, match="only MegatronDataset is supported"):
-        get_pretraining_dataloaders(args)
-
-
 def test_pretraining_dataloaders_need_a_tokenizer_for_fim(tmp_path) -> None:
     args = _training_args(tmp_path)
-    args.datasets[0].class_args["fim_rate"] = 0.5
+    args.dataset.fim_rate = 0.5
 
     with pytest.raises(AssertionError, match="FIM needs a tokenizer"):
         get_pretraining_dataloaders(args)
@@ -131,8 +118,8 @@ def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its
         builder.end_document()
     builder.finalize(get_idx_path(other))
 
-    args.datasets[0].class_args["val_data_path"] = [args.datasets[0].class_args["val_data_path"][0], other]
-    del args.datasets[0].class_args["test_data_path"]
+    args.dataset.val_data_path = [args.dataset.val_data_path[0], other]
+    args.dataset.test_data_path = []
 
     _, val, test = get_pretraining_dataloaders(args)
 
@@ -150,3 +137,25 @@ def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its
         # an evaluation reads the whole dataset again
         dataloader.reset()
         assert sum(1 for _ in dataloader) == num_batches
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_megatron_dataset_is_built_by_its_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _single_process(monkeypatch)
+    config = _training_args(tmp_path).dataset
+
+    dataset = config(num_train_samples=40, seed=1)
+
+    assert type(dataset) is MegatronDatasetBuilder
+    # whole epochs of the data, at least the samples asked for
+    assert len(dataset.train_dataset) >= 40
+    assert len(dataset.val_datasets) == len(dataset.test_datasets) == 1
+
+    # the seed of the config replaces the run's
+    def _first_samples(dataset: MegatronDatasetBuilder) -> list[list[int]]:
+        return [dataset.train_dataset[i]["text"].tolist() for i in range(8)]
+
+    assert _first_samples(config(num_train_samples=40, seed=2)) != _first_samples(dataset)
+    assert _first_samples(config.model_copy(update={"seed": 1})(num_train_samples=40, seed=2)) == _first_samples(
+        dataset
+    )

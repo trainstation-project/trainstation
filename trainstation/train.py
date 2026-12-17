@@ -305,8 +305,8 @@ def train(
     track_model_statistics = args.logging_args.track_model_statistics
 
     # the datasets are named by their prefix in the metrics
-    val_group_names = [os.path.basename(path) for path in args.datasets[0].class_args.get("val_data_path", [])]
-    test_group_names = [os.path.basename(path) for path in args.datasets[0].class_args.get("test_data_path", [])]
+    val_group_names = [os.path.basename(path) for path in args.dataset.val_data_path]
+    test_group_names = [os.path.basename(path) for path in args.dataset.test_data_path]
 
     model_container.train()
 
@@ -314,7 +314,7 @@ def train(
     gradient_accumulation_steps = args.training_parameters.gradient_accumulation_steps
     global_batch_size = args.training_parameters.global_batch_size
 
-    sequence_length = args.datasets[0].class_args.get("sequence_length")
+    sequence_length = args.dataset.sequence_length
     tokens_per_batch = global_batch_size * sequence_length
     global_step_in_tokens = global_step * tokens_per_batch
 
@@ -551,9 +551,7 @@ def main() -> None:
     model_container = get_model_container(args)
 
     # counted before the model is distributed
-    num_flops_per_token = model_container[0].get_num_flops_per_token(
-        args.datasets[0].class_args.get("sequence_length")
-    )
+    num_flops_per_token = model_container[0].get_num_flops_per_token(args.dataset.sequence_length)
 
     model_container = wrap_model_container_for_distributed_training(args, model_container)
 

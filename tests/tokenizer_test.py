@@ -36,7 +36,7 @@ def test_training_args_parse_the_tokenizer_config() -> None:
     args = TrainingArgs(
         model_args={"pretrained_config": {"model_type": "gpt_base"}},
         optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
-        datasets=[{"class_name": "MegatronDataset", "class_args": {}}],
+        dataset={"train_data_path": ["data_text"], "sequence_length": 8},
         save_args={"save_path": "checkpoints", "save_interval": 10},
         training_parameters={
             "num_training_steps": 10,

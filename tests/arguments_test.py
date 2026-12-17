@@ -6,7 +6,6 @@ import pytest
 from pydantic import ValidationError
 
 from trainstation.arguments import (
-    DatasetArgs,
     DistributedArgs,
     KernelArgs,
     LoadArgs,
@@ -23,6 +22,7 @@ from trainstation.arguments import (
     ZeroTopologyArgs,
     get_args,
 )
+from trainstation.data import MegatronDatasetBuilder
 from trainstation.kernels import Kernel
 from trainstation.optimization import LRDecaySchedule
 
@@ -31,7 +31,7 @@ _PARAM_GROUPS = [{"name": "no_weight_decay", "patterns": ["*.bias"], "params_gro
 _TRAINING_CONFIG = {
     "model_args": {"pretrained_config": {"model_type": "gpt_base"}},
     "optimizer_args": {"param_groups": _PARAM_GROUPS},
-    "datasets": [{"class_name": "MegatronDataset"}],
+    "dataset": {"train_data_path": ["data_text"], "sequence_length": 2048},
     "save_args": {"save_path": "checkpoints", "save_interval": 100},
     "training_parameters": {
         "num_training_steps": 1000,
@@ -86,10 +86,12 @@ def test_removed_training_fields_are_rejected(removed_field: dict) -> None:
         TrainingArgs(**_training_config(**removed_field))
 
 
-@pytest.mark.parametrize("field", ["input_format", "output_format", "data_name"])
+@pytest.mark.parametrize(
+    "field", ["class_name", "class_args", "data_sampling_ratio", "data_path", "split", "eval_steps"]
+)
 def test_removed_dataset_fields_are_rejected(field: str) -> None:
     with _raises("Extra inputs are not permitted"):
-        DatasetArgs(class_name="MegatronDataset", **{field: "x"})
+        MegatronDatasetBuilder.Config(train_data_path=["data_text"], sequence_length=8, **{field: "x"})
 
 
 @pytest.mark.parametrize("field", ["model_args", "optimizer_args", "save_args"])
@@ -99,11 +101,6 @@ def test_training_required_fields(field: str) -> None:
 
     with _raises(f"{field} cannot be None"):
         TrainingArgs(**config)
-
-
-def test_training_requires_datasets() -> None:
-    with _raises("datasets cannot be an empty list"):
-        TrainingArgs(**_training_config(datasets=[]))
 
 
 def test_pipeline_parallel_rejects_eval_during_training() -> None:
@@ -254,14 +251,30 @@ def test_load_args() -> None:
         LoadArgs(load_path="checkpoints", resume_learning_rate=False)
 
 
-def test_dataset_args() -> None:
-    DatasetArgs(class_name="MegatronDataset", data_sampling_ratio=1)
+def test_dataset_config() -> None:
+    args = TrainingArgs(
+        **_training_config(
+            dataset={
+                # a blend of 2 prefixes, weights and prefixes
+                "train_data_path": [0.3, "a_text", 0.7, "b_text"],
+                "val_data_path": ["a_text_val"],
+                "sequence_length": 8,
+            }
+        )
+    )
 
-    with _raises("dataset class_name cannot be None"):
-        DatasetArgs()
+    assert type(args.dataset) is MegatronDatasetBuilder.Config
+    assert args.dataset.train_data_path == [0.3, "a_text", 0.7, "b_text"]
+    assert args.dataset.test_data_path == [] and args.dataset.seed is None
 
-    with _raises("data_sampling_ratio should be a positive integer"):
-        DatasetArgs(class_name="MegatronDataset", data_sampling_ratio=0)
+    # the type key names the dataset
+    assert TrainingArgs(**_training_config(dataset={**_TRAINING_CONFIG["dataset"], "type": "MegatronDatasetBuilder"}))
+
+    with _raises("dataset cannot be None"):
+        TrainingArgs(**_training_config(dataset=None))
+
+    with _raises("train_data_path"):
+        TrainingArgs(**_training_config(dataset={"sequence_length": 8}))
 
 
 def test_params_group_needs_module_matches_or_patterns() -> None:
