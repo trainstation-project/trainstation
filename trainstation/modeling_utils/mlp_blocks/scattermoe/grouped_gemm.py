@@ -49,13 +49,6 @@ def _warn_pointer_loads() -> None:
     logger.warning("ScatterMoE: GEMM input is not 16-byte aligned, using pointer loads instead of TMA (slower)")
 
 
-# only the pipelining is tuned (the tiles are fixed in `config.py`), it doesn't change the bits; configs that don't fit
-# in shared memory are skipped
-_PIPELINE_CONFIGS = [
-    triton.Config({}, num_warps=num_warps, num_stages=num_stages) for num_warps in (4, 8) for num_stages in (2, 3, 4)
-]
-
-
 def _descriptor_workspace(size: int, alignment: int, stream: int | None) -> torch.Tensor:
     return torch.empty(size, dtype=torch.int8, device="cuda")
 
@@ -312,24 +305,6 @@ def store_epilogue(
     column_parts(acc, n_block * BLOCK_N, _store_part, part_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
 
 
-@triton.autotune(
-    configs=_PIPELINE_CONFIGS,
-    key=[
-        "N",
-        "K",
-        "GATHER_A",
-        "TMA",
-        "TMA_GATHER",
-        "B_NK",
-        "EPILOGUE",
-        "INPUT_PRECISION",
-        "PERSISTENT",
-        "BLOCK_M",
-        "BLOCK_N",
-        "BLOCK_K",
-        "EPILOGUE_SUBTILE",
-    ],
-)
 @triton.jit
 def _grouped_gemm_m_kernel(
     a_desc,
@@ -489,6 +464,8 @@ def grouped_gemm_m(
         BLOCK_N=block_n,
         BLOCK_K=block_k,
         EPILOGUE_SUBTILE=config.epilogue_subtile,
+        num_warps=config.num_warps,
+        num_stages=config.num_stages,
     )
 
 
@@ -604,22 +581,6 @@ def _k_epilogue(acc, tile, dw_ptr, P: tl.constexpr, Q: tl.constexpr, BLOCK_P: tl
     tl.store(dw_ptr + offsets, acc.to(dw_ptr.dtype.element_ty), mask=(offs_p[:, None] < P) & (offs_q[None, :] < Q))
 
 
-@triton.autotune(
-    configs=_PIPELINE_CONFIGS,
-    key=[
-        "P",
-        "Q",
-        "E",
-        "GATHER_L",
-        "TMA_GATHER",
-        "EXPERT_DESC",
-        "INPUT_PRECISION",
-        "PERSISTENT",
-        "BLOCK_P",
-        "BLOCK_Q",
-        "BLOCK_M",
-    ],
-)
 @triton.jit
 def _grouped_gemm_k_kernel(
     l_desc,
@@ -760,6 +721,8 @@ def grouped_gemm_k(
             BLOCK_P=block_p,
             BLOCK_Q=block_q,
             BLOCK_M=block_m,
+            num_warps=config.num_warps,
+            num_stages=config.num_stages,
         )
     finally:
         if allocator is not None:
