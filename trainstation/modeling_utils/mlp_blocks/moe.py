@@ -6,10 +6,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import Field, PrivateAttr
-from torch.distributed._functional_collectives import all_reduce
 
 from trainstation.config_utils import BuildableArgs
-from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
+from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_Z_LOSS
 from trainstation.kernels import Kernel, is_kernel_allowed
 from trainstation.metrics import get_extra_metrics
 from trainstation.modeling_utils.activations import GLU, Activation, SiLU, sigmoid
@@ -17,9 +16,13 @@ from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
 from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.mlp_blocks.load_balancing import (
+    AuxLossFreeLoadBalancer,
+    LoadBalancer,
+    SwitchLossLoadBalancer,
+)
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
 from trainstation.packages import is_cute_dsl_available, is_sonicmoe_available, is_triton_available
-from trainstation.parallel import ProcessGroupManager
 
 
 if is_cute_dsl_available():
@@ -109,7 +112,8 @@ class MoE(BaseModule):
         activation: Activation.Config
         num_experts_per_tok: int
         dropout: Dropout.Config = Dropout.Config()
-        router_aux_loss_coefficient: float = 0.001
+        # the switch loss by default
+        load_balancer: LoadBalancer.Config = SwitchLossLoadBalancer.Config()
         z_loss_coefficient: float = 0.0001
         normalized_topk: bool = True
         # index of the layer (inferred by the Transformer), names the router metrics
@@ -200,11 +204,18 @@ class MoE(BaseModule):
 
         self.dropout = config.dropout()
 
+        self.load_balancer = config.load_balancer.with_inferred(
+            layer_idx=self.layer_idx, num_experts=self.num_experts, top_k=self.top_k
+        )()
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         input_shape = x.size()
         x = x.view(-1, self.hidden_size)
 
         if is_kernel_allowed(Kernel.sonicmoe):
+            assert not isinstance(
+                self.load_balancer, AuxLossFreeLoadBalancer
+            ), "SonicMoE routes the tokens itself, it doesn't support the auxiliary-loss-free load balancer"
             moe_output, router_logits, expert_frequency = self._compute_routing_and_experts_with_sonicmoe(x)
         else:
             router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
@@ -242,7 +253,8 @@ class MoE(BaseModule):
         x = self.dropout(x)
 
         if self.training:
-            self._compute_switch_loss(probs=torch.softmax(router_logits, dim=-1), expert_frequency=expert_frequency)
+            self.load_balancer(router_logits=router_logits, expert_frequency=expert_frequency)
+            get_extra_metrics()[f"{MOE_EXPERT_FREQUENCY}/{self.layer_idx}"] = expert_frequency
             self._compute_z_loss(logits=router_logits)
 
         return x
@@ -252,7 +264,19 @@ class MoE(BaseModule):
         router_logits = self.router(x)
         # router_logits -> (total_q, num_experts)
 
-        if self.config.normalized_topk:
+        if isinstance(self.load_balancer, AuxLossFreeLoadBalancer):
+            # the bias only picks the experts, their weights are the router's
+            with torch.no_grad():
+                scores = F.softmax(router_logits.float(), dim=-1) + self.load_balancer.expert_bias
+                _, selected_experts = self._get_topk(scores)
+
+            if self.config.normalized_topk:
+                router_weights = F.softmax(router_logits.gather(-1, selected_experts).float(), dim=-1)
+            else:
+                router_weights = F.softmax(router_logits.float(), dim=-1).gather(-1, selected_experts)
+
+            router_weights = router_weights.type_as(x)
+        elif self.config.normalized_topk:
             router_weights, selected_experts = self._get_topk(router_logits)
             router_weights = F.softmax(router_weights.float(), dim=-1)
             router_weights = router_weights.type_as(x)
@@ -335,35 +359,6 @@ class MoE(BaseModule):
             x, indices = x.topk(self.top_k, dim=-1)
 
         return x, indices
-
-    def _compute_switch_loss(self, probs: torch.Tensor, expert_frequency: torch.Tensor) -> torch.Tensor:
-        probs = probs.view(-1, probs.size(-1))
-
-        T, num_experts = probs.size()
-        acc_probs = probs.float().sum(0)
-        TK = T * self.top_k
-
-        global_expert_frequency = expert_frequency
-        if ProcessGroupManager.is_initialized() and ProcessGroupManager.get_data_parallel_world_size() > 1:
-            # NCCL doesn't reduce uint32
-            global_expert_frequency = all_reduce(
-                expert_frequency.long(), reduceOp="sum", group=ProcessGroupManager.get_data_parallel_group()
-            )
-
-            TK *= ProcessGroupManager.get_data_parallel_world_size()
-
-        P = acc_probs / T
-        f = global_expert_frequency / TK
-        moe_aux_loss = num_experts * (P * f).sum()
-
-        metrics_tracker = get_extra_metrics()
-        metrics_tracker[f"{MOE_ROUTER_AUX_LOSS}/{self.layer_idx}"] = (
-            moe_aux_loss,
-            self.config.router_aux_loss_coefficient,
-        )
-        metrics_tracker[f"{MOE_EXPERT_FREQUENCY}/{self.layer_idx}"] = expert_frequency
-
-        return moe_aux_loss
 
     def _compute_z_loss(self, logits: torch.Tensor) -> torch.Tensor:
         logits = logits.view(-1, logits.size(-1))

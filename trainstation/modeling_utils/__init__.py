@@ -56,10 +56,14 @@ from trainstation.modeling_utils.loss import (
 )
 from trainstation.modeling_utils.mlp_blocks import (
     MLP,
+    AuxLossFreeLoadBalancer,
+    LoadBalancer,
     MoE,
     ParameterizedExperts,
+    SwitchLossLoadBalancer,
     interleave_up_gate_tensor_for_mlp,
     split_up_gate_tensor_for_mlp,
+    update_load_balancers,
 )
 from trainstation.modeling_utils.model_container import ModelContainer, get_model_container
 from trainstation.modeling_utils.normalization import (

@@ -40,7 +40,7 @@ block["mlp_block"] = {
     "down_projection": {"num_experts": _NUM_EXPERTS, "in_features": 32, "out_features": _HIDDEN_SIZE, "bias": False},
     "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
     "num_experts_per_tok": 2,
-    "router_aux_loss_coefficient": 1,
+    "load_balancer": {"type": "SwitchLossLoadBalancer", "coefficient": 1},
     "z_loss_coefficient": 0.1,
 }
 config["blocks"] = [block] * 2
