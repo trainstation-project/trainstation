@@ -208,7 +208,11 @@ class MoE(BaseModule):
             moe_output, router_logits, expert_frequency = self._compute_routing_and_experts_with_sonicmoe(x)
         else:
             router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
-            moe_output, expert_frequency = self._compute_experts(x, router_weights, selected_experts)
+
+            if is_kernel_allowed(Kernel.scattermoe):
+                moe_output, expert_frequency = self._scattermoe_forward(x, router_weights, selected_experts)
+            else:
+                moe_output, expert_frequency = self._torch_forward(x, router_weights, selected_experts)
 
         if self.config.shared_expert is None:
             x = moe_output
@@ -243,12 +247,9 @@ class MoE(BaseModule):
 
         return router_logits, router_weights, selected_experts
 
-    def _compute_experts(
+    def _torch_forward(
         self, x: torch.Tensor, router_weights: torch.Tensor, selected_experts: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if is_kernel_allowed(Kernel.scattermoe):
-            return self._compute_experts_with_scattermoe(x, router_weights, selected_experts)
-
         with torch.no_grad():
             sorted_expert_idxs, sorted_scattered_idxs = selected_experts.flatten().sort()
 
@@ -299,7 +300,7 @@ class MoE(BaseModule):
             is_inference_mode_enabled=False,
         )
 
-    def _compute_experts_with_scattermoe(
+    def _scattermoe_forward(
         self, x: torch.Tensor, router_weights: torch.Tensor, selected_experts: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if not is_triton_available():
