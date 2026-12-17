@@ -210,7 +210,24 @@ class MoE(BaseModule):
             router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
 
             if is_kernel_allowed(Kernel.scattermoe):
-                moe_output, expert_frequency = self._scattermoe_forward(x, router_weights, selected_experts)
+                if not is_triton_available():
+                    raise ValueError("ScatterMoE needs triton")
+
+                if self.config.up_projection.bias or self.config.down_projection.bias:
+                    raise ValueError("ScatterMoE doesn't support the biases of the experts")
+
+                if not isinstance(self.config.activation, GLU.Config) or not isinstance(
+                    self.config.activation.activation, SiLU.Config
+                ):
+                    raise ValueError("ScatterMoE needs experts with a SwiGLU")
+
+                moe_output, expert_frequency = scattermoe(
+                    x=x,
+                    up_weight=self.up_projection.weight,
+                    down_weight=self.down_projection.weight,
+                    router_weights=router_weights,
+                    selected_experts=selected_experts,
+                )
             else:
                 moe_output, expert_frequency = self._torch_forward(x, router_weights, selected_experts)
 
@@ -299,28 +316,6 @@ class MoE(BaseModule):
             stream_id=torch.cuda.current_stream().stream_id,
             is_inference_mode_enabled=False,
         )
-
-    def _scattermoe_forward(
-        self, x: torch.Tensor, router_weights: torch.Tensor, selected_experts: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        if not is_triton_available():
-            raise ValueError("ScatterMoE needs triton")
-        if self.config.up_projection.bias or self.config.down_projection.bias:
-            raise ValueError("ScatterMoE doesn't support the biases of the experts")
-        if not isinstance(self.config.activation, GLU.Config) or not isinstance(
-            self.config.activation.activation, SiLU.Config
-        ):
-            raise ValueError("ScatterMoE needs experts with a SwiGLU")
-
-        x, expert_frequency = scattermoe(
-            x=x,
-            up_weight=self.up_projection.weight,
-            down_weight=self.down_projection.weight,
-            router_weights=router_weights,
-            selected_experts=selected_experts,
-        )
-
-        return x, expert_frequency.to(torch.uint32)
 
     def _compute_shared_expert(self, x: torch.Tensor) -> torch.Tensor:
         g = None
