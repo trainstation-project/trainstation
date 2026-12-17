@@ -242,9 +242,8 @@ class MoE(BaseModule):
         x = self.dropout(x)
 
         if self.training:
-            self._compute_switch_loss_and_z_loss(
-                logits=router_logits, probs=torch.softmax(router_logits, dim=-1), expert_frequency=expert_frequency
-            )
+            self._compute_switch_loss(probs=torch.softmax(router_logits, dim=-1), expert_frequency=expert_frequency)
+            self._compute_z_loss(logits=router_logits)
 
         return x
 
@@ -337,14 +336,12 @@ class MoE(BaseModule):
 
         return x, indices
 
-    def _compute_switch_loss_and_z_loss(
-        self, logits: torch.Tensor, probs: torch.Tensor, expert_frequency: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        logits = logits.view(-1, logits.size(-1))
+    def _compute_switch_loss(self, probs: torch.Tensor, expert_frequency: torch.Tensor) -> torch.Tensor:
         probs = probs.view(-1, probs.size(-1))
 
-        num_experts = logits.size(1)
+        T, num_experts = probs.size()
         acc_probs = probs.float().sum(0)
+        TK = T * self.top_k
 
         global_expert_frequency = expert_frequency
         if ProcessGroupManager.is_initialized() and ProcessGroupManager.get_data_parallel_world_size() > 1:
@@ -353,20 +350,26 @@ class MoE(BaseModule):
                 expert_frequency.long(), reduceOp="sum", group=ProcessGroupManager.get_data_parallel_group()
             )
 
-        normalized_acc_probs = F.normalize(acc_probs, p=1, dim=0)
-        normalied_expert_frequency = F.normalize(global_expert_frequency.float(), p=1, dim=0)
-        moe_aux_loss = num_experts * (normalized_acc_probs * normalied_expert_frequency).sum()
+            TK *= ProcessGroupManager.get_data_parallel_world_size()
 
-        moe_z_loss = (torch.logsumexp(logits, dim=-1) ** 2).mean()
+        P = acc_probs / T
+        f = global_expert_frequency / TK
+        moe_aux_loss = num_experts * (P * f).sum()
 
         metrics_tracker = get_extra_metrics()
-
         metrics_tracker[f"{MOE_ROUTER_AUX_LOSS}/{self.layer_idx}"] = (
             moe_aux_loss,
             self.config.router_aux_loss_coefficient,
         )
-
-        metrics_tracker[f"{MOE_Z_LOSS}/{self.layer_idx}"] = (moe_z_loss, self.config.z_loss_coefficient)
         metrics_tracker[f"{MOE_EXPERT_FREQUENCY}/{self.layer_idx}"] = expert_frequency
 
-        return moe_aux_loss, moe_z_loss
+        return moe_aux_loss
+
+    def _compute_z_loss(self, logits: torch.Tensor) -> torch.Tensor:
+        logits = logits.view(-1, logits.size(-1))
+        moe_z_loss = (torch.logsumexp(logits, dim=-1) ** 2).mean()
+
+        metrics_tracker = get_extra_metrics()
+        metrics_tracker[f"{MOE_Z_LOSS}/{self.layer_idx}"] = (moe_z_loss, self.config.z_loss_coefficient)
+
+        return moe_z_loss
