@@ -339,8 +339,9 @@ class MoE(BaseModule):
     def _compute_switch_loss(self, probs: torch.Tensor, expert_frequency: torch.Tensor) -> torch.Tensor:
         probs = probs.view(-1, probs.size(-1))
 
-        num_experts = probs.size(1)
+        T, num_experts = probs.size()
         acc_probs = probs.float().sum(0)
+        TK = T * self.top_k
 
         global_expert_frequency = expert_frequency
         if ProcessGroupManager.is_initialized() and ProcessGroupManager.get_data_parallel_world_size() > 1:
@@ -349,9 +350,11 @@ class MoE(BaseModule):
                 expert_frequency.long(), reduceOp="sum", group=ProcessGroupManager.get_data_parallel_group()
             )
 
-        normalized_acc_probs = F.normalize(acc_probs, p=1, dim=0)
-        normalied_expert_frequency = F.normalize(global_expert_frequency.float(), p=1, dim=0)
-        moe_aux_loss = num_experts * (normalized_acc_probs * normalied_expert_frequency).sum()
+            TK *= ProcessGroupManager.get_data_parallel_world_size()
+
+        P = acc_probs / T
+        f = global_expert_frequency / TK
+        moe_aux_loss = num_experts * (P * f).sum()
 
         metrics_tracker = get_extra_metrics()
         metrics_tracker[f"{MOE_ROUTER_AUX_LOSS}/{self.layer_idx}"] = (
