@@ -29,8 +29,6 @@ class _MConfig:
     block_n: int
     block_k: int
     epilogue_subtile: int
-    num_warps: int
-    num_stages: int
 
 
 @dataclass(frozen=True)
@@ -38,44 +36,42 @@ class _KConfig:
     block_p: int
     block_q: int
     block_m: int
-    num_warps: int
-    num_stages: int
 
 
-# fixed configs, no autotuning: the same bits on every rank and run
+# fixed tiles, the same bits on every rank and run (only the pipelining is autotuned, see `grouped_gemm.py`)
 # TODO tune sm90 on H100
 _M_CONFIGS = {
     "sm100": {
-        "gate_up": _MConfig(128, 256, 64, 8, 8, 4),
-        "down": _MConfig(128, 256, 64, 2, 8, 4),
-        "dh": _MConfig(128, 128, 64, 8, 8, 4),
-        "dx": _MConfig(128, 256, 64, 2, 8, 4),
+        "gate_up": _MConfig(128, 256, 64, 8),
+        "down": _MConfig(128, 256, 64, 2),
+        "dh": _MConfig(128, 128, 64, 8),
+        "dx": _MConfig(128, 256, 64, 2),
     },
     "sm90": {
-        "gate_up": _MConfig(128, 256, 64, 1, 8, 3),
-        "down": _MConfig(128, 256, 64, 1, 8, 3),
-        "dh": _MConfig(128, 128, 64, 8, 8, 3),
-        "dx": _MConfig(128, 256, 64, 1, 8, 3),
+        "gate_up": _MConfig(128, 256, 64, 1),
+        "down": _MConfig(128, 256, 64, 1),
+        "dh": _MConfig(128, 128, 64, 8),
+        "dx": _MConfig(128, 256, 64, 1),
     },
     "amd": {
-        "gate_up": _MConfig(256, 128, 32, 1, 8, 3),
-        "down": _MConfig(256, 128, 32, 1, 8, 3),
-        "dh": _MConfig(256, 128, 32, 8, 8, 3),
-        "dx": _MConfig(128, 256, 32, 1, 8, 3),
+        "gate_up": _MConfig(256, 128, 32, 1),
+        "down": _MConfig(256, 128, 32, 1),
+        "dh": _MConfig(256, 128, 32, 8),
+        "dx": _MConfig(128, 256, 32, 1),
     },
-    "other": dict.fromkeys(("gate_up", "down", "dh", "dx"), _MConfig(128, 128, 64, 1, 8, 2)),
-    "fp32": dict.fromkeys(("gate_up", "down", "dh", "dx"), _MConfig(64, 64, 32, 1, 4, 3)),
+    "other": dict.fromkeys(("gate_up", "down", "dh", "dx"), _MConfig(128, 128, 64, 1)),
+    "fp32": dict.fromkeys(("gate_up", "down", "dh", "dx"), _MConfig(64, 64, 32, 1)),
 }
 _K_CONFIGS = {
-    "sm100": {"dw_down": _KConfig(128, 256, 64, 4, 3), "dw_up": _KConfig(256, 128, 64, 4, 3)},
-    "sm90": dict.fromkeys(("dw_down", "dw_up"), _KConfig(128, 128, 64, 8, 3)),
-    "amd": {"dw_down": _KConfig(128, 256, 32, 4, 2), "dw_up": _KConfig(128, 256, 32, 4, 3)},
-    "other": dict.fromkeys(("dw_down", "dw_up"), _KConfig(128, 128, 64, 8, 2)),
-    "fp32": dict.fromkeys(("dw_down", "dw_up"), _KConfig(64, 64, 32, 4, 2)),
+    "sm100": {"dw_down": _KConfig(128, 256, 64), "dw_up": _KConfig(256, 128, 64)},
+    "sm90": dict.fromkeys(("dw_down", "dw_up"), _KConfig(128, 128, 64)),
+    "amd": {"dw_down": _KConfig(128, 256, 32), "dw_up": _KConfig(128, 256, 32)},
+    "other": dict.fromkeys(("dw_down", "dw_up"), _KConfig(128, 128, 64)),
+    "fp32": dict.fromkeys(("dw_down", "dw_up"), _KConfig(64, 64, 32)),
 }
 LONG_SEGMENT_ROWS = 1024
 _K_CONFIGS_LONG_SEGMENTS = {
-    "sm100": {"dw_down": _KConfig(128, 256, 128, 8, 2), "dw_up": _KConfig(256, 128, 128, 8, 2)},
+    "sm100": {"dw_down": _KConfig(128, 256, 128), "dw_up": _KConfig(256, 128, 128)},
 }
 
 

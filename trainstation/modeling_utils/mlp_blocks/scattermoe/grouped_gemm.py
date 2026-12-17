@@ -8,13 +8,11 @@ from __future__ import annotations
 
 import functools
 import logging
-from typing import Any
 
 import torch
 import triton
 import triton.language as tl
 from triton.runtime import _allocation
-from triton.runtime.errors import OutOfResources
 from triton.tools.tensor_descriptor import TensorDescriptor
 
 from trainstation.modeling_utils.mlp_blocks.scattermoe.config import (
@@ -51,27 +49,11 @@ def _warn_pointer_loads() -> None:
     logger.warning("ScatterMoE: GEMM input is not 16-byte aligned, using pointer loads instead of TMA (slower)")
 
 
-# a launch that runs out of shared memory retries with fewer stages
-_REDUCED_NUM_STAGES: dict[tuple, int] = {}
-
-
-def _launch(kernel, grid: tuple[int], num_stages: int, args: tuple, meta: dict[str, Any]) -> None:
-    key = (kernel, *meta.values())
-    num_stages = _REDUCED_NUM_STAGES.get(key, num_stages)
-
-    while True:
-        try:
-            kernel[grid](*args, **meta, num_stages=num_stages)
-            return
-        except OutOfResources:
-            if num_stages <= 2:
-                raise
-
-            num_stages -= 1
-            _REDUCED_NUM_STAGES[key] = num_stages
-            logger.warning(
-                f"ScatterMoE: {kernel.__name__} {meta} exceeds GPU resources, retrying with {num_stages} stages"
-            )
+# only the pipelining is tuned (the tiles are fixed in `config.py`), it doesn't change the bits; configs that don't fit
+# in shared memory are skipped
+_PIPELINE_CONFIGS = [
+    triton.Config({}, num_warps=num_warps, num_stages=num_stages) for num_warps in (4, 8) for num_stages in (2, 3, 4)
+]
 
 
 def _descriptor_workspace(size: int, alignment: int, stream: int | None) -> torch.Tensor:
@@ -80,29 +62,37 @@ def _descriptor_workspace(size: int, alignment: int, stream: int | None) -> torc
 
 @triton.jit
 def _m_tile_table_kernel(
-    expert_offsets_ptr, table_ptr, E: tl.constexpr, E_POW2: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_T: tl.constexpr
+    expert_offsets_ptr,
+    table_ptr,
+    E: tl.constexpr,
+    E_POW2: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,
 ):
-    e = tl.program_id(0)
+    """the tiles of BLOCK_M rows of expert BLOCK_ID, a program per expert writes BLOCK_SIZE of its tiles at a time"""
+
+    BLOCK_ID = tl.program_id(0)
     experts = tl.arange(0, E_POW2)
     starts = tl.load(expert_offsets_ptr + experts, mask=experts < E, other=0)
     ends = tl.load(expert_offsets_ptr + experts + 1, mask=experts < E, other=0)
     num_tiles = tl.cdiv(ends - starts, BLOCK_M)
-    first_tile = tl.sum(tl.where(experts < e, num_tiles, 0))
+    first_tile = tl.sum(tl.where(experts < BLOCK_ID, num_tiles, 0))
 
-    if e == E - 1:
+    if BLOCK_ID == E - 1:
         tl.store(table_ptr, tl.sum(num_tiles))
 
-    start = tl.load(expert_offsets_ptr + e)
-    end = tl.load(expert_offsets_ptr + e + 1)
+    start = tl.load(expert_offsets_ptr + BLOCK_ID)
+    end = tl.load(expert_offsets_ptr + BLOCK_ID + 1)
     expert_tiles = tl.cdiv(end - start, BLOCK_M)
 
-    for t0 in tl.range(0, expert_tiles, BLOCK_T):
-        t = t0 + tl.arange(0, BLOCK_T)
-        mask = t < expert_tiles
-        entry = table_ptr + 1 + 3 * (first_tile + t)
-        tl.store(entry, tl.full((BLOCK_T,), e, tl.int32), mask=mask)
-        tl.store(entry + 1, start + t * BLOCK_M, mask=mask)
-        tl.store(entry + 2, tl.full((BLOCK_T,), end, tl.int32), mask=mask)
+    for _BLOCK in tl.range(0, expert_tiles, BLOCK_SIZE):
+        BLOCK = _BLOCK + tl.arange(0, BLOCK_SIZE)
+        MASK = BLOCK < expert_tiles
+
+        entry = table_ptr + 1 + 3 * (first_tile + BLOCK)
+        tl.store(entry, tl.full((BLOCK_SIZE,), BLOCK_ID, tl.int32), mask=MASK)
+        tl.store(entry + 1, start + BLOCK * BLOCK_M, mask=MASK)
+        tl.store(entry + 2, tl.full((BLOCK_SIZE,), end, tl.int32), mask=MASK)
 
 
 @torch.library.custom_op("trainstation::scattermoe_m_tile_table", mutates_args={"table"})
@@ -112,7 +102,13 @@ def _m_tile_table(expert_offsets: torch.Tensor, table: torch.Tensor, block_m: in
 
     E = expert_offsets.numel() - 1
     _m_tile_table_kernel[(E,)](
-        expert_offsets, table, E=E, E_POW2=triton.next_power_of_2(E), BLOCK_M=block_m, BLOCK_T=64, num_warps=1
+        expert_offsets_ptr=expert_offsets,
+        table_ptr=table,
+        E=E,
+        E_POW2=triton.next_power_of_2(E),
+        BLOCK_M=block_m,
+        BLOCK_SIZE=64,
+        num_warps=1,
     )
 
 
@@ -318,6 +314,24 @@ def store_epilogue(
     column_parts(acc, n_block * BLOCK_N, _store_part, part_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
 
 
+@triton.autotune(
+    configs=_PIPELINE_CONFIGS,
+    key=[
+        "N",
+        "K",
+        "GATHER_A",
+        "TMA",
+        "TMA_GATHER",
+        "B_NK",
+        "EPILOGUE",
+        "INPUT_PRECISION",
+        "PERSISTENT",
+        "BLOCK_M",
+        "BLOCK_N",
+        "BLOCK_K",
+        "EPILOGUE_SUBTILE",
+    ],
+)
 @triton.jit
 def _grouped_gemm_m_kernel(
     a_desc,
@@ -454,7 +468,15 @@ def grouped_gemm_m(
 
     num_tiles = (triton.cdiv(M, block_m) + E) * triton.cdiv(N, block_n)
     grid = (min(num_tiles, num_sms) if persistent else num_tiles,)
-    meta = dict(
+    _grouped_gemm_m_kernel[grid](
+        a_desc=a_desc,
+        a_ptr=a,
+        stride_am=a.stride(0),
+        a_idx_ptr=a_idx if gather_a else tile_table,
+        w_desc=w_desc,
+        w_ptr=w,
+        tile_table_ptr=tile_table,
+        epilogue_args=epilogue_args,
         N=N,
         K=K,
         GATHER_A=gather_a,
@@ -469,24 +491,6 @@ def grouped_gemm_m(
         BLOCK_N=block_n,
         BLOCK_K=block_k,
         EPILOGUE_SUBTILE=config.epilogue_subtile,
-        num_warps=config.num_warps,
-    )
-
-    _launch(
-        _grouped_gemm_m_kernel,
-        grid,
-        config.num_stages,
-        (
-            a_desc,
-            a,
-            a.stride(0),
-            a_idx if gather_a else tile_table,
-            w_desc,
-            w,
-            tile_table,
-            epilogue_args,
-        ),
-        meta,
     )
 
 
@@ -602,6 +606,22 @@ def _k_epilogue(acc, tile, dw_ptr, P: tl.constexpr, Q: tl.constexpr, BLOCK_P: tl
     tl.store(dw_ptr + offsets, acc.to(dw_ptr.dtype.element_ty), mask=(offs_p[:, None] < P) & (offs_q[None, :] < Q))
 
 
+@triton.autotune(
+    configs=_PIPELINE_CONFIGS,
+    key=[
+        "P",
+        "Q",
+        "E",
+        "GATHER_L",
+        "TMA_GATHER",
+        "EXPERT_DESC",
+        "INPUT_PRECISION",
+        "PERSISTENT",
+        "BLOCK_P",
+        "BLOCK_Q",
+        "BLOCK_M",
+    ],
+)
 @triton.jit
 def _grouped_gemm_k_kernel(
     l_desc,
@@ -717,41 +737,31 @@ def grouped_gemm_k(
 
     num_tiles = E * triton.cdiv(P, block_p) * triton.cdiv(Q, block_q)
     grid = (min(num_tiles, num_sms) if tma_gather else num_tiles,)
-    meta = dict(
-        P=P,
-        Q=Q,
-        E=E,
-        GATHER_L=gather_l,
-        TMA_GATHER=tma_gather,
-        EXPERT_DESC=tma,
-        INPUT_PRECISION=_input_precision(l.dtype),
-        PERSISTENT=tma_gather,
-        NUM_SMS=num_sms,
-        BLOCK_P=block_p,
-        BLOCK_Q=block_q,
-        BLOCK_M=block_m,
-        num_warps=config.num_warps,
-    )
-
     # only for this launch: the caller's allocator stays
     allocator = _allocation._allocator.set(_descriptor_workspace) if tma else None
     try:
-        _launch(
-            _grouped_gemm_k_kernel,
-            grid,
-            config.num_stages,
-            (
-                l_desc,
-                l,
-                l.stride(0),
-                r_desc,
-                r,
-                r.stride(0),
-                idx,
-                dw,
-                expert_offsets,
-            ),
-            meta,
+        _grouped_gemm_k_kernel[grid](
+            l_desc=l_desc,
+            l_ptr=l,
+            stride_lm=l.stride(0),
+            r_desc=r_desc,
+            r_ptr=r,
+            stride_rm=r.stride(0),
+            idx_ptr=idx,
+            dw_ptr=dw,
+            expert_offsets_ptr=expert_offsets,
+            P=P,
+            Q=Q,
+            E=E,
+            GATHER_L=gather_l,
+            TMA_GATHER=tma_gather,
+            EXPERT_DESC=tma,
+            INPUT_PRECISION=_input_precision(l.dtype),
+            PERSISTENT=tma_gather,
+            NUM_SMS=num_sms,
+            BLOCK_P=block_p,
+            BLOCK_Q=block_q,
+            BLOCK_M=block_m,
         )
     finally:
         if allocator is not None:
