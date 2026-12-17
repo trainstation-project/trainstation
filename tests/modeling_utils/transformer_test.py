@@ -49,6 +49,7 @@ def _attention_config(use_rope: bool = True, **kwargs) -> SoftmaxAttention.Confi
         ),
         num_attention_heads=_NUM_HEADS,
         num_key_value_heads=_NUM_KEY_VALUE_HEADS,
+        head_dim=_HEAD_DIM,
         use_rope=use_rope,
         **kwargs,
     )
@@ -259,6 +260,7 @@ def test_transformer_from_yaml() -> None:
             "output_projection": {"in_features": 16, "out_features": _HIDDEN_SIZE, "bias": False},
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
+            "head_dim": 4,
         },
         "mlp_block_norm": norm,
         "mlp_block": {

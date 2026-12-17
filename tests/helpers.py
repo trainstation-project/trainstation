@@ -58,6 +58,7 @@ def get_toy_transformer_config(vocab_size: int, hidden_size: int = 16, num_layer
             "output_projection": {"in_features": hidden_size, "out_features": hidden_size, "bias": False},
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
+            "head_dim": hidden_size // 4,
         },
         "mlp_block_norm": norm,
         "mlp_block": {
