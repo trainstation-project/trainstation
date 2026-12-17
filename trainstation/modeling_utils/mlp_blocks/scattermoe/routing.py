@@ -82,7 +82,7 @@ def _scatter_kernel(
     BLOCK = BLOCK_ID * BLOCK_SIZE + LANES
     MASK = BLOCK < M
 
-    experts = tl.load(ids_ptr + BLOCK, mask=MASK, other=0)
+    experts = tl.load(ids_ptr + BLOCK, mask=MASK, other=0).to(tl.int32)
 
     all_experts = tl.arange(0, E_POW2)
     e_mask = all_experts < E

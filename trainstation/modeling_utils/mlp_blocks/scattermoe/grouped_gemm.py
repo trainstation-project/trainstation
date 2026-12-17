@@ -112,18 +112,16 @@ def _m_tile_table(expert_offsets: torch.Tensor, table: torch.Tensor, block_m: in
     )
 
 
-def m_tile_tables(expert_offsets: torch.Tensor, num_rows: int, dtype: torch.dtype) -> dict[str, torch.Tensor]:
-    """the M tile table of every role, roles with the same BLOCK_M share one"""
+def m_tile_table(expert_offsets: torch.Tensor, num_rows: int, dtype: torch.dtype, role: str) -> torch.Tensor:
+    """the M tile table of the varlen-M GEMM `role` over `num_rows` expert-sorted rows"""
 
     device = expert_offsets.device
-    num_experts = expert_offsets.numel() - 1
-    rows_by_role = m_tile_rows(device.index, dtype)
-    tables = {}
-    for rows in set(rows_by_role.values()):
-        size = 1 + 3 * (triton.cdiv(num_rows, rows) + num_experts)
-        tables[rows] = torch.empty(size, dtype=torch.int32, device=device)
-        _m_tile_table(expert_offsets, tables[rows], rows)
-    return {role: tables[rows] for role, rows in rows_by_role.items()}
+    rows = m_tile_rows(device.index, dtype)[role]
+    table = torch.empty(
+        1 + 3 * (triton.cdiv(num_rows, rows) + expert_offsets.numel() - 1), dtype=torch.int32, device=device
+    )
+    _m_tile_table(expert_offsets, table, rows)
+    return table
 
 
 @triton.jit

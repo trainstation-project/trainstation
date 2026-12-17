@@ -12,7 +12,7 @@ from trainstation.modeling_utils.mlp_blocks.scattermoe.backward import (
     up_weight_gradient,
 )
 from trainstation.modeling_utils.mlp_blocks.scattermoe.forward import down_projection, up_projection
-from trainstation.modeling_utils.mlp_blocks.scattermoe.grouped_gemm import m_tile_tables
+from trainstation.modeling_utils.mlp_blocks.scattermoe.grouped_gemm import m_tile_table
 from trainstation.modeling_utils.mlp_blocks.scattermoe.routing import routing_metadata
 from trainstation.modeling_utils.mlp_blocks.scattermoe.token_gather_sum import token_gather_sum
 
@@ -43,8 +43,6 @@ class _UpProjection(torch.autograd.Function):
         expert_offsets: torch.Tensor,
         x_idx: torch.Tensor,
         rev: torch.Tensor,
-        gate_up_tile_table: torch.Tensor,
-        dx_tile_table: torch.Tensor,
         top_k: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         x, up_weight = map(_standard_strides, (x, up_weight))
@@ -55,9 +53,9 @@ class _UpProjection(torch.autograd.Function):
         act = torch.empty(M, F, device=x.device, dtype=x.dtype)
         h = torch.empty(M, 2 * F, device=x.device, dtype=x.dtype)
 
-        up_projection(x, up_weight, gate_up_tile_table, x_idx, act, h)
+        up_projection(x, up_weight, m_tile_table(expert_offsets, M, x.dtype, "gate_up"), x_idx, act, h)
 
-        ctx.save_for_backward(x, up_weight, expert_offsets, x_idx, rev, dx_tile_table)
+        ctx.save_for_backward(x, up_weight, expert_offsets, x_idx, rev)
         ctx.top_k = top_k
 
         ctx.mark_non_differentiable(act)
@@ -67,7 +65,7 @@ class _UpProjection(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, _: None, dh: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
-        x, up_weight, expert_offsets, x_idx, rev, dx_tile_table = ctx.saved_tensors
+        x, up_weight, expert_offsets, x_idx, rev = ctx.saved_tensors
         need_dx, need_d_up_weight = ctx.needs_input_grad[:2]
 
         M, D = x_idx.size(0), x.size(1)
@@ -75,7 +73,7 @@ class _UpProjection(torch.autograd.Function):
 
         if need_dx:
             dx_grouped = torch.empty(M, D, device=x.device, dtype=x.dtype)
-            up_projection_backward(dh, up_weight, dx_tile_table, dx_grouped)
+            up_projection_backward(dh, up_weight, m_tile_table(expert_offsets, M, x.dtype, "dx"), dx_grouped)
             dx = torch.empty_like(x)
             token_gather_sum(dx_grouped, None, rev, dx, ctx.top_k)
             del dx_grouped
@@ -84,7 +82,7 @@ class _UpProjection(torch.autograd.Function):
             d_up_weight = torch.empty_like(up_weight)
             up_weight_gradient(dh, x, expert_offsets, x_idx, d_up_weight)
 
-        return dx, d_up_weight, *[None] * 6
+        return dx, d_up_weight, *[None] * 4
 
 
 class _DownProjection(torch.autograd.Function):
@@ -103,8 +101,6 @@ class _DownProjection(torch.autograd.Function):
         x_idx: torch.Tensor,
         s_idx: torch.Tensor,
         rev: torch.Tensor,
-        down_tile_table: torch.Tensor,
-        dh_tile_table: torch.Tensor,
     ) -> torch.Tensor:
         down_weight = _standard_strides(down_weight)
 
@@ -115,17 +111,17 @@ class _DownProjection(torch.autograd.Function):
         output = torch.empty(T, D, device=act.device, dtype=act.dtype)
         y = torch.empty(M, D, device=act.device, dtype=act.dtype)
 
-        down_projection(act, down_weight, down_tile_table, y)
+        down_projection(act, down_weight, m_tile_table(expert_offsets, M, act.dtype, "down"), y)
         token_gather_sum(y, scores, rev, output, K)
 
-        ctx.save_for_backward(h, down_weight, scores, expert_offsets, x_idx, s_idx, dh_tile_table)
+        ctx.save_for_backward(h, down_weight, scores, expert_offsets, x_idx, s_idx)
         ctx.top_k = K
 
         return output
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
-        h, down_weight, scores, expert_offsets, x_idx, s_idx, dh_tile_table = ctx.saved_tensors
+        h, down_weight, scores, expert_offsets, x_idx, s_idx = ctx.saved_tensors
         need_d_down_weight = ctx.needs_input_grad[2]
 
         K = ctx.top_k
@@ -139,6 +135,7 @@ class _DownProjection(torch.autograd.Function):
         dh = torch.empty_like(h)
         sa = torch.empty(M, F, device=h.device, dtype=h.dtype) if need_d_down_weight else None
         d_scores = torch.empty_like(scores, dtype=torch.float32)
+        dh_tile_table = m_tile_table(expert_offsets, M, h.dtype, "dh")
         down_projection_backward(grad_output, down_weight, dh_tile_table, x_idx, h, scores, s_idx, dh, sa, d_scores)
 
         if need_d_down_weight:
@@ -147,7 +144,7 @@ class _DownProjection(torch.autograd.Function):
             del sa
 
         # the gradient of the SwiGLU's output goes to its input h, act has none
-        return None, dh, d_down_weight, d_scores.view(T, K).to(scores.dtype), *[None] * 6
+        return None, dh, d_down_weight, d_scores.view(T, K).to(scores.dtype), *[None] * 4
 
 
 def scattermoe(
@@ -200,9 +197,7 @@ def scattermoe(
 
     with torch.cuda.device(x.device):
         # the routing has no gradient, it is computed once for both projections
-        M = selected_experts.numel()
         expert_offsets, x_idx, s_idx, rev = routing_metadata(selected_experts, E)
-        tile_tables = m_tile_tables(expert_offsets, M, x.dtype)
 
         act, h = _UpProjection.apply(
             x.contiguous(),
@@ -210,8 +205,6 @@ def scattermoe(
             expert_offsets,
             x_idx,
             rev,
-            tile_tables["gate_up"],
-            tile_tables["dx"],
             selected_experts.size(1),
         )
 
@@ -224,8 +217,6 @@ def scattermoe(
             x_idx,
             s_idx,
             rev,
-            tile_tables["down"],
-            tile_tables["dh"],
         )
 
     return output, expert_offsets.diff()
