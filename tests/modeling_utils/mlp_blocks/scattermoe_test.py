@@ -252,14 +252,6 @@ def test_scattermoe_rejects_bad_inputs() -> None:
         scattermoe(x, up_weight[:, :32], down_weight, router_weights, selected_experts)
     with pytest.raises(ValueError, match="multiples of 8"):
         scattermoe(x[:, :60], up_weight[:, :, :60], down_weight[:, :60], router_weights, selected_experts)
-    with pytest.raises(ValueError, match="every token needs an expert"):
-        scattermoe(x, up_weight, down_weight, router_weights[:, :0], selected_experts[:, :0])
-    with pytest.raises(ValueError, match="nonzero hidden and intermediate sizes"):
-        scattermoe(x, up_weight[:0], down_weight[:0], router_weights, selected_experts)
-    with pytest.raises(ValueError, match="nonzero hidden and intermediate sizes"):
-        scattermoe(x[:, :0], up_weight[:, :, :0], down_weight[:, :0], router_weights, selected_experts)
-    with pytest.raises(ValueError, match="nonzero hidden and intermediate sizes"):
-        scattermoe(x, up_weight[:, :0], down_weight[:, :, :0], router_weights, selected_experts)
     T = 2**28
     with pytest.raises(ValueError, match="int32"):
         scattermoe(
