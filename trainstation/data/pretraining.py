@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from trainstation.accelerator import Accelerator
-from trainstation.arguments import TrainingArgs
+from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.data.megatron import (
     BlendedDataset,
     GPTDataset,
@@ -16,6 +17,11 @@ from trainstation.data.megatron import (
 from trainstation.logging_utils import log_rank_0
 from trainstation.parallel import ProcessGroupManager
 from trainstation.tokenizer import Tokenizer
+
+
+# only for the type hint, the arguments import the dataset's config
+if TYPE_CHECKING:
+    from trainstation.arguments import TrainingArgs
 
 
 def _get_dataloader(
@@ -45,6 +51,72 @@ def _get_dataloader(
     )
 
 
+class MegatronDatasetBuilder(Buildable):
+    """the train, validation and test datasets of Megatron prefixes (the .bin and .idx files of
+    `trainstation.data.preprocess`), calling the config builds them (`MegatronDatasetBuilder.Config(...)(...)`)"""
+
+    class Config(BuildableArgs):
+        # a list of Megatron prefixes, or of weights and prefixes to blend several datasets
+        train_data_path: list[str | float]
+        # lists of Megatron prefixes, each evaluated separately on all of its samples
+        val_data_path: list[str] = []
+        test_data_path: list[str] = []
+        sequence_length: int
+        # directory of the sample indices, None keeps them next to the data
+        data_cache_path: str | None = None
+        # number of worker processes of every dataloader
+        num_workers: int = 2
+        # fraction of the samples transformed with fill-in-the-middle (FIM needs a tokenizer)
+        fim_rate: float = 0
+        # fraction of the FIM samples in the suffix-prefix-middle order
+        fim_spm_rate: float = 0.5
+        # whether every node has its own copy of the data (every node builds the sample indices)
+        node_uses_local_storage: bool = False
+        # seed of the sample order, None is the seed of the run
+        seed: int | None = None
+
+    def __init__(
+        self, config: Config, num_train_samples: int, seed: int, tokenizer: Tokenizer | None = None
+    ) -> MegatronDatasetBuilder:
+        """
+        Args:
+            config (Config): the config
+            num_train_samples (int): number of samples of the train dataset (repeats the data if it has fewer)
+            seed (int): seed of the sample order when the config has none
+            tokenizer (Tokenizer | None): tokenizer, only needed for FIM (the data is already tokenized)
+        """
+
+        assert config.fim_rate == 0 or tokenizer is not None, "FIM needs a tokenizer, set tokenizer_args"
+
+        self.config = config
+
+        compile_helpers()
+
+        log_rank_0(logging.INFO, "> building train, validation, and test datasets for GPT ...")
+
+        dataset_kwargs = dict(
+            sequence_length=config.sequence_length,
+            path_to_cache=config.data_cache_path,
+            fim_rate=config.fim_rate,
+            fim_spm_rate=config.fim_spm_rate,
+            tokenizer=tokenizer,
+            node_uses_local_storage=config.node_uses_local_storage,
+            random_seed=seed if config.seed is None else config.seed,
+        )
+
+        self.train_dataset = build(
+            config.train_data_path, index_split=Split.train, num_samples=num_train_samples, **dataset_kwargs
+        )
+        self.val_datasets = [
+            build_gpt_dataset(prefix, index_split=Split.valid, **dataset_kwargs) for prefix in config.val_data_path
+        ]
+        self.test_datasets = [
+            build_gpt_dataset(prefix, index_split=Split.test, **dataset_kwargs) for prefix in config.test_data_path
+        ]
+
+        log_rank_0(logging.INFO, "> finished creating GPT datasets ...")
+
+
 def get_pretraining_dataloaders(
     args: TrainingArgs, tokenizer: Tokenizer | None = None
 ) -> tuple[MegatronDataLoader, list[MegatronDataLoader], list[MegatronDataLoader]]:
@@ -53,63 +125,23 @@ def get_pretraining_dataloaders(
     The train dataloader is resumed by loading the checkpoint into it (`load_checkpoint_for_training`).
     """
 
-    assert len(args.datasets) == 1
-    class_args = args.datasets[0].class_args
+    training_parameters = args.training_parameters
 
-    micro_batch_size = args.training_parameters.micro_batch_size
-    gradient_accumulation_steps = args.training_parameters.gradient_accumulation_steps
-    num_pipeline_stages = args.distributed_args.num_pipeline_stages
-    num_workers = class_args.get("num_workers", 2)
-
-    assert (
-        args.datasets[0].class_name == "MegatronDataset"
-    ), f"only MegatronDataset is supported, got ({args.datasets[0].class_name})"
-
-    # the data is already tokenized, a tokenizer is only needed for FIM
-    assert class_args.get("fim_rate", 0) == 0 or tokenizer is not None, "FIM needs a tokenizer, set tokenizer_args"
-
-    compile_helpers()
-
-    log_rank_0(logging.INFO, "> building train, validation, and test datasets for GPT ...")
-
-    dataset_kwargs = dict(
-        sequence_length=class_args.get("sequence_length"),
-        path_to_cache=class_args.get("data_cache_path"),
-        fim_rate=class_args.get("fim_rate", 0),
-        fim_spm_rate=class_args.get("fim_spm_rate", 0.5),
+    dataset = args.dataset(
+        num_train_samples=training_parameters.num_training_steps * training_parameters.global_batch_size,
+        seed=args.random_args.seed,
         tokenizer=tokenizer,
-        node_uses_local_storage=class_args.get("node_uses_local_storage", False),
-        random_seed=class_args.get("seed", args.random_args.seed),
     )
-
-    train_ds = build(
-        class_args["train_data_path"],
-        index_split=Split.train,
-        num_samples=args.training_parameters.num_training_steps * args.training_parameters.global_batch_size,
-        **dataset_kwargs,
-    )
-
-    val_ds = [
-        build_gpt_dataset(prefix, index_split=Split.valid, **dataset_kwargs)
-        for prefix in class_args.get("val_data_path", [])
-    ]
-
-    test_ds = [
-        build_gpt_dataset(prefix, index_split=Split.test, **dataset_kwargs)
-        for prefix in class_args.get("test_data_path", [])
-    ]
-
-    log_rank_0(logging.INFO, "> finished creating GPT datasets ...")
 
     kwargs = dict(
-        micro_batch_size=micro_batch_size,
-        gradient_accumulation_steps=gradient_accumulation_steps,
-        num_pipeline_stages=num_pipeline_stages,
-        num_workers=num_workers,
+        micro_batch_size=training_parameters.micro_batch_size,
+        gradient_accumulation_steps=training_parameters.gradient_accumulation_steps,
+        num_pipeline_stages=args.distributed_args.num_pipeline_stages,
+        num_workers=args.dataset.num_workers,
     )
 
-    train_ds = _get_dataloader(train_ds, **kwargs)
-    val_ds = [_get_dataloader(i, **kwargs) for i in val_ds]
-    test_ds = [_get_dataloader(i, **kwargs) for i in test_ds]
+    train_dataloader = _get_dataloader(dataset.train_dataset, **kwargs)
+    val_dataloaders = [_get_dataloader(i, **kwargs) for i in dataset.val_datasets]
+    test_dataloaders = [_get_dataloader(i, **kwargs) for i in dataset.test_datasets]
 
-    return train_ds, val_ds, test_ds
+    return train_dataloader, val_dataloaders, test_dataloaders

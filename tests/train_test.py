@@ -32,19 +32,14 @@ def _training_config(tmp_path, **training_parameters) -> dict:
             "param_groups": [{"name": "normal", "patterns": ["*"]}],
         },
         "lr_scheduler_args": {"num_warmup_steps": 2, "lr_decay_style": "cosine"},
-        "datasets": [
-            {
-                "class_name": "MegatronDataset",
-                "class_args": {
-                    "train_data_path": [f"{tmp_path}/dataset"],
-                    "val_data_path": [f"{tmp_path}/dataset"],
-                    "test_data_path": [f"{tmp_path}/dataset"],
-                    "sequence_length": 8,
-                    "data_cache_path": f"{tmp_path}/cache",
-                    "num_workers": 0,
-                },
-            }
-        ],
+        "dataset": {
+            "train_data_path": [f"{tmp_path}/dataset"],
+            "val_data_path": [f"{tmp_path}/dataset"],
+            "test_data_path": [f"{tmp_path}/dataset"],
+            "sequence_length": 8,
+            "data_cache_path": f"{tmp_path}/cache",
+            "num_workers": 0,
+        },
         "save_args": {"save_path": f"{tmp_path}/checkpoints", "save_interval": 1000},
         "training_parameters": {
             "num_training_steps": 40,
@@ -169,7 +164,7 @@ def test_example_config_trains(tmp_path) -> None:
     config = load_yaml(os.path.join(REPO_ROOT, "configs", "pretraining-examples", "transformer.yml"))
     toy_config = _training_config(tmp_path)
 
-    config["datasets"] = toy_config["datasets"]
+    config["dataset"] = toy_config["dataset"]
     config["model_args"]["pretrained_config"] = toy_config["model_args"]["pretrained_config"]
     config["training_parameters"].update(toy_config["training_parameters"])
     config["optimizer_args"]["config"]["lr"] = toy_config["optimizer_args"]["config"]["lr"]
