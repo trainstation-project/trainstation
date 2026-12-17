@@ -75,7 +75,7 @@ def enable_kernels(kernels: list[Kernel]) -> Generator[None]:
 
     global _KERNELS
 
-    Kernel.validate_enabled(kernels)
+    Kernel.validate_enabled(list(_KERNELS | set(kernels)))
 
     original_kernels = _KERNELS
     _KERNELS = original_kernels | set(kernels)

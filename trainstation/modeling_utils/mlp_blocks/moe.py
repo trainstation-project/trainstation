@@ -29,7 +29,7 @@ if is_sonicmoe_available():
     from sonicmoe import moe_TC_softmax_topk_layer
 
 if is_triton_available():
-    from trainstation.modeling_utils.mlp_blocks.scattermoe import down_projection_experts, up_projection_experts
+    from trainstation.modeling_utils.mlp_blocks.scattermoe import scattermoe
 
 
 # TODO add support for combileable bincount in PyTorch directly
@@ -208,7 +208,28 @@ class MoE(BaseModule):
             moe_output, router_logits, expert_frequency = self._compute_routing_and_experts_with_sonicmoe(x)
         else:
             router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
-            moe_output, expert_frequency = self._compute_experts(x, router_weights, selected_experts)
+
+            if is_kernel_allowed(Kernel.scattermoe):
+                if not is_triton_available():
+                    raise ValueError("ScatterMoE needs triton")
+
+                if self.config.up_projection.bias or self.config.down_projection.bias:
+                    raise ValueError("ScatterMoE doesn't support the biases of the experts")
+
+                if not isinstance(self.config.activation, GLU.Config) or not isinstance(
+                    self.config.activation.activation, SiLU.Config
+                ):
+                    raise ValueError("ScatterMoE needs experts with a SwiGLU")
+
+                moe_output, expert_frequency = scattermoe(
+                    x=x,
+                    up_weight=self.up_projection.weight,
+                    down_weight=self.down_projection.weight,
+                    router_weights=router_weights,
+                    selected_experts=selected_experts,
+                )
+            else:
+                moe_output, expert_frequency = self._torch_forward(x, router_weights, selected_experts)
 
         if self.config.shared_expert is None:
             x = moe_output
@@ -243,7 +264,7 @@ class MoE(BaseModule):
 
         return router_logits, router_weights, selected_experts
 
-    def _compute_experts(
+    def _torch_forward(
         self, x: torch.Tensor, router_weights: torch.Tensor, selected_experts: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.no_grad():
@@ -254,14 +275,6 @@ class MoE(BaseModule):
                 expert_frequency = continuous_count(sorted_expert_idxs, bins=self.num_experts)
             else:
                 expert_frequency = bincount(sorted_expert_idxs, minlength=self.num_experts)
-
-        if is_kernel_allowed(Kernel.scattermoe):
-            return (
-                self._compute_experts_with_scattermoe(
-                    x, router_weights, sorted_expert_idxs, sorted_scattered_idxs, expert_frequency
-                ),
-                expert_frequency,
-            )
 
         T = x.size(0)
 
@@ -304,48 +317,6 @@ class MoE(BaseModule):
             is_inference_mode_enabled=False,
         )
 
-    def _compute_experts_with_scattermoe(
-        self,
-        x: torch.Tensor,
-        router_weights: torch.Tensor,
-        sorted_expert_idxs: torch.Tensor,
-        sorted_scattered_idxs: torch.Tensor,
-        expert_frequency: torch.Tensor,
-    ) -> torch.Tensor:
-        """the experts with the ScatterMoE kernels: the up projection reads the tokens where they are and writes them
-        grouped by expert, the down projection weights the outputs of every token's experts by the router and sums
-        them"""
-
-        assert is_triton_available(), "ScatterMoE needs triton"
-        assert (
-            not self.config.up_projection.bias and not self.config.down_projection.bias
-        ), "ScatterMoE doesn't support the biases of the experts"
-
-        with torch.no_grad():
-            # where the tokens of every expert end in the grouped order
-            expert_offsets = expert_frequency.cumsum(-1, dtype=torch.int32)
-
-        x = up_projection_experts(
-            x=x,
-            expert_weights=self.up_projection.weight.permute(0, 2, 1),
-            k=self.top_k,
-            sorted_expert_idxs=sorted_expert_idxs,
-            sorted_scattered_idxs=sorted_scattered_idxs,
-            expert_offsets=expert_offsets,
-        )
-        x = self.activation(x)
-        x = down_projection_experts(
-            x=x,
-            expert_weights=self.down_projection.weight.permute(0, 2, 1),
-            k=1,
-            sorted_expert_idxs=sorted_expert_idxs,
-            sorted_scattered_idxs=sorted_scattered_idxs,
-            expert_offsets=expert_offsets,
-            router_weights=router_weights,
-        )
-
-        return x
-
     def _compute_shared_expert(self, x: torch.Tensor) -> torch.Tensor:
         g = None
         if self.config.shared_expert_gate is not None:
@@ -377,8 +348,9 @@ class MoE(BaseModule):
 
         global_expert_frequency = expert_frequency
         if ProcessGroupManager.is_initialized() and ProcessGroupManager.get_data_parallel_world_size() > 1:
+            # NCCL doesn't reduce uint32
             global_expert_frequency = all_reduce(
-                expert_frequency, reduceOp="sum", group=ProcessGroupManager.get_data_parallel_group()
+                expert_frequency.long(), reduceOp="sum", group=ProcessGroupManager.get_data_parallel_group()
             )
 
         normalized_acc_probs = F.normalize(acc_probs, p=1, dim=0)

@@ -341,7 +341,7 @@ class KernelArgs(BaseArgs):
     torch_compile: bool = False
     # capture the forward and backward of a micro batch in a graph (after 2 eager optimizer steps) and replay it,
     # NVIDIA and AMD GPUs only (CUDA graphs on NVIDIA, HIP graphs on AMD), the gradients are reduced after every micro
-    # batch and MoEs aren't supported (they synchronize with the CPU)
+    # batch and MoEs need the scattermoe kernel (the others synchronize with the CPU)
     graph_capture: bool = False
 
     def model_post_init(self, __context: Any) -> None:
