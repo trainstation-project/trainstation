@@ -43,6 +43,7 @@ def _config(
         "output_projection": {"in_features": _NUM_HEADS * _HEAD_DIM, "out_features": _HIDDEN_SIZE, "bias": bias},
         "num_attention_heads": _NUM_HEADS,
         "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
+        "head_dim": _HEAD_DIM,
     }
 
     if attention_multiplier is not None:

@@ -6,7 +6,6 @@ import logging
 import os
 import time
 from collections import OrderedDict
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -14,10 +13,7 @@ import torch
 from trainstation.data.megatron.dataset.indexed_dataset import MMapIndexedDataset
 from trainstation.data.megatron.dataset.utils import Split, build_sample_idx
 from trainstation.logging_utils import log_rank_0
-
-
-if TYPE_CHECKING:
-    from transformers import PreTrainedTokenizerBase
+from trainstation.tokenizer import Tokenizer
 
 
 _FIM_PREFIX = "<fim_prefix>"
@@ -31,12 +27,11 @@ class GPTDataset(torch.utils.data.Dataset):
         self,
         indexed_dataset: MMapIndexedDataset,
         indexed_indices: np.ndarray,
-        num_samples: int,
+        num_samples: int | None,
         index_split: Split,
-        tokenizer: PreTrainedTokenizerBase,
+        tokenizer: Tokenizer | None,
         sequence_length: int,
         name: str | None,
-        split: str | None,
         path_to_cache: str | None,
         fim_rate: float,
         fim_spm_rate: float,
@@ -44,8 +39,13 @@ class GPTDataset(torch.utils.data.Dataset):
         random_seed: int,
     ) -> GPTDataset:
         assert indexed_indices.size > 0
-        assert num_samples > 0
         assert self.is_multimodal() == indexed_dataset.multimodal
+
+        # all the samples of an epoch, -1 as a sample reads sequence_length + 1 tokens and shares the last with the next
+        if num_samples is None:
+            num_samples = int(np.sum(indexed_dataset.sequence_lengths[indexed_indices]) - 1) // sequence_length
+
+        assert num_samples > 0
 
         self.indexed_dataset = indexed_dataset
         self.indexed_indices = indexed_indices
@@ -53,7 +53,6 @@ class GPTDataset(torch.utils.data.Dataset):
         self.index_split = index_split
         self.sequence_length = sequence_length
         self.name = name
-        self.split = split
         self.path_to_cache = path_to_cache
         self.random_seed = random_seed
 
@@ -69,7 +68,6 @@ class GPTDataset(torch.utils.data.Dataset):
         self.unique_identifiers["num_samples"] = self.num_samples
         self.unique_identifiers["index_split"] = self.index_split.name
         self.unique_identifiers["name"] = self.name
-        self.unique_identifiers["split"] = self.split
         self.unique_identifiers["random_seed"] = self.random_seed
         self.unique_identifiers["sequence_length"] = self.sequence_length
 
@@ -79,9 +77,14 @@ class GPTDataset(torch.utils.data.Dataset):
         if self.fim_rate != 0:
             assert self.fim_rate <= 1 and self.fim_rate >= 0, "FIM rate must be a probability 0 <= rate <= 1"
 
-            self.suffix_tok_id, self.prefix_tok_id, self.middle_tok_id, self.pad_tok_id = (
-                self.tokenizer.convert_tokens_to_ids(tok) for tok in [_FIM_SUFFIX, _FIM_PREFIX, _FIM_MIDDLE, _FIM_PAD]
-            )
+            fim_tokens = [_FIM_SUFFIX, _FIM_PREFIX, _FIM_MIDDLE, _FIM_PAD]
+            fim_token_ids = [self.tokenizer.convert_tokens_to_ids(token) for token in fim_tokens]
+            # a token missing from the vocabulary is converted to the unknown token (or None)
+            assert all(
+                token_id is not None and token_id != self.tokenizer.unk_token_id for token_id in fim_token_ids
+            ), f"FIM needs the tokens {fim_tokens} in the tokenizer, add them with tokenizer_args.additional_special_tokens"
+
+            self.suffix_tok_id, self.prefix_tok_id, self.middle_tok_id, self.pad_tok_id = fim_token_ids
 
             self.eos_token_id = self.tokenizer.eos_token_id
             assert self.eos_token_id is not None
@@ -463,7 +466,7 @@ def permute(
     np_rng: np.random.RandomState,
     fim_rate: float,
     fim_spm_rate: float,
-    tokenizer: PreTrainedTokenizerBase,
+    tokenizer: Tokenizer,
     truncate_or_pad: bool = True,
     suffix_tok_id: int | None = None,
     prefix_tok_id: int | None = None,

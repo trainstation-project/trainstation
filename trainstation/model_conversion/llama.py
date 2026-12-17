@@ -217,7 +217,7 @@ def _get_llama_config_kwargs(config: Transformer.Config) -> dict:
         num_hidden_layers=len(config.blocks),
         num_attention_heads=num_attention_heads,
         num_key_value_heads=_get_equal(config, lambda block: block.sequence_mixer.num_key_value_heads, "kv heads"),
-        head_dim=_get_equal(config, lambda block: block.sequence_mixer.get_head_dim(), "head_dim"),
+        head_dim=_get_equal(config, lambda block: block.sequence_mixer.head_dim, "head_dim"),
         intermediate_size=_get_equal(config, lambda block: block.mlp_block.down_projection.in_features, "MLP size"),
         hidden_act="silu",
         rms_norm_eps=eps,

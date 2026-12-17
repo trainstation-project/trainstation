@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import socket
@@ -7,7 +8,10 @@ import sys
 import pytest
 import torch
 import yaml
+from tokenizers import Tokenizer as RawTokenizer
+from tokenizers.models import WordLevel
 from torch.utils.cpp_extension import is_ninja_available
+from transformers import PreTrainedTokenizerFast
 
 from tests.helpers import get_toy_transformer_config
 from trainstation.data.megatron import MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
@@ -28,19 +32,14 @@ def _training_config(tmp_path, **training_parameters) -> dict:
             "param_groups": [{"name": "normal", "patterns": ["*"]}],
         },
         "lr_scheduler_args": {"num_warmup_steps": 2, "lr_decay_style": "cosine"},
-        "datasets": [
-            {
-                "class_name": "MegatronDataset",
-                "class_args": {
-                    "data_path": [f"{tmp_path}/dataset"],
-                    "split": "98,1,1",
-                    "sequence_length": 8,
-                    "eval_steps": 2,
-                    "data_cache_path": f"{tmp_path}/cache",
-                    "num_workers": 0,
-                },
-            }
-        ],
+        "dataset": {
+            "train_data_path": [f"{tmp_path}/dataset"],
+            "val_data_path": [f"{tmp_path}/dataset"],
+            "test_data_path": [f"{tmp_path}/dataset"],
+            "sequence_length": 8,
+            "data_cache_path": f"{tmp_path}/cache",
+            "num_workers": 0,
+        },
         "save_args": {"save_path": f"{tmp_path}/checkpoints", "save_interval": 1000},
         "training_parameters": {
             "num_training_steps": 40,
@@ -165,7 +164,7 @@ def test_example_config_trains(tmp_path) -> None:
     config = load_yaml(os.path.join(REPO_ROOT, "configs", "pretraining-examples", "transformer.yml"))
     toy_config = _training_config(tmp_path)
 
-    config["datasets"] = toy_config["datasets"]
+    config["dataset"] = toy_config["dataset"]
     config["model_args"]["pretrained_config"] = toy_config["model_args"]["pretrained_config"]
     config["training_parameters"].update(toy_config["training_parameters"])
     config["optimizer_args"]["config"]["lr"] = toy_config["optimizer_args"]["config"]["lr"]
@@ -176,3 +175,38 @@ def test_example_config_trains(tmp_path) -> None:
 
     assert "using torch compile" in output
     assert _get_losses(output, "val")[-1] < _get_losses(output, "val")[0] / 2
+
+
+def _save_tokenizer(path: str) -> None:
+    # a word level tokenizer of the toy vocabulary, the tokens t0 ... t9 have 2 bytes and t10 ... t15 have 3
+    tokenizer = RawTokenizer(WordLevel({f"t{i}": i for i in range(_VOCAB_SIZE)}, unk_token="t0"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer).save_pretrained(path)
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_pretraining_tracks_the_bits_per_byte_with_a_tokenizer(tmp_path) -> None:
+    _save_tokenizer(f"{tmp_path}/tokenizer")
+    config = _training_config(tmp_path)
+    config["tokenizer_args"] = {"name": f"{tmp_path}/tokenizer"}
+
+    output = _run_pretraining(tmp_path, nproc=1, config=config)
+
+    val_losses = _get_losses(output, "val")
+    val_bpbs = [float(bpb) for bpb in re.findall(r"val-bits-per-byte = ([\d.]+)", output)]
+    assert len(val_bpbs) == len(val_losses) == 3
+
+    # the labels are t0 ... t15 in turn, 38 bytes every 16 tokens
+    for loss, bpb in zip(val_losses, val_bpbs):
+        assert bpb == pytest.approx(loss / (math.log(2) * 38 / 16), rel=0.02, abs=1e-3)
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_pretraining_tracks_the_perplexity(tmp_path) -> None:
+    output = _run_pretraining(tmp_path, nproc=1)
+
+    val_losses = _get_losses(output, "val")
+    val_perplexities = [float(perplexity) for perplexity in re.findall(r"val-perplexity = ([\d.]+)", output)]
+    assert len(val_perplexities) == len(val_losses) == 3
+
+    for loss, perplexity in zip(val_losses, val_perplexities):
+        assert perplexity == pytest.approx(math.exp(loss), rel=0.02, abs=1e-3)

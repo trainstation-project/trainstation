@@ -178,9 +178,7 @@ class Transformer(BaseModule):
                 assert self.lm_head.num_embeddings == vocab_size, "lm_head should output the vocabulary"
                 assert self.lm_head.embedding_dim == hidden_size, "lm_head should take the embedding size"
 
-            rope_head_dims = {
-                block.sequence_mixer.get_head_dim() for block in self.blocks if block.sequence_mixer.use_rope
-            }
+            rope_head_dims = {block.sequence_mixer.head_dim for block in self.blocks if block.sequence_mixer.use_rope}
 
             if len(rope_head_dims) > 0:
                 assert self.rope_theta is not None, "rope_theta is needed since an attention uses RoPE"
@@ -208,7 +206,7 @@ class Transformer(BaseModule):
         def get_rope_dim(self) -> int | None:
             for block in self.blocks:
                 if block.sequence_mixer.use_rope:
-                    return block.sequence_mixer.get_head_dim()
+                    return block.sequence_mixer.head_dim
 
             return None
 
@@ -285,7 +283,7 @@ class Transformer(BaseModule):
 
         # q @ k^T and the attention weights @ v for every head, multiply-adds (2) in forward and backward (3)
         attention_flops = sum(
-            6 * block.sequence_mixer.num_attention_heads * 2 * block.sequence_mixer.get_head_dim() * sequence_length
+            6 * block.sequence_mixer.num_attention_heads * 2 * block.sequence_mixer.head_dim * sequence_length
             for block in self.config.blocks
         )
 

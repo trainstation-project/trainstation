@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from enum import Enum
 from typing import Any, Literal
 
 import torch
@@ -56,18 +57,27 @@ class BaseInit:
         raise NotImplementedError
 
 
+class InitScaling(Enum):
+    """factors of the model a `NormalInit`'s std is scaled by"""
+
+    # 1 / sqrt(2 * num_layers) (GPT-2's initialization of the output projections of the residual branches)
+    depth = "depth"
+    # 1 / sqrt(m_width) (μP's initialization of the hidden linears)
+    width = "width"
+    # 1 / sqrt(fan_in), the input size of a linear (or experts), the embedding size of an embedding and the kernel size
+    # of a depthwise convolution (lm-engine's `init_method: fan_in` with std = 1)
+    fan_in = "fan_in"
+
+
 class NormalInit(BaseInit, Buildable):
-    """normal initialization, `scale_by` multiplies the std by factors of the model when it is resolved (`resolve`):
-    - depth: 1 / sqrt(2 * num_layers) (GPT-2's initialization of the output projections of the residual branches)
-    - width: 1 / sqrt(m_width) (μP's initialization of the hidden linears)
-    - fan_in: 1 / sqrt(fan_in), the input size of a linear (or experts), the embedding size of an embedding and the
-      kernel size of a depthwise convolution (lm-engine's `init_method: fan_in` with std = 1)"""
+    """normal initialization, `scale_by` multiplies the std by factors of the model (`InitScaling`) when it is
+    resolved (`resolve`)"""
 
     class Config(BaseInit.Config):
         mean: float = 0
         std: float = 1
         # factors of the model the std is multiplied by
-        scale_by: list[Literal["depth", "width", "fan_in"]] = []
+        scale_by: list[InitScaling] = []
 
         def model_post_init(self, __context: Any) -> None:
             assert len(set(self.scale_by)) == len(self.scale_by), f"scale_by has duplicates ({self.scale_by})"
@@ -76,17 +86,17 @@ class NormalInit(BaseInit, Buildable):
             std = self.std
 
             for factor in self.scale_by:
-                if factor == "depth":
+                if factor == InitScaling.depth:
                     assert context.num_layers is not None, "scaling by depth needs the number of layers of the model"
                     std /= math.sqrt(2 * context.num_layers)
-                elif factor == "width":
+                elif factor == InitScaling.width:
                     assert context.m_width is not None, "scaling by width needs the m_width of the model"
                     std /= math.sqrt(context.m_width)
                 else:
                     assert fan_in is not None, "scaling by fan_in needs a parameter with a fan-in"
                     std /= math.sqrt(fan_in)
 
-            return NormalInit.Config(mean=self.mean, std=std)
+            return self.model_copy(update=dict(std=std, scale_by=[]))
 
     def __init__(self, config: Config) -> NormalInit:
         assert not config.scale_by, "the scale_by of NormalInit is resolved by the model (`resolve`)"
@@ -95,6 +105,26 @@ class NormalInit(BaseInit, Buildable):
     @torch.no_grad()
     def __call__(self, tensor: torch.Tensor) -> None:
         nn.init.normal_(tensor, mean=self.config.mean, std=self.config.std)
+
+
+class TruncatedNormalInit(NormalInit):
+    """normal initialization truncated to mean +- `cutoff` stds (values outside are redrawn), `scale_by` scales the
+    std like `NormalInit`'s and the bounds with it"""
+
+    class Config(NormalInit.Config):
+        # the bounds in stds of the mean, unlike `nn.init.trunc_normal_`'s absolute bounds they follow the std
+        cutoff: float = 2
+
+        def model_post_init(self, __context: Any) -> None:
+            super().model_post_init(__context)
+            assert self.cutoff > 0, f"cutoff should be positive, got ({self.cutoff})"
+
+    @torch.no_grad()
+    def __call__(self, tensor: torch.Tensor) -> None:
+        config = self.config
+        bound = config.cutoff * config.std
+
+        nn.init.trunc_normal_(tensor, mean=config.mean, std=config.std, a=config.mean - bound, b=config.mean + bound)
 
 
 class UniformInit(BaseInit, Buildable):

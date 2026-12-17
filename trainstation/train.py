@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 from functools import partial
 from typing import Callable
@@ -31,11 +32,14 @@ from trainstation.logging_utils import (
     log_rank_0,
 )
 from trainstation.modeling_utils import (
+    IGNORE_INDEX,
     MoE,
     get_autoregressive_language_modeling_loss,
+    get_bits_per_byte,
     get_global_num_tokens,
     get_input_ids_and_labels,
     get_model_container,
+    get_num_bytes,
 )
 from trainstation.optimization import (
     OptimizerContainer,
@@ -45,6 +49,7 @@ from trainstation.optimization import (
 )
 from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import ProcessGroupManager
+from trainstation.tokenizer import Tokenizer
 from trainstation.train_utils import clip_grad_norm_, track_metrics
 from trainstation.utils import GarbageCollection
 
@@ -147,7 +152,7 @@ def track_val_metrics(
     global_step_in_tokens: int,
     experiments_tracker: ExperimentsTracker,
     metrics_tracker: MetricsTrackingDict,
-    group_name: str | None = None,
+    group_name: str,
     context: str = "val",
 ) -> None:
     """tracks metrics like validation loss
@@ -157,16 +162,14 @@ def track_val_metrics(
         global_step_in_tokens (int): global step during training in number of tokens
         experiments_tracker (ExperimentsTracker): experiments tracker
         metrics_tracker (MetricsTrackingDict): metrics tracker
-        group_name (str | None): group name for the validation / test set
+        group_name (str): name of the validation / test dataset
         context (str): context
     """
 
     # same colors as torchtitan's validation logs
     color = get_color()
 
-    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}"
-    if group_name is not None:
-        message += f", group_name = {group_name}"
+    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}, group_name = {group_name}"
 
     for key in metrics_tracker:
         if key == "tokens":
@@ -176,40 +179,35 @@ def track_val_metrics(
 
     log_rank_0(logging.INFO, message + color.reset)
 
-    if group_name is None:
-        message = metrics_tracker.get_dict()
-    else:
-        message = {}
-        for key in metrics_tracker:
-            message[f"{group_name}-{key}"] = metrics_tracker[key]
-
+    message = {f"{group_name}-{key}": metrics_tracker[key] for key in metrics_tracker}
     experiments_tracker.track(message, step=global_step, context=context)
 
 
 @torch.no_grad()
 def evaluate(
     val_dataloaders: list[MegatronDataLoader],
+    group_names: list[str],
     model_container: ModelContainer,
     global_step: int,
     global_step_in_tokens: int,
     experiments_tracker: ExperimentsTracker,
-    eval_steps: int,
-    group_names: list[str | None],
     context: str,
     torch_compile: bool,
+    token_byte_lengths: torch.Tensor | None = None,
 ) -> None:
-    """main validation loop for the program
+    """main validation loop for the program, every dataset is read entirely
 
     Args:
-        val_dataloaders (list[MegatronDataLoader]): list of validation dataloaders
+        val_dataloaders (list[MegatronDataLoader]): a dataloader per validation (or test) dataset
+        group_names (list[str]): names of the datasets
         model_container (ModelContainer): container of models
         global_step (int): global step during training
         global_step_in_tokens (int): global step during training in number of tokens
         experiments_tracker (ExperimentsTracker): metrics tracker
-        eval_steps (int): number of steps to run eval for
-        group_names (list[str | None]): names of the datasets in validation/test group
         context (str): context
         torch_compile (bool): compile the loss
+        token_byte_lengths (torch.Tensor | None): number of bytes of every token (`Tokenizer`), on the device, the
+            bits per byte are tracked with it
     """
 
     model_container.eval()
@@ -217,29 +215,42 @@ def evaluate(
     assert len(model_container) == 1
     model = model_container[0]
 
-    assert eval_steps is not None
-
     for group_name, val_dataloader in zip(group_names, val_dataloaders):
         if val_dataloader is None:
             continue
 
-        # normalized by the global number of tokens, like the training loss
-        batches = [get_input_ids_and_labels(get_next_batch(val_dataloader)) for _ in range(eval_steps)]
-        lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
+        val_dataloader.reset()
 
-        metrics_tracker = MetricsTrackingDict({})
-        for input_ids, labels in batches:
+        # the summed loss, number of tokens and number of bytes, in fp64 to sum a whole dataset exactly
+        totals = torch.zeros(3, dtype=torch.float64, device=Accelerator.get_current_device())
+        for batch in val_dataloader:
+            input_ids, labels = get_input_ids_and_labels(batch)
             loss = get_autoregressive_language_modeling_loss(
                 model(input_ids, compute_logits=False).last_hidden_state,
                 model.get_lm_head_weight(),
                 labels,
-                lm_loss_multiplier,
                 torch_compile=torch_compile,
             )
-            metrics_tracker = metrics_tracker + {"loss": loss}
 
-        metrics_tracker = metrics_tracker.all_reduce(average=False)
-        metrics_tracker["tokens"] = global_step_in_tokens
+            num_tokens = (labels != IGNORE_INDEX).sum()
+
+            if token_byte_lengths is None:
+                num_bytes = num_tokens.new_zeros(())
+            else:
+                num_bytes = get_num_bytes(labels, token_byte_lengths)
+
+            totals += torch.stack([loss.double(), num_tokens.double(), num_bytes.double()])
+
+        totals = MetricsTrackingDict({"totals": totals}).all_reduce(average=False)["totals"]
+
+        # normalized by the global number of tokens, like the training loss
+        loss = totals[0] / totals[1]
+        metrics_tracker = MetricsTrackingDict(
+            {"loss": loss, "perplexity": torch.exp(loss), "tokens": global_step_in_tokens}
+        )
+
+        if token_byte_lengths is not None:
+            metrics_tracker["bits-per-byte"] = get_bits_per_byte(totals[0], totals[2])
 
         track_val_metrics(
             global_step=global_step,
@@ -265,6 +276,7 @@ def train(
     num_flops_per_token: int,
     starting_iteration: int = 0,
     starting_cumulative_cost_usd: float = 0,
+    tokenizer: Tokenizer | None = None,
 ) -> None:
     """main training loop for the program
 
@@ -288,15 +300,13 @@ def train(
 
     eval_during_training = args.training_parameters.eval_during_training
     eval_interval = args.training_parameters.eval_interval
-    eval_steps = args.datasets[0].class_args.get("eval_steps")
     log_interval = args.logging_args.log_interval
     save_interval = args.save_args.save_interval
     track_model_statistics = args.logging_args.track_model_statistics
 
-    val_weighted_split_paths = args.datasets[0].class_args.get("val_weighted_split_paths")
-    group_names = [None]
-    if val_weighted_split_paths is not None:
-        group_names = list(val_weighted_split_paths.keys())
+    # the datasets are named by their prefix in the metrics
+    val_group_names = [os.path.basename(path) for path in args.dataset.val_data_path]
+    test_group_names = [os.path.basename(path) for path in args.dataset.test_data_path]
 
     model_container.train()
 
@@ -304,21 +314,23 @@ def train(
     gradient_accumulation_steps = args.training_parameters.gradient_accumulation_steps
     global_batch_size = args.training_parameters.global_batch_size
 
-    sequence_length = args.datasets[0].class_args.get("sequence_length")
+    sequence_length = args.dataset.sequence_length
     tokens_per_batch = global_batch_size * sequence_length
     global_step_in_tokens = global_step * tokens_per_batch
 
     eval_kwargs = dict(
         model_container=model_container,
         experiments_tracker=experiments_tracker,
-        eval_steps=eval_steps,
-        group_names=group_names,
         torch_compile=args.kernel_args.torch_compile,
+        token_byte_lengths=(
+            None if tokenizer is None else tokenizer.token_byte_lengths.to(Accelerator.get_current_device())
+        ),
     )
 
     if eval_during_training:
         evaluate(
             val_dataloaders=val_dataloaders,
+            group_names=val_group_names,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
             context="val",
@@ -465,6 +477,7 @@ def train(
         if eval_during_training and (global_step % eval_interval == 0 or global_step == num_training_steps):
             evaluate(
                 val_dataloaders=val_dataloaders,
+                group_names=val_group_names,
                 global_step=global_step,
                 global_step_in_tokens=global_step_in_tokens,
                 context="val",
@@ -501,6 +514,7 @@ def train(
     if eval_during_training and not stopped_by_killswitch:
         evaluate(
             val_dataloaders=test_dataloaders,
+            group_names=test_group_names,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
             context="test",
@@ -537,9 +551,7 @@ def main() -> None:
     model_container = get_model_container(args)
 
     # counted before the model is distributed
-    num_flops_per_token = model_container[0].get_num_flops_per_token(
-        args.datasets[0].class_args.get("sequence_length")
-    )
+    num_flops_per_token = model_container[0].get_num_flops_per_token(args.dataset.sequence_length)
 
     model_container = wrap_model_container_for_distributed_training(args, model_container)
 
@@ -556,8 +568,9 @@ def main() -> None:
         extra_lr_scheduler_args=args.lr_scheduler_args.extra_lr_scheduler_args,
     )
 
-    # the MLP doesn't need a tokenizer, it is only used for FIM
-    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer=None)
+    # the data is already tokenized, the tokenizer is used for FIM and the bits per byte of the evaluation
+    tokenizer = None if args.tokenizer_args is None else args.tokenizer_args()
+    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer)
 
     starting_iteration = 0
     metadata = {}
@@ -604,6 +617,7 @@ def main() -> None:
             num_flops_per_token=num_flops_per_token,
             starting_iteration=starting_iteration,
             starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
+            tokenizer=tokenizer,
         )
 
     experiments_tracker.finish()

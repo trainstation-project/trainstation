@@ -36,8 +36,8 @@ class SoftmaxAttention(BaseModule):
         output_projection: ParameterizedLinear.Config
         num_attention_heads: int
         num_key_value_heads: int
-        # None is the input size divided by the number of heads
-        head_dim: int | None = None
+        # size of every query, key and value head
+        head_dim: int
         softmax_dropout: float = 0
         dropout: Dropout.Config = Dropout.Config()
         attention_multiplier: float | None = None
@@ -78,7 +78,7 @@ class SoftmaxAttention(BaseModule):
             )
 
             hidden_size = self.input_projection.in_features
-            head_dim = self.get_head_dim()
+            head_dim = self.head_dim
 
             input_projection_size = (self.num_attention_heads + 2 * self.num_key_value_heads) * head_dim
             if self.attention_gate:
@@ -100,16 +100,6 @@ class SoftmaxAttention(BaseModule):
                 )
             )
 
-        def get_head_dim(self) -> int:
-            if self.head_dim is not None:
-                return self.head_dim
-
-            return divide_if_divisible(
-                self.input_projection.in_features,
-                self.num_attention_heads,
-                "the input size should be divisible by `num_attention_heads` when `head_dim` is None",
-            )
-
     def __init__(self, config: Config) -> SoftmaxAttention:
         super().__init__()
 
@@ -120,7 +110,7 @@ class SoftmaxAttention(BaseModule):
         self.num_heads = config.num_attention_heads
         self.num_key_value_heads = config.num_key_value_heads
         self.num_groups = self.num_heads // self.num_key_value_heads
-        self.head_dim = config.get_head_dim()
+        self.head_dim = config.head_dim
         self.attention_gate = config.attention_gate
         self.exclusive_self_attention = config.exclusive_self_attention
         self.use_rope = config.use_rope

@@ -35,6 +35,7 @@ def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) 
             ),
             "num_attention_heads": _NUM_HEADS,
             "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
+            "head_dim": _HEAD_DIM,
             "causal": causal,
             **kwargs,
         }
@@ -177,6 +178,7 @@ def test_attention_from_yaml() -> None:
             "output_projection": {"in_features": 16, "out_features": _HIDDEN_SIZE, "bias": False},
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
+            "head_dim": 4,
         }
     )()
 
@@ -223,6 +225,7 @@ def test_query_key_value_weight_loading_and_saving() -> None:
         output_projection=ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=_HIDDEN_SIZE),
         num_attention_heads=_NUM_HEADS,
         num_key_value_heads=_NUM_KEY_VALUE_HEADS,
+        head_dim=head_dim,
         use_rope=False,
     )()
 
