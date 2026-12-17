@@ -20,7 +20,8 @@ def _block_counts_kernel(
 
     MASK = BLOCK < M
 
-    ids = tl.load(ids_ptr + BLOCK, mask=MASK, other=0)
+    # top-k gives int64 ids, the histogram needs int32
+    ids = tl.load(ids_ptr + BLOCK, mask=MASK, other=0).to(tl.int32)
     counts = tl.histogram(ids, E_POW2, mask=MASK)
 
     rows = tl.arange(0, E_POW2)
