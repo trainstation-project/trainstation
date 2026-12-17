@@ -40,6 +40,7 @@ from trainstation.modeling_utils import (
     get_input_ids_and_labels,
     get_model_container,
     get_num_bytes,
+    update_load_balancers,
 )
 from trainstation.optimization import (
     OptimizerContainer,
@@ -137,6 +138,8 @@ def train_step(
 
     optimizer_container.step()
     lr_scheduler_container.step()
+    # the load balancers of the MoEs follow the loads of the step (the auxiliary-loss-free expert biases)
+    update_load_balancers(model)
 
     with torch.inference_mode():
         # every rank's loss is already normalized by the global number of tokens, so the step's loss is the sum
