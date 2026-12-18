@@ -70,4 +70,5 @@ def test_linear_flops() -> None:
     # a multiply-add per weight in forward, twice that in backward, the bias is an addition
     for bias in [False, True]:
         config = Linear.Config(in_features=8, out_features=4, bias=bias)
-        assert config.get_num_flops(16) == 6 * 16 * 8 * 4
+        assert config.get_num_flops(16, backward=False) == 2 * 16 * 8 * 4
+        assert config.get_num_flops(16, backward=True) == 4 * 16 * 8 * 4

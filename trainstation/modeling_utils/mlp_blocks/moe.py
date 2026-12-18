@@ -75,9 +75,11 @@ class Experts(BaseModule):
         def get_num_parameters(self, active: bool) -> int:
             return self.num_experts * self.out_features * (self.in_features + int(self.bias))
 
-        def get_num_flops(self, sequence_length: int) -> float:
+        def get_num_flops(self, sequence_length: int, backward: bool) -> float:
             # as if every token went through every expert, the MoE counts the experts a token goes through
-            return self.num_experts * get_linear_flops(sequence_length, self.in_features, self.out_features)
+            return self.num_experts * get_linear_flops(
+                sequence_length, self.in_features, self.out_features, backward=backward
+            )
 
     def __init__(self, config: Config) -> Experts:
         super().__init__()
@@ -181,13 +183,17 @@ class MoE(BaseModule):
 
             return num_parameters
 
-        def get_num_flops(self, sequence_length: int) -> float:
-            num_flops = super().get_num_flops(sequence_length)
+        def get_num_flops(self, sequence_length: int, backward: bool) -> float:
+            num_flops = super().get_num_flops(sequence_length, backward=backward)
 
             # a token goes through `num_experts_per_tok` of the experts
             for experts in [self.up_projection, self.down_projection]:
                 num_unused_experts = experts.num_experts - self.num_experts_per_tok
-                num_flops -= num_unused_experts * experts.get_num_flops(sequence_length) / experts.num_experts
+                num_flops -= (
+                    num_unused_experts
+                    * experts.get_num_flops(sequence_length, backward=backward)
+                    / experts.num_experts
+                )
 
             return num_flops
 

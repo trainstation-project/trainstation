@@ -240,18 +240,19 @@ def test_moe_active_parameters(bias: bool, shared_expert: bool) -> None:
 
 
 @pytest.mark.parametrize("shared_expert", [False, True])
-def test_moe_flops(shared_expert: bool) -> None:
+@pytest.mark.parametrize("backward", [False, True])
+def test_moe_flops(shared_expert: bool, backward: bool) -> None:
     config = MoE.Config(**_moe_config(shared_expert=shared_expert)).with_inferred(layer_idx=0)
 
-    # the router, the shared expert and 2 of the 4 experts
-    num_flops = 6 * _HIDDEN_SIZE * _NUM_EXPERTS
-    num_flops += 2 * 6 * (_HIDDEN_SIZE * 2 * _INTERMEDIATE_SIZE + _INTERMEDIATE_SIZE * _HIDDEN_SIZE)
+    # the weights of the router, the shared expert and 2 of the 4 experts
+    num_weights = _HIDDEN_SIZE * _NUM_EXPERTS
+    num_weights += 2 * (_HIDDEN_SIZE * 2 * _INTERMEDIATE_SIZE + _INTERMEDIATE_SIZE * _HIDDEN_SIZE)
     if shared_expert:
-        num_flops += 6 * (_HIDDEN_SIZE * 2 * _SHARED_INTERMEDIATE_SIZE + _SHARED_INTERMEDIATE_SIZE * _HIDDEN_SIZE)
-        num_flops += 6 * _HIDDEN_SIZE
+        num_weights += _HIDDEN_SIZE * 2 * _SHARED_INTERMEDIATE_SIZE + _SHARED_INTERMEDIATE_SIZE * _HIDDEN_SIZE
+        num_weights += _HIDDEN_SIZE
 
-    # every token of the sequence
-    assert config.get_num_flops(16) == 16 * num_flops
+    # a multiply-add per weight and token of the sequence in forward, twice that in backward
+    assert config.get_num_flops(16, backward=backward) == (4 if backward else 2) * 16 * num_weights
 
 
 def _forward_backward(moe: MoE, x: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:

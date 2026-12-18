@@ -177,13 +177,14 @@ class BuildableArgs(BaseArgs):
 
         return num_parameters
 
-    def get_num_flops(self, sequence_length: int) -> float:
-        """training (forward and backward) FLOPs of the matmuls of the component on a sequence, without building it: the
-        sum of its child configs' counts, a config doing matmuls adds its own, the recomputation of activation
-        checkpointing isn't counted
+    def get_num_flops(self, sequence_length: int, backward: bool) -> float:
+        """FLOPs of the matmuls of the component on a sequence in forward, or with `backward` in backward, without
+        building it: the sum of its child configs' counts, a config doing matmuls adds its own, the recomputation of
+        activation checkpointing isn't counted
 
         Args:
             sequence_length (int): number of tokens of a sequence
+            backward (bool): count the FLOPs of the backward instead of the forward
 
         Returns:
             float: FLOPs
@@ -194,7 +195,7 @@ class BuildableArgs(BaseArgs):
             value = getattr(self, name)
             for child in value if isinstance(value, (list, tuple)) else [value]:
                 if isinstance(child, BuildableArgs):
-                    num_flops += child.get_num_flops(sequence_length)
+                    num_flops += child.get_num_flops(sequence_length, backward=backward)
 
         return num_flops
 

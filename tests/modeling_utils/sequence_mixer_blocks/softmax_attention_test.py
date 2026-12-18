@@ -239,22 +239,25 @@ def test_query_key_value_weight_loading_and_saving() -> None:
 
 
 @pytest.mark.parametrize("causal,sliding_window", [(False, None), (True, None), (True, 3), (True, 100)])
-def test_softmax_attention_flops(causal: bool, sliding_window: int | None) -> None:
+@pytest.mark.parametrize("backward", [False, True])
+def test_softmax_attention_flops(causal: bool, sliding_window: int | None, backward: bool) -> None:
     sequence_length = 8
     config = _attention_config(causal=causal)
     # SDPA has no sliding window, the config is copied without validation
     config = config.model_copy(update={"sliding_window": sliding_window})
 
-    projection_flops = 6 * _HIDDEN_SIZE * (_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS) * _HEAD_DIM
-    projection_flops += 6 * _NUM_HEADS * _HEAD_DIM * _HIDDEN_SIZE
-    projection_flops *= sequence_length
+    # a multiply-add per weight and token in forward, twice that in backward
+    projection_flops = _HIDDEN_SIZE * (_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS) * _HEAD_DIM
+    projection_flops += _NUM_HEADS * _HEAD_DIM * _HIDDEN_SIZE
+    projection_flops *= (4 if backward else 2) * sequence_length
 
     # the keys every query attends to
     window = sequence_length if sliding_window is None else sliding_window
     num_attended_pairs = sum(min(window, i + 1) if causal else sequence_length for i in range(sequence_length))
 
     # q @ k^T and the attention weights @ v in forward, 5 / 2 of that in backward
-    attention_forward_flops = 2 * 2 * num_attended_pairs * _NUM_HEADS * _HEAD_DIM
-    attention_flops = attention_forward_flops * 7 / 2
+    attention_flops = 2 * 2 * num_attended_pairs * _NUM_HEADS * _HEAD_DIM
+    if backward:
+        attention_flops = attention_flops * 5 / 2
 
-    assert config.get_num_flops(sequence_length) == projection_flops + attention_flops
+    assert config.get_num_flops(sequence_length, backward=backward) == projection_flops + attention_flops

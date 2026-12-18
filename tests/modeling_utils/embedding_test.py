@@ -53,5 +53,9 @@ def test_embedding_efficient_initialization() -> None:
 
 def test_embedding_flops() -> None:
     # the embedding is a lookup, the LM head a matmul
-    assert Embedding.Config(num_embeddings=32, embedding_dim=8).get_num_flops(16) == 0
-    assert LMHead.Config(num_embeddings=32, embedding_dim=8).get_num_flops(16) == (6 * 16 * 32 * 8)
+    for backward in [False, True]:
+        assert Embedding.Config(num_embeddings=32, embedding_dim=8).get_num_flops(16, backward=backward) == 0
+
+    lm_head = LMHead.Config(num_embeddings=32, embedding_dim=8)
+    assert lm_head.get_num_flops(16, backward=False) == 2 * 16 * 32 * 8
+    assert lm_head.get_num_flops(16, backward=True) == 4 * 16 * 32 * 8
