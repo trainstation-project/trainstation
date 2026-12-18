@@ -73,10 +73,7 @@ class Experts(BaseModule):
             )
 
         def get_num_parameters(self, active: bool) -> int:
-            return self.num_experts * self.get_num_parameters_per_expert()
-
-        def get_num_parameters_per_expert(self) -> int:
-            return self.out_features * (self.in_features + int(self.bias))
+            return self.num_experts * self.out_features * (self.in_features + int(self.bias))
 
     def __init__(self, config: Config) -> Experts:
         super().__init__()
@@ -174,7 +171,9 @@ class MoE(BaseModule):
             if active:
                 for experts in [self.up_projection, self.down_projection]:
                     num_unused_experts = experts.num_experts - self.num_experts_per_tok
-                    num_parameters -= num_unused_experts * experts.get_num_parameters_per_expert()
+                    num_parameters -= (
+                        num_unused_experts * experts.get_num_parameters(active=False) // experts.num_experts
+                    )
 
             return num_parameters
 
