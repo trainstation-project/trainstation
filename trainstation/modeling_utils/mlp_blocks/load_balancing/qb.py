@@ -59,12 +59,13 @@ class QBLoadBalancer(LoadBalancer, BaseModule):
 
     @torch.no_grad()
     def update(self) -> None:
-        if _is_data_parallel():
-            group = ProcessGroupManager.get_data_parallel_group()
-            dist.all_reduce(self.beta_sum, group=group)
-            dist.all_reduce(self.num_betas, group=group)
+        num_betas = self.num_betas
 
-        bias = -self.beta_sum / self.num_betas
+        if _is_data_parallel():
+            dist.all_reduce(self.beta_sum, group=ProcessGroupManager.get_data_parallel_group())
+            num_betas = num_betas * ProcessGroupManager.get_data_parallel_world_size()
+
+        bias = -self.beta_sum / num_betas
         bias -= bias.mean()
 
         # without a forward since the last update the bias stays

@@ -61,6 +61,7 @@ from trainstation.modeling_utils.mlp_blocks import (
     MoE,
     ParameterizedExperts,
     QBLoadBalancer,
+    SMEBULoadBalancer,
     SwitchLossLoadBalancer,
     interleave_up_gate_tensor_for_mlp,
     split_up_gate_tensor_for_mlp,

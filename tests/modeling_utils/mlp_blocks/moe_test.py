@@ -16,6 +16,7 @@ from trainstation.modeling_utils import (
     ParameterizedLinear,
     QBLoadBalancer,
     SiLU,
+    SMEBULoadBalancer,
 )
 from trainstation.packages import is_sonicmoe_available
 
@@ -121,7 +122,9 @@ def _aux_loss_free_moe(normalized_topk: bool = True, load_balancer: LoadBalancer
 
 
 _BIASED_LOAD_BALANCERS = pytest.mark.parametrize(
-    "load_balancer", [AuxLossFreeLoadBalancer.Config(), QBLoadBalancer.Config()], ids=["aux-loss-free", "qb"]
+    "load_balancer",
+    [AuxLossFreeLoadBalancer.Config(), QBLoadBalancer.Config(), SMEBULoadBalancer.Config()],
+    ids=["aux-loss-free", "qb", "smebu"],
 )
 
 

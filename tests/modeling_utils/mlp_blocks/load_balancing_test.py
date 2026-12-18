@@ -7,6 +7,7 @@ from trainstation.modeling_utils import (
     AuxLossFreeLoadBalancer,
     LoadBalancer,
     QBLoadBalancer,
+    SMEBULoadBalancer,
     SwitchLossLoadBalancer,
     update_load_balancers,
 )
@@ -133,3 +134,77 @@ def test_qb_bias_is_the_mean_of_the_forwards_and_stays_without_one() -> None:
 
     with pytest.raises(AssertionError, match="more experts than the experts of a token"):
         _build(QBLoadBalancer.Config(), top_k=_NUM_EXPERTS)
+
+
+def test_smebu_config_is_checked() -> None:
+    assert LoadBalancer.Config.model_validate({"type": "SMEBULoadBalancer"}) == SMEBULoadBalancer.Config()
+
+    with pytest.raises(ValidationError, match="momentum should be in"):
+        SMEBULoadBalancer.Config(momentum=1)
+    with pytest.raises(ValidationError, match="tanh_scale should be positive"):
+        SMEBULoadBalancer.Config(tanh_scale=0)
+
+
+def test_smebu_bias_moves_by_the_momentum_of_the_soft_clamped_steps() -> None:
+    config = SMEBULoadBalancer.Config(update_rate=0.01, momentum=0.5, tanh_scale=2)
+    load_balancer = _build(config)
+
+    # mean load 5: v = (5 - load) / 5
+    load = torch.tensor([10.0, 2, 3, 5])
+    step = 0.01 * torch.tanh(2 * (5 - load) / 5)
+    step -= step.mean()
+
+    # the loads of two forwards add up until the update
+    load_balancer(torch.zeros(4, _NUM_EXPERTS), torch.tensor([5, 1, 1, 1], dtype=torch.int32))
+    load_balancer(torch.zeros(4, _NUM_EXPERTS), torch.tensor([5, 1, 2, 4], dtype=torch.int32))
+    update_load_balancers(load_balancer)
+
+    assert torch.allclose(load_balancer.bias_momentum, 0.5 * step)
+    assert torch.allclose(load_balancer.expert_bias, 0.5 * step)
+    assert torch.equal(load_balancer.expert_load, torch.zeros(_NUM_EXPERTS, dtype=torch.int64))
+    # the busy expert down, the idle ones up
+    assert load_balancer.expert_bias[0] < 0 < load_balancer.expert_bias[1]
+
+    # the activation checkpointing's doubled loads give the same step
+    load_balancer(torch.zeros(4, _NUM_EXPERTS), (2 * load).int())
+    update_load_balancers(load_balancer)
+
+    assert torch.allclose(load_balancer.bias_momentum, 0.75 * step)
+    assert torch.allclose(load_balancer.expert_bias, 1.25 * step)
+
+
+def test_smebu_stays_without_a_forward_and_saves_its_momentum() -> None:
+    load_balancer = _build(SMEBULoadBalancer.Config())
+    load_balancer(torch.zeros(4, _NUM_EXPERTS), torch.tensor([5, 1, 1, 1], dtype=torch.int32))
+    update_load_balancers(load_balancer)
+
+    bias, momentum = load_balancer.expert_bias.clone(), load_balancer.bias_momentum.clone()
+    update_load_balancers(load_balancer)
+
+    assert torch.equal(load_balancer.expert_bias, bias)
+    assert torch.equal(load_balancer.bias_momentum, momentum)
+    assert list(load_balancer.state_dict()) == ["expert_bias", "bias_momentum"]
+
+
+def test_smebu_balances_a_skewed_router() -> None:
+    torch.manual_seed(0)
+    num_experts, top_k, num_tokens = 8, 2, 4096
+    load_balancer = _build(SMEBULoadBalancer.Config(update_rate=0.01), num_experts=num_experts, top_k=top_k)
+
+    skew = torch.linspace(1, -1, num_experts)
+    share = num_tokens * top_k / num_experts
+
+    def route() -> torch.Tensor:
+        probs = (torch.randn(num_tokens, num_experts) + skew).softmax(-1)
+        selected = (probs + load_balancer.expert_bias).topk(top_k, dim=-1).indices
+        load = selected.flatten().bincount(minlength=num_experts)
+        load_balancer(probs, load)
+        return load
+
+    assert route().max() > 1.5 * share
+
+    for _ in range(200):
+        load = route()
+        update_load_balancers(load_balancer)
+
+    assert (load - share).abs().max() < 0.15 * share
