@@ -120,7 +120,7 @@ def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
     assert val_losses[-1] < val_losses[0] / 2
 
     # the throughput is logged with every training loss (MFU and memory need a known accelerator, not the CPU)
-    assert len(re.findall(r"tps = [\d,]+, tflops = [\d,.]+", output)) == 4
+    assert len(re.findall(r"tps = [\d,]+, model_tflops = [\d,.]+, hardware_tflops = [\d,.]+", output)) == 4
     assert len(re.findall(r"step_time \(sec\) = [\d.]+", output)) == 4
 
 
