@@ -1,5 +1,11 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import pytest
 import torch
+import torch.distributed as dist
+from torch.distributed.device_mesh import DeviceMesh, init_device_mesh
+from torch.distributed.tensor import DTensor, Replicate, Shard, distribute_tensor
 
 from trainstation.graph_capture import is_graph_capture_supported
 from trainstation.modeling_utils import Transformer
@@ -84,3 +90,21 @@ def get_toy_transformer(vocab_size: int, hidden_size: int = 16, num_layers: int 
     config.pop("model_type")
 
     return Transformer.Config(**config)()
+
+
+@contextmanager
+def single_rank_data_parallel_mesh() -> Iterator[DeviceMesh]:
+    """a 1-rank gloo process group and its data parallel mesh (the `ddp` and `fsdp` axes of `ProcessGroupManager`),
+    for code that needs DTensors on the data parallel mesh without launching torchrun"""
+
+    dist.init_process_group("gloo", store=dist.HashStore(), rank=0, world_size=1)
+    try:
+        yield init_device_mesh("cpu", (1, 1), mesh_dim_names=("ddp", "fsdp"))
+    finally:
+        dist.destroy_process_group()
+
+
+def distribute_like_fsdp(tensor: torch.Tensor, mesh: DeviceMesh) -> DTensor:
+    """the tensor replicated on the `ddp` axis and sharded on the `fsdp` axis (the parameters with FSDP)"""
+
+    return distribute_tensor(tensor, mesh, [Replicate(), Shard(0)])

@@ -4,17 +4,20 @@ import pytest
 import torch
 import torch.nn as nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoint_wrapper
+from torch.distributed.device_mesh import DeviceMesh
+from torch.distributed.tensor import distribute_module
 
+from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.containers import ModelContainer
-from trainstation.modeling_utils import RMSNorm
+from trainstation.modeling_utils import RMSNorm, SoftmaxAttention
 from trainstation.optimization import (
     OptimizerContainer,
     ParamsGroupsContainer,
     get_optimizer_container,
     get_param_groups_list,
 )
-from trainstation.optimization.optimizer import SGD, AdamW
+from trainstation.optimization.optimizer import SGD, AdamW, Muon
 
 
 class _Block(nn.Module):
@@ -70,8 +73,8 @@ def test_one_optimizer_per_model(optimizer_class: type) -> None:
 
 
 def test_rejects_unknown_optimizer() -> None:
-    with pytest.raises(ValueError, match=r"unexpected type \(Muon\)"):
-        get_optimizer_container([_optimizer_args(type="Muon")], ModelContainer([_Model()]))
+    with pytest.raises(ValueError, match=r"unexpected type \(Lion\)"):
+        get_optimizer_container([_optimizer_args(type="Lion")], ModelContainer([_Model()]))
 
 
 def test_rejects_a_component_that_isnt_an_optimizer() -> None:
@@ -312,3 +315,64 @@ def test_optimizer_container_state_dict_before_the_first_step() -> None:
     assert state_dict["state.head.bias.step"] == 0
     assert torch.equal(state_dict["state.head.bias.exp_avg"], torch.zeros(1))
     assert all(param.grad is None for param in model.parameters())
+
+
+def _distribute_parameters(model: nn.Module, mesh: DeviceMesh) -> nn.Module:
+    """the parameters as DTensors like FSDP's (Muon needs DTensor parameters)"""
+
+    def partition(name: str, module: nn.Module, mesh: DeviceMesh) -> None:
+        for param_name, param in list(module.named_parameters(recurse=False)):
+            module.register_parameter(param_name, nn.Parameter(distribute_like_fsdp(param.detach(), mesh)))
+
+    return distribute_module(model, mesh, partition)
+
+
+def test_muon_trains_the_matrices_and_adamw_the_rest() -> None:
+    with single_rank_data_parallel_mesh() as mesh:
+        model = _distribute_parameters(_Model(), mesh)
+        matrices = ParamsGroup(
+            name="muon", module_matches=[ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])]
+        )
+        optimizers = get_optimizer_container(
+            [_optimizer_args([matrices], type="Muon"), _optimizer_args(type="AdamW")], ModelContainer([model])
+        )
+
+        assert [type(optimizer) for optimizer in optimizers] == [Muon, AdamW]
+        assert _param_ids(optimizers[0].param_groups[0]) == {id(model.block.linear.weight), id(model.head.weight)}
+
+        # every parameter of Muon needs a gradient
+        for param in model.parameters():
+            param.grad = torch.ones_like(param)
+
+        before = [param.full_tensor().clone() for param in model.parameters()]
+        optimizers.step()
+
+        assert all(
+            not torch.equal(param.full_tensor(), old) for param, old in zip(model.parameters(), before)
+        ), "every parameter should be updated"
+
+
+def test_split_attention_heads_infers_the_head_dim() -> None:
+    # 2 query heads and 1 key and value head of size 2
+    attention = SoftmaxAttention.Config(
+        input_projection={"in_features": 4, "out_features": 8},
+        output_projection={"in_features": 4, "out_features": 4},
+        num_attention_heads=2,
+        num_key_value_heads=1,
+    )()
+    heads = ParamsGroup(
+        name="heads",
+        module_matches=[
+            ModuleParameterMatch(class_name="SoftmaxAttention", parameter_names=["input_projection.weight"])
+        ],
+        params_group_kwargs={"split_attention_heads": True},
+    )
+
+    with single_rank_data_parallel_mesh() as mesh:
+        attention = _distribute_parameters(attention, mesh)
+        optimizers = get_optimizer_container(
+            [_optimizer_args([heads], type="Muon"), _optimizer_args(type="AdamW")], ModelContainer([attention])
+        )
+
+    assert optimizers[0].param_groups[0]["head_dim"] == 2
+    assert "split_attention_heads" not in optimizers[0].param_groups[0]

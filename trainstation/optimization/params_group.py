@@ -101,6 +101,18 @@ def _match_by_module_class(
     return matched_params
 
 
+def _infer_head_dim(model: nn.Module, module_matches: list[ModuleParameterMatch]) -> int:
+    class_names = {match.class_name for match in module_matches}
+    head_dims = {
+        module.head_dim
+        for module in model.modules()
+        if type(module).__name__ in class_names and hasattr(module, "head_dim")
+    }
+
+    assert len(head_dims) == 1, f"expected a single head_dim across the matched modules, got {sorted(head_dims)}"
+    return head_dims.pop()
+
+
 def _get_param_groups_with_names(
     model: nn.Module, remaining_params: dict, optimizer_config: dict, param_groups: list[ParamsGroup]
 ) -> ParamsGroupsContainer:
@@ -132,6 +144,11 @@ def _get_param_groups_with_names(
             assert "lr" not in params_group_kwargs
 
             params_group_kwargs["lr"] = optimizer_config["lr"] / model.config.m_width
+
+        # the heads of the matched attentions are split by the optimizer (like Muon)
+        if params_group_kwargs.pop("split_attention_heads", False):
+            assert "head_dim" not in params_group_kwargs, "pass either split_attention_heads or head_dim"
+            params_group_kwargs["head_dim"] = _infer_head_dim(model, group.module_matches)
 
         params_groups.append(
             _ParamsGroup(name=group.name, parameter_name_map=matched_params, params_group_kwargs=params_group_kwargs)
