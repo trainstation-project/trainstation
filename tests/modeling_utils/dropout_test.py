@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 from pydantic import ValidationError
 
-from trainstation.modeling_utils import GELU, MLP, Dropout, ParameterizedLinear
+from trainstation.modeling_utils import GELU, MLP, Dropout, Linear
 
 
 def test_dropout_without_probability_is_identity() -> None:
@@ -38,8 +38,8 @@ def test_dropout_rejects_invalid_probability(p: float) -> None:
 
 def test_blocks_without_dropout_use_identity() -> None:
     mlp = MLP.Config(
-        up_projection=ParameterizedLinear.Config(in_features=4, out_features=8),
-        down_projection=ParameterizedLinear.Config(in_features=8, out_features=4),
+        up_projection=Linear.Config(in_features=4, out_features=8),
+        down_projection=Linear.Config(in_features=8, out_features=4),
         activation=GELU.Config(),
     )
 

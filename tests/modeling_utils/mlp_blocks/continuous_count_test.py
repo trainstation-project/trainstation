@@ -6,7 +6,7 @@ import torch
 from tests.helpers import needs_nvidia_gpu
 from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import reset_extra_metrics
-from trainstation.modeling_utils import GLU, MoE, NormalInit, ParameterizedExperts, ParameterizedLinear, SiLU
+from trainstation.modeling_utils import GLU, Experts, Linear, MoE, NormalInit, SiLU
 from trainstation.packages import is_cute_dsl_available
 
 
@@ -47,17 +47,17 @@ def test_moe_expert_frequency_with_continuous_count() -> None:
     normal = NormalInit.Config(std=0.1)
     moe = (
         MoE.Config(
-            router=ParameterizedLinear.Config(
+            router=Linear.Config(
                 in_features=_HIDDEN_SIZE, out_features=_NUM_EXPERTS, bias=False, weight_initializer=normal
             ),
-            up_projection=ParameterizedExperts.Config(
+            up_projection=Experts.Config(
                 num_experts=_NUM_EXPERTS,
                 in_features=_HIDDEN_SIZE,
                 out_features=2 * _HIDDEN_SIZE,
                 bias=False,
                 weight_initializer=normal,
             ),
-            down_projection=ParameterizedExperts.Config(
+            down_projection=Experts.Config(
                 num_experts=_NUM_EXPERTS,
                 in_features=_HIDDEN_SIZE,
                 out_features=_HIDDEN_SIZE,
@@ -87,11 +87,11 @@ def test_moe_expert_frequency_with_continuous_count() -> None:
 @pytest.mark.skipif(is_cute_dsl_available(), reason="checks the error without the CuTe DSL")
 def test_continuous_count_needs_the_cute_dsl() -> None:
     moe = MoE.Config(
-        router=ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=_NUM_EXPERTS, bias=False),
-        up_projection=ParameterizedExperts.Config(
+        router=Linear.Config(in_features=_HIDDEN_SIZE, out_features=_NUM_EXPERTS, bias=False),
+        up_projection=Experts.Config(
             num_experts=_NUM_EXPERTS, in_features=_HIDDEN_SIZE, out_features=2 * _HIDDEN_SIZE, bias=False
         ),
-        down_projection=ParameterizedExperts.Config(
+        down_projection=Experts.Config(
             num_experts=_NUM_EXPERTS, in_features=_HIDDEN_SIZE, out_features=_HIDDEN_SIZE, bias=False
         ),
         activation=GLU.Config(activation=SiLU.Config()),

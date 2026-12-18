@@ -12,7 +12,7 @@ from trainstation.constants import MOE_EXPERT_FREQUENCY
 from trainstation.graph_capture import GraphCaptureWrapper, graph_capture_teardown
 from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import get_extra_metrics, reset_extra_metrics
-from trainstation.modeling_utils import GELU, GLU, MoE, NormalInit, ParameterizedExperts, ParameterizedLinear, SiLU
+from trainstation.modeling_utils import GELU, GLU, Experts, Linear, MoE, NormalInit, SiLU
 from trainstation.packages import is_triton_available
 
 
@@ -44,11 +44,11 @@ def _moe(
     normal = NormalInit.Config(std=std)
 
     return MoE.Config(
-        router=ParameterizedLinear.Config(in_features=D, out_features=E, bias=False, weight_initializer=normal),
-        up_projection=ParameterizedExperts.Config(
+        router=Linear.Config(in_features=D, out_features=E, bias=False, weight_initializer=normal),
+        up_projection=Experts.Config(
             num_experts=E, in_features=D, out_features=2 * F, bias=bias, weight_initializer=normal
         ),
-        down_projection=ParameterizedExperts.Config(
+        down_projection=Experts.Config(
             num_experts=E, in_features=F, out_features=D, bias=bias, weight_initializer=normal
         ),
         activation=GLU.Config(activation=SiLU.Config()) if activation is None else activation,

@@ -19,7 +19,7 @@ from trainstation.modeling_utils.attention_mask_info import (
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import InitContext
-from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.linear import Linear
 from trainstation.modeling_utils.position_embedding import PositionInfo, apply_rotary_pos_emb
 
 
@@ -31,9 +31,9 @@ class SoftmaxAttention(BaseModule):
     class Config(BuildableArgs):
         # query, key and value projection (and the attention gate's if `attention_gate`), the query heads of a group
         # are stored next to the key and value heads of the group (see `interleave_query_key_value_tensor_for_attention`)
-        input_projection: ParameterizedLinear.Config
+        input_projection: Linear.Config
         # output projection, back to the input size
-        output_projection: ParameterizedLinear.Config
+        output_projection: Linear.Config
         num_attention_heads: int
         num_key_value_heads: int
         # size of every query, key and value head

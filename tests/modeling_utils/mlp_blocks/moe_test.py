@@ -9,11 +9,11 @@ from trainstation.modeling_utils import (
     GLU,
     MLP,
     AuxLossFreeLoadBalancer,
+    Experts,
+    Linear,
     LoadBalancer,
     MoE,
     NormalInit,
-    ParameterizedExperts,
-    ParameterizedLinear,
     QBLoadBalancer,
     SiLU,
     SMEBULoadBalancer,
@@ -31,21 +31,21 @@ def _moe_config(bias: bool = False, normalized_topk: bool = True, shared_expert:
     normal = NormalInit.Config(std=0.1)
 
     return dict(
-        router=ParameterizedLinear.Config(
+        router=Linear.Config(
             in_features=_HIDDEN_SIZE, out_features=_NUM_EXPERTS, bias=False, weight_initializer=normal
         ),
-        up_projection=ParameterizedExperts.Config(
+        up_projection=Experts.Config(
             num_experts=_NUM_EXPERTS, in_features=_HIDDEN_SIZE, out_features=2 * _INTERMEDIATE_SIZE, bias=bias
         ),
-        down_projection=ParameterizedExperts.Config(
+        down_projection=Experts.Config(
             num_experts=_NUM_EXPERTS, in_features=_INTERMEDIATE_SIZE, out_features=_HIDDEN_SIZE, bias=bias
         ),
         shared_expert=(
             MLP.Config(
-                up_projection=ParameterizedLinear.Config(
+                up_projection=Linear.Config(
                     in_features=_HIDDEN_SIZE, out_features=2 * _SHARED_INTERMEDIATE_SIZE, bias=bias
                 ),
-                down_projection=ParameterizedLinear.Config(
+                down_projection=Linear.Config(
                     in_features=_SHARED_INTERMEDIATE_SIZE, out_features=_HIDDEN_SIZE, bias=bias
                 ),
                 activation=GLU.Config(activation=SiLU.Config()),
@@ -54,7 +54,7 @@ def _moe_config(bias: bool = False, normalized_topk: bool = True, shared_expert:
             else None
         ),
         shared_expert_gate=(
-            ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=1, bias=False) if shared_expert else None
+            Linear.Config(in_features=_HIDDEN_SIZE, out_features=1, bias=False) if shared_expert else None
         ),
         activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
@@ -218,7 +218,7 @@ def test_moe_config_checks_the_sizes(update: dict, match: str | None) -> None:
 
 
 def test_experts_default_initialization_matches_linear() -> None:
-    experts = ParameterizedExperts.Config(num_experts=64, in_features=100, out_features=50)()
+    experts = Experts.Config(num_experts=64, in_features=100, out_features=50)()
 
     # every expert is initialized like PyTorch's nn.Linear: U(-1 / sqrt(in_features), 1 / sqrt(in_features))
     bound = 1 / 100**0.5
