@@ -57,13 +57,13 @@ class SMEBULoadBalancer(LoadBalancer, BaseModule):
         if _is_data_parallel():
             dist.all_reduce(self.expert_load, group=ProcessGroupManager.get_data_parallel_group())
 
-        load = self.expert_load.double()
+        load = self.expert_load.float()
         mean = load.mean()
         has_load = mean > 0
 
         # positive for the experts with fewer tokens than the mean
         distance = (mean - load) / torch.where(has_load, mean, 1)
-        step = self.config.update_rate * torch.tanh(self.config.tanh_scale * distance).float()
+        step = self.config.update_rate * torch.tanh(self.config.tanh_scale * distance)
         step -= step.mean()
 
         momentum = self.config.momentum * self.bias_momentum + (1 - self.config.momentum) * step

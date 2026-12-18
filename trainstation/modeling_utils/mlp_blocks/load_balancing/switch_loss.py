@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 from torch.distributed._functional_collectives import all_reduce
 
 from trainstation.constants import MOE_ROUTER_AUX_LOSS
@@ -25,10 +26,9 @@ class SwitchLossLoadBalancer(LoadBalancer, BaseModule):
         self.top_k = config._top_k
 
     def forward(self, router_logits: torch.Tensor, expert_frequency: torch.Tensor) -> torch.Tensor:
-        probs = torch.softmax(router_logits, dim=-1)
-        probs = probs.view(-1, probs.size(-1))
+        probs = F.softmax(router_logits, dim=-1)
 
-        T, num_experts = probs.size()
+        T, E = probs.size()
         acc_probs = probs.float().sum(0)
         TK = T * self.top_k
 
@@ -45,7 +45,7 @@ class SwitchLossLoadBalancer(LoadBalancer, BaseModule):
 
         P = acc_probs / T
         f = global_expert_frequency / TK
-        loss = num_experts * (P * f).sum()
+        loss = E * (P * f).sum()
 
         get_extra_metrics()[f"{MOE_ROUTER_AUX_LOSS}/{self.layer_idx}"] = (loss, self.config.coefficient)
 
