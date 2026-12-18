@@ -14,10 +14,14 @@ from trainstation.modeling_utils.init_utils import (
 )
 
 
-def get_linear_flops(num_tokens: int, in_features: int, out_features: int) -> int:
-    forward_flops = 2 * num_tokens * in_features * out_features
-    backward_flops = 2 * forward_flops
-    return forward_flops + backward_flops
+def get_linear_flops(num_tokens: int, in_features: int, out_features: int, backward: bool) -> int:
+    # a multiply-add (2) per token and weight in forward, the backward computes the gradients of the input and of the
+    # weight (twice the forward)
+    num_flops = 2 * num_tokens * in_features * out_features
+    if backward:
+        num_flops *= 2
+
+    return num_flops
 
 
 class Linear(nn.Linear, BaseModule):
@@ -44,8 +48,8 @@ class Linear(nn.Linear, BaseModule):
         def get_num_parameters(self, active: bool) -> int:
             return self.out_features * (self.in_features + int(self.bias))
 
-        def get_num_flops(self, sequence_length: int) -> float:
-            return get_linear_flops(sequence_length, self.in_features, self.out_features)
+        def get_num_flops(self, sequence_length: int, backward: bool) -> float:
+            return get_linear_flops(sequence_length, self.in_features, self.out_features, backward=backward)
 
     def __init__(self, config: Config) -> Linear:
         # nn.Linear's __init__ calls reset_parameters, which reads the config

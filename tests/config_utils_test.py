@@ -138,7 +138,8 @@ def test_config_counts_the_parameters_of_its_component(config: BuildableArgs) ->
     assert config.get_num_parameters(active=False) == sum(parameter.numel() for parameter in config().parameters())
 
 
-def test_config_counts_the_flops_of_its_children() -> None:
+@pytest.mark.parametrize("backward", [False, True])
+def test_config_counts_the_flops_of_its_children(backward: bool) -> None:
     up_projection = Linear.Config(in_features=8, out_features=32)
     down_projection = Linear.Config(in_features=16, out_features=8)
     mlp = MLP.Config(
@@ -146,6 +147,8 @@ def test_config_counts_the_flops_of_its_children() -> None:
     )
 
     # the activation does no matmul
-    assert mlp.get_num_flops(16) == (up_projection.get_num_flops(16) + down_projection.get_num_flops(16))
+    assert mlp.get_num_flops(16, backward=backward) == (
+        up_projection.get_num_flops(16, backward=backward) + down_projection.get_num_flops(16, backward=backward)
+    )
     # nor does a config without children
-    assert RMSNorm.Config(normalized_shape=8).get_num_flops(16) == 0
+    assert RMSNorm.Config(normalized_shape=8).get_num_flops(16, backward=backward) == 0

@@ -557,9 +557,12 @@ def main() -> None:
     model = model_container[0]
     log_rank_0(logging.INFO, f"parameters = {model.config.get_num_parameters(active=False):,}")
     log_rank_0(logging.INFO, f"active parameters = {model.config.get_num_parameters(active=True):,}")
-    num_flops_per_step = (
-        model.config.get_num_flops(args.dataset.sequence_length) * args.training_parameters.global_batch_size
-    )
+
+    num_forward_flops = model.config.get_num_flops(args.dataset.sequence_length, backward=False)
+    num_backward_flops = model.config.get_num_flops(args.dataset.sequence_length, backward=True)
+    num_flops_per_step = (num_forward_flops + num_backward_flops) * args.training_parameters.global_batch_size
+    log_rank_0(logging.INFO, f"forward FLOPs per sequence = {num_forward_flops:,.0f}")
+    log_rank_0(logging.INFO, f"backward FLOPs per sequence = {num_backward_flops:,.0f}")
 
     model_container = wrap_model_container_for_distributed_training(args, model_container)
 

@@ -204,13 +204,13 @@ class Transformer(BaseModule):
                 )
             )
 
-        def get_num_flops(self, sequence_length: int) -> float:
-            num_flops = super().get_num_flops(sequence_length)
+        def get_num_flops(self, sequence_length: int, backward: bool) -> float:
+            num_flops = super().get_num_flops(sequence_length, backward=backward)
 
             # a tied LM head is the token embedding's weight, a matmul
             if self.lm_head is None:
                 num_flops += get_linear_flops(
-                    sequence_length, self.embedding.embedding_dim, self.embedding.num_embeddings
+                    sequence_length, self.embedding.embedding_dim, self.embedding.num_embeddings, backward=backward
                 )
 
             return num_flops

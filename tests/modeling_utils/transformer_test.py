@@ -353,17 +353,19 @@ def test_transformer_efficient_initialization() -> None:
 _SEQUENCE_LENGTH = 64
 
 
-def _attention_flops() -> float:
+def _attention_flops(backward: bool) -> float:
     # q @ k^T and the attention weights @ v for every head and layer, multiply-adds over the causal (query, key) pairs
     # in forward, 5 / 2 of that in backward
     num_attended_pairs = _SEQUENCE_LENGTH * (_SEQUENCE_LENGTH + 1) // 2
-    return _NUM_LAYERS * 2 * 2 * _NUM_HEADS * _HEAD_DIM * num_attended_pairs * 7 / 2
+    num_flops = _NUM_LAYERS * 2 * 2 * _NUM_HEADS * _HEAD_DIM * num_attended_pairs
+    return num_flops * 5 / 2 if backward else num_flops
 
 
-def _matmul_flops(matmuls: list[nn.Module]) -> int:
-    """FLOPs of the weights of the matmuls (biases are additions), every token goes through every weight"""
+def _matmul_flops(matmuls: list[nn.Module], backward: bool) -> int:
+    """FLOPs of the weights of the matmuls (biases are additions), every token goes through every weight, a
+    multiply-add in forward and twice that in backward"""
 
-    return _SEQUENCE_LENGTH * sum(6 * matmul.weight.numel() for matmul in matmuls)
+    return (4 if backward else 2) * _SEQUENCE_LENGTH * sum(matmul.weight.numel() for matmul in matmuls)
 
 
 def test_transformer_active_parameters_with_moe() -> None:
@@ -380,33 +382,37 @@ def test_transformer_active_parameters_with_moe() -> None:
     )
 
 
-def test_transformer_flops() -> None:
+@pytest.mark.parametrize("backward", [False, True])
+def test_transformer_flops(backward: bool) -> None:
     # with a tied LM head, the token embedding is a matmul (the LM head)
     transformer = _transformer_config()()
     linears = [module for module in transformer.modules() if isinstance(module, Linear)]
 
-    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH) == (
-        _matmul_flops([*linears, transformer.embedding]) + _attention_flops()
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH, backward=backward) == (
+        _matmul_flops([*linears, transformer.embedding], backward=backward) + _attention_flops(backward=backward)
     )
 
     # the embedding lookup of an untied LM head isn't a matmul
     transformer = _transformer_config(lm_head=LMHead.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE))()
 
-    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH) == (
-        _matmul_flops([*linears, transformer.lm_head]) + _attention_flops()
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH, backward=backward) == (
+        _matmul_flops([*linears, transformer.lm_head], backward=backward) + _attention_flops(backward=backward)
     )
 
 
-def test_transformer_flops_with_moe() -> None:
+@pytest.mark.parametrize("backward", [False, True])
+def test_transformer_flops_with_moe(backward: bool) -> None:
     transformer = _transformer_config(block=_block_config(mlp_block=_moe_config()))()
     linears = [module for module in transformer.modules() if isinstance(module, Linear)]
     experts = [module for module in transformer.modules() if isinstance(module, Experts)]
 
     # every token goes through 2 of the 4 experts
-    num_flops = _matmul_flops([*linears, transformer.embedding])
-    num_flops += _matmul_flops(experts) * 2 // 4
+    num_flops = _matmul_flops([*linears, transformer.embedding], backward=backward)
+    num_flops += _matmul_flops(experts, backward=backward) * 2 // 4
 
-    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH) == num_flops + _attention_flops()
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH, backward=backward) == (
+        num_flops + _attention_flops(backward=backward)
+    )
 
 
 @pytest.mark.parametrize(
