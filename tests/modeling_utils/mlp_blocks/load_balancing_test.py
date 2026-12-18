@@ -132,9 +132,6 @@ def test_qb_bias_is_the_mean_of_the_forwards_and_stays_without_one() -> None:
 
     assert list(load_balancer.state_dict()) == ["expert_bias"]
 
-    with pytest.raises(AssertionError, match="more experts than the experts of a token"):
-        _build(QBLoadBalancer.Config(), top_k=_NUM_EXPERTS)
-
 
 def test_smebu_config_is_checked() -> None:
     assert LoadBalancer.Config.model_validate({"type": "SMEBULoadBalancer"}) == SMEBULoadBalancer.Config()

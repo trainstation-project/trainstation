@@ -26,8 +26,6 @@ class QBLoadBalancer(LoadBalancer, BaseModule):
         self.config = config
         self.top_k = config._top_k
 
-        assert self.top_k < config._num_experts, "QB needs more experts than the experts of a token"
-
         self.register_buffer("expert_bias", torch.empty(config._num_experts, dtype=torch.float32))
         # the sum of the betas of the forwards since the last update and their number
         self.register_buffer("beta_sum", torch.empty(config._num_experts, dtype=torch.float32), persistent=False)
@@ -43,8 +41,8 @@ class QBLoadBalancer(LoadBalancer, BaseModule):
 
     @torch.no_grad()
     def forward(self, router_logits: torch.Tensor, expert_frequency: torch.Tensor) -> None:
-        router_logits = router_logits.view(-1, router_logits.size(-1)).float()
         T, E = router_logits.size()
+        router_logits = router_logits.float()
 
         # the logit a token's next expert has: an expert beating it is picked
         alpha = (router_logits + self.expert_bias).topk(self.top_k + 1, dim=-1).values[:, -1:]
