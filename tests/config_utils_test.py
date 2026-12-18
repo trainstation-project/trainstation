@@ -146,8 +146,6 @@ def test_config_counts_the_flops_of_its_children() -> None:
     )
 
     # the activation does no matmul
-    assert mlp.get_num_flops_per_token(16) == (
-        up_projection.get_num_flops_per_token(16) + down_projection.get_num_flops_per_token(16)
-    )
+    assert mlp.get_num_flops(16) == (up_projection.get_num_flops(16) + down_projection.get_num_flops(16))
     # nor does a config without children
-    assert RMSNorm.Config(normalized_shape=8).get_num_flops_per_token(16) == 0
+    assert RMSNorm.Config(normalized_shape=8).get_num_flops(16) == 0

@@ -240,7 +240,7 @@ def test_moe_active_parameters(bias: bool, shared_expert: bool) -> None:
 
 
 @pytest.mark.parametrize("shared_expert", [False, True])
-def test_moe_flops_per_token(shared_expert: bool) -> None:
+def test_moe_flops(shared_expert: bool) -> None:
     config = MoE.Config(**_moe_config(shared_expert=shared_expert)).with_inferred(layer_idx=0)
 
     # the router, the shared expert and 2 of the 4 experts
@@ -250,7 +250,8 @@ def test_moe_flops_per_token(shared_expert: bool) -> None:
         num_flops += 6 * (_HIDDEN_SIZE * 2 * _SHARED_INTERMEDIATE_SIZE + _SHARED_INTERMEDIATE_SIZE * _HIDDEN_SIZE)
         num_flops += 6 * _HIDDEN_SIZE
 
-    assert config.get_num_flops_per_token(16) == num_flops
+    # every token of the sequence
+    assert config.get_num_flops(16) == 16 * num_flops
 
 
 def _forward_backward(moe: MoE, x: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:

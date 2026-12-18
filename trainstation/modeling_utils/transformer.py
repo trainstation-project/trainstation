@@ -16,7 +16,7 @@ from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import Embedding
 from trainstation.modeling_utils.init_utils import InitContext
-from trainstation.modeling_utils.linear import get_linear_flops_per_token
+from trainstation.modeling_utils.linear import get_linear_flops
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE
 from trainstation.modeling_utils.normalization import Normalization
@@ -204,12 +204,14 @@ class Transformer(BaseModule):
                 )
             )
 
-        def get_num_flops_per_token(self, sequence_length: int) -> float:
-            num_flops = super().get_num_flops_per_token(sequence_length)
+        def get_num_flops(self, sequence_length: int) -> float:
+            num_flops = super().get_num_flops(sequence_length)
 
             # a tied LM head is the token embedding's weight, a matmul
             if self.lm_head is None:
-                num_flops += get_linear_flops_per_token(self.embedding.embedding_dim, self.embedding.num_embeddings)
+                num_flops += get_linear_flops(
+                    sequence_length, self.embedding.embedding_dim, self.embedding.num_embeddings
+                )
 
             return num_flops
 

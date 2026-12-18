@@ -15,7 +15,7 @@ from trainstation.modeling_utils.activations import GLU, Activation, SiLU, sigmo
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
-from trainstation.modeling_utils.linear import Linear, get_linear_flops_per_token
+from trainstation.modeling_utils.linear import Linear, get_linear_flops
 from trainstation.modeling_utils.mlp_blocks.load_balancing import (
     AuxLossFreeLoadBalancer,
     LoadBalancer,
@@ -75,9 +75,9 @@ class Experts(BaseModule):
         def get_num_parameters(self, active: bool) -> int:
             return self.num_experts * self.out_features * (self.in_features + int(self.bias))
 
-        def get_num_flops_per_token(self, sequence_length: int) -> float:
-            # as if a token went through every expert, the MoE counts the experts a token goes through
-            return self.num_experts * get_linear_flops_per_token(self.in_features, self.out_features)
+        def get_num_flops(self, sequence_length: int) -> float:
+            # as if every token went through every expert, the MoE counts the experts a token goes through
+            return self.num_experts * get_linear_flops(sequence_length, self.in_features, self.out_features)
 
     def __init__(self, config: Config) -> Experts:
         super().__init__()
@@ -181,15 +181,13 @@ class MoE(BaseModule):
 
             return num_parameters
 
-        def get_num_flops_per_token(self, sequence_length: int) -> float:
-            num_flops = super().get_num_flops_per_token(sequence_length)
+        def get_num_flops(self, sequence_length: int) -> float:
+            num_flops = super().get_num_flops(sequence_length)
 
             # a token goes through `num_experts_per_tok` of the experts
             for experts in [self.up_projection, self.down_projection]:
                 num_unused_experts = experts.num_experts - self.num_experts_per_tok
-                num_flops -= (
-                    num_unused_experts * experts.get_num_flops_per_token(sequence_length) / experts.num_experts
-                )
+                num_flops -= num_unused_experts * experts.get_num_flops(sequence_length) / experts.num_experts
 
             return num_flops
 

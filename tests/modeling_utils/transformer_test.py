@@ -350,17 +350,20 @@ def test_transformer_efficient_initialization() -> None:
     assert torch.isfinite(transformer(torch.randint(0, _VOCAB_SIZE, (1, 5))).logits).all()
 
 
-def _attention_flops_per_token(sequence_length: int) -> float:
+_SEQUENCE_LENGTH = 64
+
+
+def _attention_flops() -> float:
     # q @ k^T and the attention weights @ v for every head and layer, multiply-adds over the causal (query, key) pairs
     # in forward, 5 / 2 of that in backward
-    num_attended_pairs = sequence_length * (sequence_length + 1) // 2
-    return _NUM_LAYERS * 2 * 2 * _NUM_HEADS * _HEAD_DIM * num_attended_pairs * 7 / 2 / sequence_length
+    num_attended_pairs = _SEQUENCE_LENGTH * (_SEQUENCE_LENGTH + 1) // 2
+    return _NUM_LAYERS * 2 * 2 * _NUM_HEADS * _HEAD_DIM * num_attended_pairs * 7 / 2
 
 
-def _matmul_flops_per_token(matmuls: list[nn.Module]) -> int:
-    """FLOPs of the weights of the matmuls (biases are additions) per token, every token goes through every weight"""
+def _matmul_flops(matmuls: list[nn.Module]) -> int:
+    """FLOPs of the weights of the matmuls (biases are additions), every token goes through every weight"""
 
-    return sum(6 * matmul.weight.numel() for matmul in matmuls)
+    return _SEQUENCE_LENGTH * sum(6 * matmul.weight.numel() for matmul in matmuls)
 
 
 def test_transformer_active_parameters_with_moe() -> None:
@@ -377,33 +380,33 @@ def test_transformer_active_parameters_with_moe() -> None:
     )
 
 
-def test_transformer_flops_per_token() -> None:
+def test_transformer_flops() -> None:
     # with a tied LM head, the token embedding is a matmul (the LM head)
     transformer = _transformer_config()()
     linears = [module for module in transformer.modules() if isinstance(module, Linear)]
 
-    assert transformer.config.get_num_flops_per_token(64) == (
-        _matmul_flops_per_token([*linears, transformer.embedding]) + _attention_flops_per_token(64)
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH) == (
+        _matmul_flops([*linears, transformer.embedding]) + _attention_flops()
     )
 
     # the embedding lookup of an untied LM head isn't a matmul
     transformer = _transformer_config(lm_head=LMHead.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE))()
 
-    assert transformer.config.get_num_flops_per_token(64) == (
-        _matmul_flops_per_token([*linears, transformer.lm_head]) + _attention_flops_per_token(64)
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH) == (
+        _matmul_flops([*linears, transformer.lm_head]) + _attention_flops()
     )
 
 
-def test_transformer_flops_per_token_with_moe() -> None:
+def test_transformer_flops_with_moe() -> None:
     transformer = _transformer_config(block=_block_config(mlp_block=_moe_config()))()
     linears = [module for module in transformer.modules() if isinstance(module, Linear)]
     experts = [module for module in transformer.modules() if isinstance(module, Experts)]
 
     # every token goes through 2 of the 4 experts
-    num_flops = _matmul_flops_per_token([*linears, transformer.embedding])
-    num_flops += _matmul_flops_per_token(experts) * 2 // 4
+    num_flops = _matmul_flops([*linears, transformer.embedding])
+    num_flops += _matmul_flops(experts) * 2 // 4
 
-    assert transformer.config.get_num_flops_per_token(64) == num_flops + _attention_flops_per_token(64)
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH) == num_flops + _attention_flops()
 
 
 @pytest.mark.parametrize(
