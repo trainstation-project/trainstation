@@ -72,6 +72,9 @@ class Experts(BaseModule):
                 )
             )
 
+        def get_num_parameters(self, active: bool) -> int:
+            return self.num_experts * self.out_features * (self.in_features + int(self.bias))
+
     def __init__(self, config: Config) -> Experts:
         super().__init__()
 
@@ -161,25 +164,16 @@ class MoE(BaseModule):
                 )
             )
 
-        def get_num_active_parameters(self) -> int:
-            """number of parameters a token goes through: the router, the shared expert (and its gate) and
-            `num_experts_per_tok` of the experts"""
+        def get_num_parameters(self, active: bool) -> int:
+            num_parameters = super().get_num_parameters(active=active)
 
-            def _get_num_parameters(config: Linear.Config | Experts.Config) -> int:
-                return config.out_features * (config.in_features + int(config.bias))
-
-            num_parameters = _get_num_parameters(self.router)
-
-            if self.shared_expert is not None:
-                num_parameters += _get_num_parameters(self.shared_expert.up_projection)
-                num_parameters += _get_num_parameters(self.shared_expert.down_projection)
-
-            if self.shared_expert_gate is not None:
-                num_parameters += _get_num_parameters(self.shared_expert_gate)
-
-            # the experts' configs are the sizes of a single expert
-            num_parameters += self.num_experts_per_tok * _get_num_parameters(self.up_projection)
-            num_parameters += self.num_experts_per_tok * _get_num_parameters(self.down_projection)
+            # a token goes through `num_experts_per_tok` of the experts
+            if active:
+                for experts in [self.up_projection, self.down_projection]:
+                    num_unused_experts = experts.num_experts - self.num_experts_per_tok
+                    num_parameters -= (
+                        num_unused_experts * experts.get_num_parameters(active=False) // experts.num_experts
+                    )
 
             return num_parameters
 
@@ -209,12 +203,6 @@ class MoE(BaseModule):
         self.load_balancer = config.load_balancer.with_inferred(
             layer_idx=self.layer_idx, num_experts=self.num_experts, top_k=self.top_k
         )()
-
-    def get_num_parameters(self, active: bool) -> int:
-        if active:
-            return self.config.get_num_active_parameters()
-
-        return super().get_num_parameters(active=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         input_shape = x.size()

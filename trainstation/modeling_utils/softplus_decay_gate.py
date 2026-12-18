@@ -41,6 +41,10 @@ class SoftplusDecayGate(BaseModule):
 
             return self.model_copy(update=dict(projection=self.projection.resolve(context)))
 
+        def get_num_parameters(self, active: bool) -> int:
+            # A_log and dt_bias, and the projection's
+            return 2 * self.output_size + super().get_num_parameters(active=active)
+
     def __init__(self, config: Config) -> SoftplusDecayGate:
         super().__init__()
         self.config = config

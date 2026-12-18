@@ -195,6 +195,9 @@ class PReLU(nn.PReLU, BaseModule):
         # initializer of the slopes, the default is PyTorch's initialization of nn.PReLU
         weight_initializer: BaseInit.Config = ConstantInit.Config(value=0.25)
 
+        def get_num_parameters(self, active: bool) -> int:
+            return self.num_parameters
+
     def __init__(self, config: Config) -> PReLU:
         self.config = config
         super().__init__(num_parameters=config.num_parameters)

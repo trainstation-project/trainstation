@@ -15,6 +15,9 @@ class LayerNorm(nn.LayerNorm, BaseModule):
         weight_initializer: BaseInit.Config = OnesInit.Config()
         bias_initializer: BaseInit.Config = ZerosInit.Config()
 
+        def get_num_parameters(self, active: bool) -> int:
+            return (1 + int(self.bias)) * self.normalized_shape if self.elementwise_affine else 0
+
     def __init__(self, config: Config) -> LayerNorm:
         self.config = config
         super().__init__(
