@@ -554,7 +554,10 @@ def main() -> None:
     model_container = get_model_container(args)
 
     # counted before the model is distributed
-    num_flops_per_token = model_container[0].get_num_flops_per_token(args.dataset.sequence_length)
+    model = model_container[0]
+    log_rank_0(logging.INFO, f"parameters = {model.get_num_parameters(active=False):,}")
+    log_rank_0(logging.INFO, f"active parameters = {model.get_num_parameters(active=True):,}")
+    num_flops_per_token = model.get_num_flops_per_token(args.dataset.sequence_length)
 
     model_container = wrap_model_container_for_distributed_training(args, model_container)
 
