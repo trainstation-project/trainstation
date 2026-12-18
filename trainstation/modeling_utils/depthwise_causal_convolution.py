@@ -67,6 +67,10 @@ class DepthwiseCausalConvolution(nn.Conv1d, BaseModule):
                 )
             )
 
+        def get_num_parameters(self, active: bool) -> int:
+            num_parameters = self.hidden_size * (self.kernel_size + int(self.bias))
+            return num_parameters + super().get_num_parameters(active=active)
+
     def __init__(self, config: Config) -> DepthwiseCausalConvolution:
         self.config = config
 

@@ -13,6 +13,9 @@ class RMSNorm(nn.RMSNorm, BaseModule):
         elementwise_affine: bool = True
         weight_initializer: BaseInit.Config = OnesInit.Config()
 
+        def get_num_parameters(self, active: bool) -> int:
+            return self.normalized_shape if self.elementwise_affine else 0
+
     def __init__(self, config: Config) -> RMSNorm:
         self.config = config
         super().__init__(config.normalized_shape, eps=config.eps, elementwise_affine=config.elementwise_affine)

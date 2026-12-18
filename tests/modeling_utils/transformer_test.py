@@ -361,7 +361,9 @@ def test_transformer_flops_per_token() -> None:
 
     # a dense model's token goes through every parameter
     assert (
-        transformer.get_num_parameters(active=False) == transformer.get_num_parameters(active=True) == num_parameters
+        transformer.config.get_num_parameters(active=False)
+        == transformer.config.get_num_parameters(active=True)
+        == num_parameters
     )
     assert transformer.get_num_flops_per_token(64) == 6 * num_parameters + _attention_flops_per_token(64)
 
@@ -388,8 +390,8 @@ def test_transformer_flops_per_token_with_moe() -> None:
     # every token goes through 2 of the 4 experts
     num_active_parameters = num_parameters - num_expert_parameters + num_expert_parameters * 2 // 4
 
-    assert transformer.get_num_parameters(active=False) == num_parameters
-    assert transformer.get_num_parameters(active=True) == num_active_parameters
+    assert transformer.config.get_num_parameters(active=False) == num_parameters
+    assert transformer.config.get_num_parameters(active=True) == num_active_parameters
     assert transformer.get_num_flops_per_token(64) == int(6 * num_active_parameters + _attention_flops_per_token(64))
 
 

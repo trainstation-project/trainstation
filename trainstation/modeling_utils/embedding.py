@@ -22,6 +22,9 @@ class Embedding(BaseModule):
                 update=dict(weight_initializer=self.weight_initializer.resolve(context, fan_in=self.embedding_dim))
             )
 
+        def get_num_parameters(self, active: bool) -> int:
+            return self.num_embeddings * self.embedding_dim
+
     def __init__(self, config: Config) -> Embedding:
         super().__init__()
 

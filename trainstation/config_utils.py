@@ -157,6 +157,26 @@ class BuildableArgs(BaseArgs):
 
         return self
 
+    def get_num_parameters(self, active: bool) -> int:
+        """number of parameters of the component, or with `active` the parameters a token goes through, without
+        building it: the sum of its child configs' counts, a config owning parameters adds its own
+
+        Args:
+            active (bool): count only the parameters a token goes through (a MoE's token goes through some experts)
+
+        Returns:
+            int: number of parameters
+        """
+
+        num_parameters = 0
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            for child in value if isinstance(value, (list, tuple)) else [value]:
+                if isinstance(child, BuildableArgs):
+                    num_parameters += child.get_num_parameters(active=active)
+
+        return num_parameters
+
     @model_validator(mode="wrap")
     @classmethod
     def _validate_as_type(cls, data: Any, handler: Any) -> BuildableArgs:

@@ -35,6 +35,9 @@ class Linear(nn.Linear, BaseModule):
                 )
             )
 
+        def get_num_parameters(self, active: bool) -> int:
+            return self.out_features * (self.in_features + int(self.bias))
+
     def __init__(self, config: Config) -> Linear:
         # nn.Linear's __init__ calls reset_parameters, which reads the config
         self.config = config

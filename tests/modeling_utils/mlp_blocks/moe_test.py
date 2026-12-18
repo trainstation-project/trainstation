@@ -234,8 +234,9 @@ def test_moe_active_parameters(bias: bool, shared_expert: bool) -> None:
     expert_parameters = sum(p.numel() for p in [*moe.up_projection.parameters(), *moe.down_projection.parameters()])
     other_parameters = sum(p.numel() for p in moe.parameters()) - expert_parameters
 
+    assert config.get_num_parameters(active=False) == other_parameters + expert_parameters
     # 2 of the 4 experts are used by every token
-    assert config.get_num_active_parameters() == other_parameters + expert_parameters // 2
+    assert config.get_num_parameters(active=True) == other_parameters + expert_parameters // 2
 
 
 def _forward_backward(moe: MoE, x: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:

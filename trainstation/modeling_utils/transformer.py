@@ -261,11 +261,11 @@ class Transformer(BaseModule):
         """
 
         # the embedding lookups aren't matmuls, unless the LM head is tied to the token embedding
-        num_active_parameters = self.get_num_parameters(active=True)
+        num_active_parameters = self.config.get_num_parameters(active=True)
         if self.config.lm_head is not None:
-            num_active_parameters -= self.embedding.weight.numel()
+            num_active_parameters -= self.config.embedding.get_num_parameters(active=True)
         if self.config.position_embedding is not None:
-            num_active_parameters -= self.position_embedding.weight.numel()
+            num_active_parameters -= self.config.position_embedding.get_num_parameters(active=True)
 
         # q @ k^T and the attention weights @ v for every head, multiply-adds (2) in forward and backward (3)
         attention_flops = sum(
