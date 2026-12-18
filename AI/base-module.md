@@ -9,10 +9,10 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
 
 1. **Every module is a `BaseModule`.** `BaseModule` (`trainstation/modeling_utils/base.py`) is `nn.Module` plus
    `Buildable`. Every `nn.Module` in `trainstation/` subclasses it, directly or through another trainstation
-   module (`LMHead(ParameterizedEmbedding)`). Never subclass `nn.Module` or `Buildable` directly for a module;
+   module (`LMHead(Embedding)`). Never subclass `nn.Module` or `Buildable` directly for a module;
    `Buildable` alone is for components that aren't modules (the optimizers).
 2. **Torch class first.** A module that extends a torch module lists it before `BaseModule`
-   (`class ParameterizedLinear(nn.Linear, BaseModule)`), so the torch class's `__init__`, `forward` and
+   (`class Linear(nn.Linear, BaseModule)`), so the torch class's `__init__`, `forward` and
    `reset_parameters` come first in the MRO. A module that only needs `nn.Module` is `class MLP(BaseModule)`.
 3. **Import path.** Inside `trainstation/modeling_utils` import it from its submodule
    (`from trainstation.modeling_utils.base import BaseModule`) to avoid import cycles; elsewhere use
@@ -61,19 +61,19 @@ class ReLUSquared(BaseModule):
         self.config = config
 
 
-class ParameterizedLinear(nn.Linear, BaseModule):
+class Linear(nn.Linear, BaseModule):
     class Config(BuildableArgs):
         in_features: int
         out_features: int
         bias: bool = True
         weight_initializer: BaseInit.Config = Field(default_factory=get_torch_linear_weight_initializer)
 
-        def resolve(self, context: InitContext) -> ParameterizedLinear.Config:
+        def resolve(self, context: InitContext) -> Linear.Config:
             return self.model_copy(
                 update=dict(weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features))
             )
 
-    def __init__(self, config: Config) -> ParameterizedLinear:
+    def __init__(self, config: Config) -> Linear:
         # nn.Linear's __init__ calls reset_parameters, which reads the config
         self.config = config
         super().__init__(config.in_features, config.out_features, config.bias)

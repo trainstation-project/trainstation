@@ -15,10 +15,10 @@
 # the weights of the hidden linears (attention, MLP and MoE) are trained with lr / m_width
 - name: mup
   module_matches:
-    - class_name: ParameterizedLinear
+    - class_name: Linear
       parameter_names:
         - weight
-    - class_name: ParameterizedExperts
+    - class_name: Experts
       parameter_names:
         - weight
   params_group_kwargs:

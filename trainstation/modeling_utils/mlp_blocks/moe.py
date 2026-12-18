@@ -15,7 +15,7 @@ from trainstation.modeling_utils.activations import GLU, Activation, SiLU, sigmo
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import BaseInit, InitContext, get_torch_linear_bias_initializer
-from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.linear import Linear
 from trainstation.modeling_utils.mlp_blocks.load_balancing import (
     AuxLossFreeLoadBalancer,
     LoadBalancer,
@@ -48,7 +48,7 @@ def _(x: torch.Tensor, minlength: int) -> torch.Tensor:
     return torch.empty(minlength, device=x.device, dtype=torch.uint32)
 
 
-class ParameterizedExperts(BaseModule):
+class Experts(BaseModule):
     """experts that apply the initializers of their config, the model resolves them (`resolve`)"""
 
     class Config(BuildableArgs):
@@ -64,7 +64,7 @@ class ParameterizedExperts(BaseModule):
             default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
         )
 
-        def resolve(self, context: InitContext) -> ParameterizedExperts.Config:
+        def resolve(self, context: InitContext) -> Experts.Config:
             return self.model_copy(
                 update=dict(
                     weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features),
@@ -72,7 +72,7 @@ class ParameterizedExperts(BaseModule):
                 )
             )
 
-    def __init__(self, config: Config) -> ParameterizedExperts:
+    def __init__(self, config: Config) -> Experts:
         super().__init__()
 
         self.config = config
@@ -106,11 +106,11 @@ class ParameterizedExperts(BaseModule):
 
 class MoE(BaseModule):
     class Config(BuildableArgs):
-        router: ParameterizedLinear.Config
-        up_projection: ParameterizedExperts.Config
-        down_projection: ParameterizedExperts.Config
+        router: Linear.Config
+        up_projection: Experts.Config
+        down_projection: Experts.Config
         shared_expert: MLP.Config | None = None
-        shared_expert_gate: ParameterizedLinear.Config | None = None
+        shared_expert_gate: Linear.Config | None = None
         activation: Activation.Config
         num_experts_per_tok: int
         dropout: Dropout.Config = Dropout.Config()
@@ -165,7 +165,7 @@ class MoE(BaseModule):
             """number of parameters a token goes through: the router, the shared expert (and its gate) and
             `num_experts_per_tok` of the experts"""
 
-            def _get_num_parameters(config: ParameterizedLinear.Config | ParameterizedExperts.Config) -> int:
+            def _get_num_parameters(config: Linear.Config | Experts.Config) -> int:
                 return config.out_features * (config.in_features + int(config.bias))
 
             num_parameters = _get_num_parameters(self.router)

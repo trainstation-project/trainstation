@@ -2,11 +2,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from trainstation.modeling_utils import ConstantInit, LMHead, NormalInit, ParameterizedEmbedding
+from trainstation.modeling_utils import ConstantInit, Embedding, LMHead, NormalInit
 
 
 def test_embedding_initializer() -> None:
-    embedding = ParameterizedEmbedding.Config(
+    embedding = Embedding.Config(
         num_embeddings=1000, embedding_dim=64, weight_initializer=NormalInit.Config(std=0.02)
     )()
     assert abs(embedding.weight.std().item() - 0.02) < 0.002
@@ -15,13 +15,13 @@ def test_embedding_initializer() -> None:
     torch.manual_seed(0)
     default = nn.Embedding(1000, 64)
     torch.manual_seed(0)
-    embedding = ParameterizedEmbedding.Config(num_embeddings=1000, embedding_dim=64)()
+    embedding = Embedding.Config(num_embeddings=1000, embedding_dim=64)()
 
     assert torch.equal(embedding.weight, default.weight)
 
 
 def test_embedding_forward() -> None:
-    embedding = ParameterizedEmbedding.Config(num_embeddings=16, embedding_dim=8)()
+    embedding = Embedding.Config(num_embeddings=16, embedding_dim=8)()
     x = torch.randint(0, 16, (2, 3))
 
     assert torch.equal(embedding(x), embedding.weight[x])
@@ -40,9 +40,7 @@ def test_lm_head() -> None:
 
 
 def test_embedding_efficient_initialization() -> None:
-    config = ParameterizedEmbedding.Config(
-        num_embeddings=16, embedding_dim=8, weight_initializer=ConstantInit.Config(value=0.5)
-    )
+    config = Embedding.Config(num_embeddings=16, embedding_dim=8, weight_initializer=ConstantInit.Config(value=0.5))
 
     with torch.device("meta"):
         embedding = config()

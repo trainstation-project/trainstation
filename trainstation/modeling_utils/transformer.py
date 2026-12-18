@@ -14,7 +14,7 @@ from trainstation.metrics import ExtraMetrics, get_extra_metrics, reset_extra_me
 from trainstation.modeling_utils.attention_mask_info import AttentionMaskInfo, resolve_attention_and_position_info
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
-from trainstation.modeling_utils.embedding import ParameterizedEmbedding
+from trainstation.modeling_utils.embedding import Embedding
 from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE
@@ -138,9 +138,9 @@ class TransformerBlock(BaseModule):
 class Transformer(BaseModule):
     class Config(BuildableArgs):
         # token embedding
-        embedding: ParameterizedEmbedding.Config
+        embedding: Embedding.Config
         # learned absolute position embedding, None to have none (with RoPE in the attention for example)
-        position_embedding: ParameterizedEmbedding.Config | None = None
+        position_embedding: Embedding.Config | None = None
         embedding_dropout: Dropout.Config = Dropout.Config()
         # multiplier of the embedding output
         m_emb: float | None = None

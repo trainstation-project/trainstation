@@ -9,13 +9,13 @@ from trainstation.modeling_utils.activations import GLU, Activation
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import InitContext
-from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.linear import Linear
 
 
 class MLP(BaseModule):
     class Config(BuildableArgs):
-        up_projection: ParameterizedLinear.Config
-        down_projection: ParameterizedLinear.Config
+        up_projection: Linear.Config
+        down_projection: Linear.Config
         activation: Activation.Config
         dropout: Dropout.Config = Dropout.Config()
 

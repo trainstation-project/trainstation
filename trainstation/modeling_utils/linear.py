@@ -14,7 +14,7 @@ from trainstation.modeling_utils.init_utils import (
 )
 
 
-class ParameterizedLinear(nn.Linear, BaseModule):
+class Linear(nn.Linear, BaseModule):
     """linear that applies the initializers of its config, the model resolves them (`resolve`)"""
 
     class Config(BuildableArgs):
@@ -27,7 +27,7 @@ class ParameterizedLinear(nn.Linear, BaseModule):
             default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
         )
 
-        def resolve(self, context: InitContext) -> ParameterizedLinear.Config:
+        def resolve(self, context: InitContext) -> Linear.Config:
             return self.model_copy(
                 update=dict(
                     weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features),
@@ -35,7 +35,7 @@ class ParameterizedLinear(nn.Linear, BaseModule):
                 )
             )
 
-    def __init__(self, config: Config) -> ParameterizedLinear:
+    def __init__(self, config: Config) -> Linear:
         # nn.Linear's __init__ calls reset_parameters, which reads the config
         self.config = config
         super().__init__(config.in_features, config.out_features, config.bias)

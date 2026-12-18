@@ -10,14 +10,14 @@ from trainstation.modeling_utils import (
     BaseInit,
     ConstantInit,
     DepthwiseCausalConvolution,
+    Embedding,
+    Experts,
     InitContext,
     InitScaling,
     KaimingUniformInit,
+    Linear,
     NormalInit,
     OnesInit,
-    ParameterizedEmbedding,
-    ParameterizedExperts,
-    ParameterizedLinear,
     TruncatedNormalInit,
     UniformInit,
     ZerosInit,
@@ -72,7 +72,7 @@ def test_initializer_picked_by_type() -> None:
         BaseInit.Config.model_validate({"type": "RMSNorm", "normalized_shape": 8})
 
     # from the data of a linear (like YAML)
-    linear = ParameterizedLinear.Config.model_validate(
+    linear = Linear.Config.model_validate(
         {"in_features": 8, "out_features": 4, "weight_initializer": {"type": "NormalInit", "std": 0.02}}
     )
     assert linear.weight_initializer == NormalInit.Config(std=0.02)
@@ -194,9 +194,9 @@ def test_width_scaling_needs_m_width() -> None:
 @pytest.mark.parametrize(
     "config,parameter_name,fan_in",
     [
-        (ParameterizedLinear.Config(in_features=64, out_features=16), "weight", 64),
-        (ParameterizedExperts.Config(num_experts=4, in_features=64, out_features=16), "weight", 64),
-        (ParameterizedEmbedding.Config(num_embeddings=16, embedding_dim=64), "weight", 64),
+        (Linear.Config(in_features=64, out_features=16), "weight", 64),
+        (Experts.Config(num_experts=4, in_features=64, out_features=16), "weight", 64),
+        (Embedding.Config(num_embeddings=16, embedding_dim=64), "weight", 64),
         (DepthwiseCausalConvolution.Config(hidden_size=8, kernel_size=4), "weight", 4),
     ],
     ids=["linear", "experts", "embedding", "convolution"],
@@ -216,7 +216,7 @@ def test_fan_in_scaling(config, parameter_name: str, fan_in: int) -> None:
 
 
 def test_modules_apply_the_resolved_initializers() -> None:
-    config = ParameterizedLinear.Config(
+    config = Linear.Config(
         in_features=64,
         out_features=16,
         weight_initializer=NormalInit.Config(std=0.1, scale_by=[InitScaling.depth, InitScaling.width]),
@@ -235,7 +235,7 @@ def test_modules_apply_the_resolved_initializers() -> None:
 
     # the bias of a linear has no fan-in
     with pytest.raises(AssertionError, match="fan-in"):
-        ParameterizedLinear.Config(
+        Linear.Config(
             in_features=8, out_features=4, bias_initializer=NormalInit.Config(scale_by=[InitScaling.fan_in])
         ).resolve(InitContext())
 

@@ -11,4 +11,4 @@ from trainstation.modeling_utils.mlp_blocks.mlp import (
     interleave_up_gate_tensor_for_mlp,
     split_up_gate_tensor_for_mlp,
 )
-from trainstation.modeling_utils.mlp_blocks.moe import MoE, ParameterizedExperts
+from trainstation.modeling_utils.mlp_blocks.moe import Experts, MoE

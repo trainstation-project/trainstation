@@ -7,9 +7,9 @@ from trainstation.modeling_utils import (
     GELU,
     GLU,
     MLP,
+    Linear,
     MoE,
     NormalInit,
-    ParameterizedLinear,
     SiLU,
     interleave_up_gate_tensor_for_mlp,
     split_up_gate_tensor_for_mlp,
@@ -24,15 +24,13 @@ _ACTIVATIONS = {"gelu": GELU.Config(), "swiglu": GLU.Config(activation=SiLU.Conf
 
 def _mlp_config(activation_function: str, intermediate_size: int = 12) -> MLP.Config:
     return MLP.Config(
-        up_projection=ParameterizedLinear.Config(
+        up_projection=Linear.Config(
             in_features=_HIDDEN_SIZE,
             out_features=(2 if activation_function == "swiglu" else 1) * intermediate_size,
             bias=False,
             weight_initializer=NormalInit.Config(std=0.1),
         ),
-        down_projection=ParameterizedLinear.Config(
-            in_features=intermediate_size, out_features=_HIDDEN_SIZE, bias=False
-        ),
+        down_projection=Linear.Config(in_features=intermediate_size, out_features=_HIDDEN_SIZE, bias=False),
         activation=_ACTIVATIONS[activation_function],
     )
 

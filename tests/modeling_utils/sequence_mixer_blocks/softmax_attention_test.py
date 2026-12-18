@@ -5,8 +5,8 @@ from pydantic import ValidationError
 from trainstation.generation_cache import GenerationCache
 from trainstation.modeling_utils import (
     AttentionMaskInfo,
+    Linear,
     NormalInit,
-    ParameterizedLinear,
     PositionInfo,
     RoPE,
     SoftmaxAttention,
@@ -27,12 +27,10 @@ def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) 
 
     return SoftmaxAttention.Config(
         **{
-            "input_projection": ParameterizedLinear.Config(
+            "input_projection": Linear.Config(
                 in_features=_HIDDEN_SIZE, out_features=input_size, weight_initializer=NormalInit.Config(std=0.3)
             ),
-            "output_projection": ParameterizedLinear.Config(
-                in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE
-            ),
+            "output_projection": Linear.Config(in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE),
             "num_attention_heads": _NUM_HEADS,
             "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
             "head_dim": _HEAD_DIM,
@@ -219,10 +217,10 @@ def test_query_key_value_weight_loading_and_saving() -> None:
     head_dim = _HIDDEN_SIZE // _NUM_HEADS
 
     attention = SoftmaxAttention.Config(
-        input_projection=ParameterizedLinear.Config(
+        input_projection=Linear.Config(
             in_features=_HIDDEN_SIZE, out_features=(_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS) * head_dim
         ),
-        output_projection=ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=_HIDDEN_SIZE),
+        output_projection=Linear.Config(in_features=_HIDDEN_SIZE, out_features=_HIDDEN_SIZE),
         num_attention_heads=_NUM_HEADS,
         num_key_value_heads=_NUM_KEY_VALUE_HEADS,
         head_dim=head_dim,

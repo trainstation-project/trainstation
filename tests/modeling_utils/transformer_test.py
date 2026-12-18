@@ -11,12 +11,12 @@ from trainstation.modeling_utils import (
     MLP,
     AttentionMaskInfo,
     Dropout,
+    Embedding,
+    Experts,
+    Linear,
     LMHead,
     MoE,
     NormalInit,
-    ParameterizedEmbedding,
-    ParameterizedExperts,
-    ParameterizedLinear,
     PositionInfo,
     RMSNorm,
     SiLU,
@@ -39,12 +39,12 @@ _NORMAL = NormalInit.Config(std=0.1)
 
 def _attention_config(use_rope: bool = True, **kwargs) -> SoftmaxAttention.Config:
     return SoftmaxAttention.Config(
-        input_projection=ParameterizedLinear.Config(
+        input_projection=Linear.Config(
             in_features=_HIDDEN_SIZE,
             out_features=(_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS) * _HEAD_DIM,
             weight_initializer=_NORMAL,
         ),
-        output_projection=ParameterizedLinear.Config(
+        output_projection=Linear.Config(
             in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE, weight_initializer=_NORMAL
         ),
         num_attention_heads=_NUM_HEADS,
@@ -57,21 +57,17 @@ def _attention_config(use_rope: bool = True, **kwargs) -> SoftmaxAttention.Confi
 
 def _mlp_config() -> MLP.Config:
     return MLP.Config(
-        up_projection=ParameterizedLinear.Config(
-            in_features=_HIDDEN_SIZE, out_features=24, weight_initializer=_NORMAL
-        ),
-        down_projection=ParameterizedLinear.Config(
-            in_features=12, out_features=_HIDDEN_SIZE, weight_initializer=_NORMAL
-        ),
+        up_projection=Linear.Config(in_features=_HIDDEN_SIZE, out_features=24, weight_initializer=_NORMAL),
+        down_projection=Linear.Config(in_features=12, out_features=_HIDDEN_SIZE, weight_initializer=_NORMAL),
         activation=GLU.Config(activation=SiLU.Config()),
     )
 
 
 def _moe_config() -> MoE.Config:
     return MoE.Config(
-        router=ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=4, bias=False),
-        up_projection=ParameterizedExperts.Config(num_experts=4, in_features=_HIDDEN_SIZE, out_features=16),
-        down_projection=ParameterizedExperts.Config(num_experts=4, in_features=8, out_features=_HIDDEN_SIZE),
+        router=Linear.Config(in_features=_HIDDEN_SIZE, out_features=4, bias=False),
+        up_projection=Experts.Config(num_experts=4, in_features=_HIDDEN_SIZE, out_features=16),
+        down_projection=Experts.Config(num_experts=4, in_features=8, out_features=_HIDDEN_SIZE),
         activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
     )
@@ -91,7 +87,7 @@ def _transformer_config(block: TransformerBlock.Config | None = None, **kwargs) 
 
     return Transformer.Config(
         **{
-            "embedding": ParameterizedEmbedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE),
+            "embedding": Embedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE),
             # a single block config shared by every layer
             "blocks": [block] * _NUM_LAYERS,
             "norm": RMSNorm.Config(normalized_shape=_HIDDEN_SIZE),
@@ -191,7 +187,7 @@ def test_transformer_generation_matches_full_sequence(position_embedding: bool) 
         # learned absolute positions instead of RoPE
         kwargs = dict(
             block=_block_config(use_rope=False),
-            position_embedding=ParameterizedEmbedding.Config(num_embeddings=16, embedding_dim=_HIDDEN_SIZE),
+            position_embedding=Embedding.Config(num_embeddings=16, embedding_dim=_HIDDEN_SIZE),
             rope_theta=None,
         )
 
@@ -298,10 +294,10 @@ def test_transformer_from_yaml() -> None:
     "kwargs,match",
     [
         ({"norm": RMSNorm.Config(normalized_shape=8)}, "norm should be of the embedding size"),
-        ({"embedding": ParameterizedEmbedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=8)}, "block 0"),
+        ({"embedding": Embedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=8)}, "block 0"),
         ({"lm_head": LMHead.Config(num_embeddings=8, embedding_dim=_HIDDEN_SIZE)}, "vocabulary"),
         (
-            {"position_embedding": ParameterizedEmbedding.Config(num_embeddings=16, embedding_dim=8)},
+            {"position_embedding": Embedding.Config(num_embeddings=16, embedding_dim=8)},
             "position_embedding",
         ),
         ({"rope_theta": None}, "rope_theta"),

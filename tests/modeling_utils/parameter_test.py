@@ -4,9 +4,9 @@ import torch.nn as nn
 
 from tests.helpers import get_toy_transformer_config
 from trainstation.modeling_utils import (
+    Embedding,
     LMHead,
     MoE,
-    ParameterizedEmbedding,
     PReLU,
     RMSNorm,
     RoPE,
@@ -48,7 +48,7 @@ def _toy_transformer(mlp_type: str = "MLP", **kwargs) -> Transformer:
 @pytest.mark.parametrize(
     "module",
     [
-        lambda: ParameterizedEmbedding.Config(num_embeddings=8, embedding_dim=4)(),
+        lambda: Embedding.Config(num_embeddings=8, embedding_dim=4)(),
         lambda: LMHead.Config(num_embeddings=8, embedding_dim=4)(),
         lambda: LayerNorm.Config(normalized_shape=4)(),
         lambda: RMSNorm.Config(normalized_shape=4)(),
