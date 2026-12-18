@@ -6,6 +6,7 @@ from trainstation.metrics import get_extra_metrics, reset_extra_metrics
 from trainstation.modeling_utils import (
     AuxLossFreeLoadBalancer,
     LoadBalancer,
+    QBLoadBalancer,
     SwitchLossLoadBalancer,
     update_load_balancers,
 )
@@ -14,8 +15,8 @@ from trainstation.modeling_utils import (
 _NUM_EXPERTS = 4
 
 
-def _build(config: LoadBalancer.Config) -> SwitchLossLoadBalancer | AuxLossFreeLoadBalancer:
-    return config.with_inferred(layer_idx=3, num_experts=_NUM_EXPERTS, top_k=2)()
+def _build(config: LoadBalancer.Config, num_experts: int = _NUM_EXPERTS, top_k: int = 2) -> LoadBalancer:
+    return config.with_inferred(layer_idx=3, num_experts=num_experts, top_k=top_k)()
 
 
 def test_load_balancer_is_picked_by_type() -> None:
@@ -73,3 +74,62 @@ def test_aux_loss_free_bias_is_saved_but_not_the_load() -> None:
     assert list(state_dict) == ["expert_bias"]
     assert state_dict["expert_bias"].dtype == torch.float32
     assert _build(SwitchLossLoadBalancer.Config()).state_dict() == {}
+
+
+def test_qb_beta_is_the_bias_giving_every_expert_its_share() -> None:
+    torch.manual_seed(0)
+    load_balancer = _build(QBLoadBalancer.Config())
+    logits = torch.randn(16, _NUM_EXPERTS)
+
+    load_balancer(logits, None)
+
+    # the 3rd largest logit of every token (top 2 + 1), every expert's 16 * 2 / 4 = 8th largest margin over it
+    alpha = logits.sort(-1, descending=True).values[:, 2:3]
+    expected = (logits - alpha).sort(0, descending=True).values[7]
+    assert torch.equal(load_balancer.beta_sum, expected)
+    assert load_balancer.num_betas == 1
+
+
+def test_qb_balances_a_skewed_router() -> None:
+    torch.manual_seed(0)
+    num_experts, top_k = 16, 2
+    load_balancer = _build(QBLoadBalancer.Config(), num_experts=num_experts, top_k=top_k)
+
+    # a router preferring the first experts
+    logits = torch.randn(4096, num_experts) + torch.linspace(3, 0, num_experts)
+
+    def _loads() -> torch.Tensor:
+        experts = (logits + load_balancer.expert_bias).topk(top_k, dim=-1).indices
+        return experts.flatten().bincount(minlength=num_experts)
+
+    share = 4096 * top_k // num_experts
+    assert _loads().max() > 3 * share
+
+    for _ in range(5):
+        load_balancer(logits, None)
+        update_load_balancers(load_balancer)
+
+    # every expert gets its share up to 10%
+    assert (_loads() - share).abs().max() <= 0.1 * share
+    # the bias is centered
+    assert load_balancer.expert_bias.mean().abs() < 1e-6
+
+
+def test_qb_bias_is_the_mean_of_the_forwards_and_stays_without_one() -> None:
+    load_balancer = _build(QBLoadBalancer.Config())
+
+    load_balancer.beta_sum.copy_(torch.tensor([1.0, 3.0, 5.0, 7.0]))
+    load_balancer.num_betas.fill_(2)
+    update_load_balancers(load_balancer)
+
+    # -(mean beta), centered
+    assert torch.equal(load_balancer.expert_bias, torch.tensor([1.5, 0.5, -0.5, -1.5]))
+    assert load_balancer.beta_sum.sum() == 0 and load_balancer.num_betas == 0
+
+    update_load_balancers(load_balancer)
+    assert torch.equal(load_balancer.expert_bias, torch.tensor([1.5, 0.5, -0.5, -1.5]))
+
+    assert list(load_balancer.state_dict()) == ["expert_bias"]
+
+    with pytest.raises(AssertionError, match="more experts than the experts of a token"):
+        _build(QBLoadBalancer.Config(), top_k=_NUM_EXPERTS)

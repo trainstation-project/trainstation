@@ -19,6 +19,7 @@ from trainstation.modeling_utils.linear import ParameterizedLinear
 from trainstation.modeling_utils.mlp_blocks.load_balancing import (
     AuxLossFreeLoadBalancer,
     LoadBalancer,
+    QBLoadBalancer,
     SwitchLossLoadBalancer,
 )
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
@@ -214,8 +215,8 @@ class MoE(BaseModule):
 
         if is_kernel_allowed(Kernel.sonicmoe):
             assert not isinstance(
-                self.load_balancer, AuxLossFreeLoadBalancer
-            ), "SonicMoE routes the tokens itself, it doesn't support the auxiliary-loss-free load balancer"
+                self.load_balancer, (AuxLossFreeLoadBalancer, QBLoadBalancer)
+            ), "SonicMoE routes the tokens itself, it doesn't support a load balancer that biases the routing"
             moe_output, router_logits, expert_frequency = self._compute_routing_and_experts_with_sonicmoe(x)
         else:
             router_logits, router_weights, selected_experts = self._compute_routing_weights(x)
@@ -264,11 +265,15 @@ class MoE(BaseModule):
         router_logits = self.router(x)
         # router_logits -> (total_q, num_experts)
 
-        if isinstance(self.load_balancer, AuxLossFreeLoadBalancer):
+        if isinstance(self.load_balancer, (AuxLossFreeLoadBalancer, QBLoadBalancer)):
             # the bias only picks the experts, their weights are the router's
             with torch.no_grad():
-                scores = F.softmax(router_logits.float(), dim=-1) + self.load_balancer.expert_bias
-                _, selected_experts = self._get_topk(scores)
+                # the auxiliary-loss-free bias is added to the router's probabilities, QB's to its logits
+                scores = router_logits.float()
+                if isinstance(self.load_balancer, AuxLossFreeLoadBalancer):
+                    scores = F.softmax(scores, dim=-1)
+
+                _, selected_experts = self._get_topk(scores + self.load_balancer.expert_bias)
 
             if self.config.normalized_topk:
                 router_weights = F.softmax(router_logits.gather(-1, selected_experts).float(), dim=-1)
