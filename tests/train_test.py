@@ -161,12 +161,15 @@ def test_pretraining_with_distributed_args(tmp_path, variant: str) -> None:
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_example_config_trains(tmp_path) -> None:
     # the example config as is, only shrunk to a toy dataset and model so it runs quickly
-    config = load_yaml(os.path.join(REPO_ROOT, "configs", "pretraining-examples", "transformer.yml"))
+    config = load_yaml(os.path.join(REPO_ROOT, "configs", "test.yml"))
     toy_config = _training_config(tmp_path)
+
+    # its sharding over the test's 2 ranks
+    config["distributed_args"]["zero_topology"]["data_parallel_sharding_world_size"] = 2
 
     config["dataset"] = toy_config["dataset"]
     config["model_args"]["pretrained_config"] = toy_config["model_args"]["pretrained_config"]
-    config["training_parameters"].update(toy_config["training_parameters"])
+    config["training_parameters"].update(toy_config["training_parameters"], eval_during_training=True)
     config["optimizer_args"]["config"]["lr"] = toy_config["optimizer_args"]["config"]["lr"]
     config["lr_scheduler_args"] = toy_config["lr_scheduler_args"]
     config["save_args"] = toy_config["save_args"]
