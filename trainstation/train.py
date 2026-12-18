@@ -276,7 +276,7 @@ def train(
     val_dataloaders: list[MegatronDataLoader],
     test_dataloaders: list[MegatronDataLoader],
     experiments_tracker: ExperimentsTracker,
-    num_flops_per_token: int,
+    num_flops_per_token: float,
     starting_iteration: int = 0,
     starting_cumulative_cost_usd: float = 0,
     tokenizer: Tokenizer | None = None,
@@ -292,7 +292,7 @@ def train(
         val_dataloaders (list[MegatronDataLoader]): validation dataloaders
         test_dataloaders (list[MegatronDataLoader]): test dataloaders
         experiments_tracker (ExperimentsTracker): metrics tracker
-        num_flops_per_token (int): training FLOPs per token of the model (for the TFLOPS and MFU)
+        num_flops_per_token (float): training FLOPs per token of the model (for the TFLOPS and MFU)
         starting_iteration (int): starting iteration
         starting_cumulative_cost_usd (float): cost of the training before the starting iteration (from the
             checkpoint)
@@ -557,7 +557,7 @@ def main() -> None:
     model = model_container[0]
     log_rank_0(logging.INFO, f"parameters = {model.config.get_num_parameters(active=False):,}")
     log_rank_0(logging.INFO, f"active parameters = {model.config.get_num_parameters(active=True):,}")
-    num_flops_per_token = model.get_num_flops_per_token(args.dataset.sequence_length)
+    num_flops_per_token = model.config.get_num_flops_per_token(args.dataset.sequence_length)
 
     model_container = wrap_model_container_for_distributed_training(args, model_container)
 

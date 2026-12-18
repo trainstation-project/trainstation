@@ -100,6 +100,24 @@ class SoftmaxAttention(BaseModule):
                 )
             )
 
+        def get_num_flops_per_token(self, sequence_length: int) -> float:
+            # (query, key) pairs of a sequence: every key without a causal mask, else the keys of the causal window
+            # (sum over the queries i of min(window, i + 1))
+            if self.causal:
+                window = sequence_length if self.sliding_window is None else min(self.sliding_window, sequence_length)
+                num_attended_pairs = sequence_length * window - window * (window - 1) // 2
+            else:
+                num_attended_pairs = sequence_length**2
+
+            # q @ k^T and the attention weights @ v are a multiply-add (2) per pair and head dimension each in forward
+            attention_forward_flops = 2 * 2 * num_attended_pairs * self.num_attention_heads * self.head_dim
+            # flash attention's backward does 5 matmuls to the forward's 2
+            attention_backward_flops = 5 * attention_forward_flops / 2
+
+            return super().get_num_flops_per_token(sequence_length) + (
+                (attention_forward_flops + attention_backward_flops) / sequence_length
+            )
+
     def __init__(self, config: Config) -> SoftmaxAttention:
         super().__init__()
 

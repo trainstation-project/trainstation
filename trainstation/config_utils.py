@@ -177,6 +177,27 @@ class BuildableArgs(BaseArgs):
 
         return num_parameters
 
+    def get_num_flops_per_token(self, sequence_length: int) -> float:
+        """training (forward and backward) FLOPs of the matmuls of the component per token, without building it: the
+        sum of its child configs' counts, a config doing matmuls adds its own, the recomputation of activation
+        checkpointing isn't counted
+
+        Args:
+            sequence_length (int): number of tokens of a sequence
+
+        Returns:
+            float: FLOPs per token
+        """
+
+        num_flops = 0
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            for child in value if isinstance(value, (list, tuple)) else [value]:
+                if isinstance(child, BuildableArgs):
+                    num_flops += child.get_num_flops_per_token(sequence_length)
+
+        return num_flops
+
     @model_validator(mode="wrap")
     @classmethod
     def _validate_as_type(cls, data: Any, handler: Any) -> BuildableArgs:

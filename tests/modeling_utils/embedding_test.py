@@ -49,3 +49,9 @@ def test_embedding_efficient_initialization() -> None:
     embedding.reset_parameters()
 
     assert torch.equal(embedding.weight, torch.full((16, 8), 0.5))
+
+
+def test_embedding_flops_per_token() -> None:
+    # the embedding is a lookup, the LM head a matmul
+    assert Embedding.Config(num_embeddings=32, embedding_dim=8).get_num_flops_per_token(16) == 0
+    assert LMHead.Config(num_embeddings=32, embedding_dim=8).get_num_flops_per_token(16) == 6 * 32 * 8

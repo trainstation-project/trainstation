@@ -239,6 +239,20 @@ def test_moe_active_parameters(bias: bool, shared_expert: bool) -> None:
     assert config.get_num_parameters(active=True) == other_parameters + expert_parameters // 2
 
 
+@pytest.mark.parametrize("shared_expert", [False, True])
+def test_moe_flops_per_token(shared_expert: bool) -> None:
+    config = MoE.Config(**_moe_config(shared_expert=shared_expert)).with_inferred(layer_idx=0)
+
+    # the router, the shared expert and 2 of the 4 experts
+    num_flops = 6 * _HIDDEN_SIZE * _NUM_EXPERTS
+    num_flops += 2 * 6 * (_HIDDEN_SIZE * 2 * _INTERMEDIATE_SIZE + _INTERMEDIATE_SIZE * _HIDDEN_SIZE)
+    if shared_expert:
+        num_flops += 6 * (_HIDDEN_SIZE * 2 * _SHARED_INTERMEDIATE_SIZE + _SHARED_INTERMEDIATE_SIZE * _HIDDEN_SIZE)
+        num_flops += 6 * _HIDDEN_SIZE
+
+    assert config.get_num_flops_per_token(16) == num_flops
+
+
 def _forward_backward(moe: MoE, x: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """output of the MoE and the gradients of its input and parameters"""
 
