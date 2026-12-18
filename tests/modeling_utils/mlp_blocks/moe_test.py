@@ -9,10 +9,12 @@ from trainstation.modeling_utils import (
     GLU,
     MLP,
     AuxLossFreeLoadBalancer,
+    LoadBalancer,
     MoE,
     NormalInit,
     ParameterizedExperts,
     ParameterizedLinear,
+    QBLoadBalancer,
     SiLU,
 )
 from trainstation.packages import is_sonicmoe_available
@@ -110,17 +112,28 @@ def test_moe_without_shared_expert() -> None:
     assert moe(torch.randn(2, 5, _HIDDEN_SIZE)).size() == (2, 5, _HIDDEN_SIZE)
 
 
-def _aux_loss_free_moe(normalized_topk: bool = True) -> MoE:
-    config = MoE.Config(**_moe_config(normalized_topk=normalized_topk), load_balancer=AuxLossFreeLoadBalancer.Config())
+def _aux_loss_free_moe(normalized_topk: bool = True, load_balancer: LoadBalancer.Config | None = None) -> MoE:
+    if load_balancer is None:
+        load_balancer = AuxLossFreeLoadBalancer.Config()
+
+    config = MoE.Config(**_moe_config(normalized_topk=normalized_topk), load_balancer=load_balancer)
     return config.with_inferred(layer_idx=3)()
 
 
+_BIASED_LOAD_BALANCERS = pytest.mark.parametrize(
+    "load_balancer", [AuxLossFreeLoadBalancer.Config(), QBLoadBalancer.Config()], ids=["aux-loss-free", "qb"]
+)
+
+
+@_BIASED_LOAD_BALANCERS
 @pytest.mark.parametrize("normalized_topk", [True, False])
-def test_aux_loss_free_moe_without_bias_matches_aux_loss_moe(normalized_topk: bool) -> None:
+def test_aux_loss_free_moe_without_bias_matches_aux_loss_moe(
+    normalized_topk: bool, load_balancer: LoadBalancer.Config
+) -> None:
     torch.manual_seed(0)
     moe = MoE.Config(**_moe_config(normalized_topk=normalized_topk)).with_inferred(layer_idx=3)()
     torch.manual_seed(0)
-    aux_loss_free_moe = _aux_loss_free_moe(normalized_topk=normalized_topk)
+    aux_loss_free_moe = _aux_loss_free_moe(normalized_topk=normalized_topk, load_balancer=load_balancer)
 
     # the bias starts at zero, the routing is the router's
     assert torch.equal(aux_loss_free_moe.load_balancer.expert_bias, torch.zeros(_NUM_EXPERTS))
@@ -129,10 +142,13 @@ def test_aux_loss_free_moe_without_bias_matches_aux_loss_moe(normalized_topk: bo
     assert torch.allclose(aux_loss_free_moe(x), moe(x), atol=1e-6)
 
 
+@_BIASED_LOAD_BALANCERS
 @pytest.mark.parametrize("normalized_topk", [True, False])
-def test_expert_bias_picks_the_experts_but_not_their_weights(normalized_topk: bool) -> None:
+def test_expert_bias_picks_the_experts_but_not_their_weights(
+    normalized_topk: bool, load_balancer: LoadBalancer.Config
+) -> None:
     torch.manual_seed(0)
-    moe = _aux_loss_free_moe(normalized_topk=normalized_topk)
+    moe = _aux_loss_free_moe(normalized_topk=normalized_topk, load_balancer=load_balancer)
     moe.load_balancer.expert_bias.copy_(torch.tensor([0.0, 0.0, 10.0, 10.0]))
 
     x = torch.randn(10, _HIDDEN_SIZE)
@@ -269,9 +285,10 @@ def test_sonicmoe_needs_sonicmoe() -> None:
             moe(torch.randn(2, 5, _HIDDEN_SIZE))
 
 
-def test_sonicmoe_rejects_the_aux_loss_free_load_balancer() -> None:
-    moe = _aux_loss_free_moe()
+@_BIASED_LOAD_BALANCERS
+def test_sonicmoe_rejects_the_load_balancers_that_bias_the_routing(load_balancer: LoadBalancer.Config) -> None:
+    moe = _aux_loss_free_moe(load_balancer=load_balancer)
 
     with enable_kernels([Kernel.sonicmoe]):
-        with pytest.raises(AssertionError, match="doesn't support the auxiliary-loss-free load balancer"):
+        with pytest.raises(AssertionError, match="doesn't support a load balancer that biases the routing"):
             moe(torch.randn(2, 5, _HIDDEN_SIZE))

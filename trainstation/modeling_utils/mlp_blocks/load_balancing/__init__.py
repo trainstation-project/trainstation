@@ -1,3 +1,4 @@
 from trainstation.modeling_utils.mlp_blocks.load_balancing.aux_loss_free import AuxLossFreeLoadBalancer
 from trainstation.modeling_utils.mlp_blocks.load_balancing.base import LoadBalancer, update_load_balancers
+from trainstation.modeling_utils.mlp_blocks.load_balancing.qb import QBLoadBalancer
 from trainstation.modeling_utils.mlp_blocks.load_balancing.switch_loss import SwitchLossLoadBalancer

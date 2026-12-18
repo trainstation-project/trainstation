@@ -1,6 +1,7 @@
 from trainstation.modeling_utils.mlp_blocks.load_balancing import (
     AuxLossFreeLoadBalancer,
     LoadBalancer,
+    QBLoadBalancer,
     SwitchLossLoadBalancer,
     update_load_balancers,
 )

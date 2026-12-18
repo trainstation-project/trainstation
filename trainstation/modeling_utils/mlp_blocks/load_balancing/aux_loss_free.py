@@ -40,8 +40,8 @@ class AuxLossFreeLoadBalancer(LoadBalancer, BaseModule):
 
     @torch.no_grad()
     def forward(self, router_logits: torch.Tensor, expert_frequency: torch.Tensor) -> None:
-        # the activation checkpointing's recomputation counts the tokens again, every expert's alike, the update only
-        # uses the sign of the difference with the mean
+        # with activation checkpointing the recomputation counts the tokens a second time, doubling every expert's load
+        # alike, which doesn't change the update: it only uses the sign of every load's difference with the mean
         self.expert_load.add_(expert_frequency.long())
 
     @torch.no_grad()
