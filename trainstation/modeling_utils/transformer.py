@@ -16,6 +16,7 @@ from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.embedding import Embedding
 from trainstation.modeling_utils.init_utils import InitContext
+from trainstation.modeling_utils.linear import get_linear_flops
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE
 from trainstation.modeling_utils.normalization import Normalization
@@ -203,6 +204,17 @@ class Transformer(BaseModule):
                 )
             )
 
+        def get_num_flops(self, sequence_length: int) -> float:
+            num_flops = super().get_num_flops(sequence_length)
+
+            # a tied LM head is the token embedding's weight, a matmul
+            if self.lm_head is None:
+                num_flops += get_linear_flops(
+                    sequence_length, self.embedding.embedding_dim, self.embedding.num_embeddings
+                )
+
+            return num_flops
+
         def get_rope_dim(self) -> int | None:
             for block in self.blocks:
                 if block.sequence_mixer.use_rope:
@@ -247,33 +259,6 @@ class Transformer(BaseModule):
                     scale=config.rope_scaling["factor"],
                     original_max_position_embeddings=config.rope_scaling["original_max_position_embeddings"],
                 )()
-
-    def get_num_flops_per_token(self, sequence_length: int) -> int:
-        """training FLOPs per token, with torchtitan's (and PaLM's) MFU convention: 6 times the parameters every
-        token goes through in matmuls (forward and backward) plus the attention's matmuls, the causal sparsity of the
-        attention and any recomputation are not counted
-
-        Args:
-            sequence_length (int): number of tokens attended to
-
-        Returns:
-            int: FLOPs per token
-        """
-
-        # the embedding lookups aren't matmuls, unless the LM head is tied to the token embedding
-        num_active_parameters = self.config.get_num_parameters(active=True)
-        if self.config.lm_head is not None:
-            num_active_parameters -= self.config.embedding.get_num_parameters(active=True)
-        if self.config.position_embedding is not None:
-            num_active_parameters -= self.config.position_embedding.get_num_parameters(active=True)
-
-        # q @ k^T and the attention weights @ v for every head, multiply-adds (2) in forward and backward (3)
-        attention_flops = sum(
-            6 * block.sequence_mixer.num_attention_heads * 2 * block.sequence_mixer.head_dim * sequence_length
-            for block in self.config.blocks
-        )
-
-        return int(6 * num_active_parameters + attention_flops)
 
     def forward(
         self,

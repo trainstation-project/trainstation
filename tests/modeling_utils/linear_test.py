@@ -64,3 +64,10 @@ def test_linear_efficient_initialization() -> None:
 
     assert torch.equal(linear.weight, torch.full((4, 8), 0.5))
     assert torch.equal(linear.bias, torch.ones(4))
+
+
+def test_linear_flops() -> None:
+    # a multiply-add per weight in forward, twice that in backward, the bias is an addition
+    for bias in [False, True]:
+        config = Linear.Config(in_features=8, out_features=4, bias=bias)
+        assert config.get_num_flops(16) == 6 * 16 * 8 * 4

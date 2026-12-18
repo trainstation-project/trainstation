@@ -276,7 +276,7 @@ def train(
     val_dataloaders: list[MegatronDataLoader],
     test_dataloaders: list[MegatronDataLoader],
     experiments_tracker: ExperimentsTracker,
-    num_flops_per_token: int,
+    num_flops_per_step: float,
     starting_iteration: int = 0,
     starting_cumulative_cost_usd: float = 0,
     tokenizer: Tokenizer | None = None,
@@ -292,7 +292,7 @@ def train(
         val_dataloaders (list[MegatronDataLoader]): validation dataloaders
         test_dataloaders (list[MegatronDataLoader]): test dataloaders
         experiments_tracker (ExperimentsTracker): metrics tracker
-        num_flops_per_token (int): training FLOPs per token of the model (for the TFLOPS and MFU)
+        num_flops_per_step (float): training FLOPs of the model on a global batch (for the TFLOPS and MFU)
         starting_iteration (int): starting iteration
         starting_cumulative_cost_usd (float): cost of the training before the starting iteration (from the
             checkpoint)
@@ -431,7 +431,7 @@ def train(
             train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
             train_metrics_tracker[TOKENS] = global_step_in_tokens
             tokens_per_second = tokens_per_batch / step_time / num_accelerators
-            flops_per_second = num_flops_per_token * tokens_per_second
+            flops_per_second = num_flops_per_step / step_time / num_accelerators
 
             throughput_tracker = MetricsTrackingDict(
                 {
@@ -557,7 +557,9 @@ def main() -> None:
     model = model_container[0]
     log_rank_0(logging.INFO, f"parameters = {model.config.get_num_parameters(active=False):,}")
     log_rank_0(logging.INFO, f"active parameters = {model.config.get_num_parameters(active=True):,}")
-    num_flops_per_token = model.get_num_flops_per_token(args.dataset.sequence_length)
+    num_flops_per_step = (
+        model.config.get_num_flops(args.dataset.sequence_length) * args.training_parameters.global_batch_size
+    )
 
     model_container = wrap_model_container_for_distributed_training(args, model_container)
 
@@ -620,7 +622,7 @@ def main() -> None:
             val_dataloaders=val_dataloaders,
             test_dataloaders=test_dataloaders,
             experiments_tracker=experiments_tracker,
-            num_flops_per_token=num_flops_per_token,
+            num_flops_per_step=num_flops_per_step,
             starting_iteration=starting_iteration,
             starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
             tokenizer=tokenizer,
