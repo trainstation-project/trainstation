@@ -1,0 +1,4 @@
+# only the dependencies are installed
+*
+!pyproject.toml
+!uv.lock
