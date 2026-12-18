@@ -261,25 +261,11 @@ class Transformer(BaseModule):
         """
 
         # the embedding lookups aren't matmuls, unless the LM head is tied to the token embedding
-        not_matmul = set()
+        num_active_parameters = self.get_num_parameters(active=True)
         if self.config.lm_head is not None:
-            not_matmul.add(id(self.embedding.weight))
+            num_active_parameters -= self.embedding.weight.numel()
         if self.config.position_embedding is not None:
-            not_matmul.add(id(self.position_embedding.weight))
-
-        # a token goes through `num_experts_per_tok` of the experts
-        active_fraction = {}
-        for module in self.modules():
-            if isinstance(module, MoE):
-                fraction = module.config.num_experts_per_tok / module.config.router.out_features
-                for experts in [module.up_projection, module.down_projection]:
-                    active_fraction.update({id(parameter): fraction for parameter in experts.parameters()})
-
-        num_active_parameters = sum(
-            parameter.numel() * active_fraction.get(id(parameter), 1)
-            for parameter in self.parameters()
-            if id(parameter) not in not_matmul
-        )
+            num_active_parameters -= self.position_embedding.weight.numel()
 
         # q @ k^T and the attention weights @ v for every head, multiply-adds (2) in forward and backward (3)
         attention_flops = sum(

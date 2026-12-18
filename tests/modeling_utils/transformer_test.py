@@ -359,6 +359,10 @@ def test_transformer_flops_per_token() -> None:
     transformer = _transformer_config()()
     num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
 
+    # a dense model's token goes through every parameter
+    assert (
+        transformer.get_num_parameters(active=False) == transformer.get_num_parameters(active=True) == num_parameters
+    )
     assert transformer.get_num_flops_per_token(64) == 6 * num_parameters + _attention_flops_per_token(64)
 
     # the embedding lookup of an untied LM head isn't a matmul
@@ -382,8 +386,10 @@ def test_transformer_flops_per_token_with_moe() -> None:
     num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
 
     # every token goes through 2 of the 4 experts
-    num_active_parameters = num_parameters - num_expert_parameters + num_expert_parameters * 2 / 4
+    num_active_parameters = num_parameters - num_expert_parameters + num_expert_parameters * 2 // 4
 
+    assert transformer.get_num_parameters(active=False) == num_parameters
+    assert transformer.get_num_parameters(active=True) == num_active_parameters
     assert transformer.get_num_flops_per_token(64) == int(6 * num_active_parameters + _attention_flops_per_token(64))
 
 

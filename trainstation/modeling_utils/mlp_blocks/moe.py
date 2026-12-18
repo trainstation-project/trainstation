@@ -210,6 +210,12 @@ class MoE(BaseModule):
             layer_idx=self.layer_idx, num_experts=self.num_experts, top_k=self.top_k
         )()
 
+    def get_num_parameters(self, active: bool) -> int:
+        if active:
+            return self.config.get_num_active_parameters()
+
+        return super().get_num_parameters(active=False)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         input_shape = x.size()
         x = x.view(-1, self.hidden_size)
