@@ -10,6 +10,13 @@ RUN apt-get update \
         curl rsync openssh-client tmux vim \
     && rm -rf /var/lib/apt/lists/*
 
+# the names of the AMD GPUs (by PCI id) for the libdrm_amdgpu of the torch wheel, which reads them from this path:
+# without it every GPU is "AMD Radeon Graphics" (no peak FLOPS, MFU and HFU aren't logged) and the GPU enumeration
+# prints "(null): No such file or directory"
+ADD --checksum=sha256:ffd2a8f1bfa755f4d90f537b4969fc4676f116e5af051ce2f18ef93a96d8beb6 --chmod=644 \
+    https://gitlab.freedesktop.org/mesa/drm/-/raw/libdrm-2.4.134/data/amdgpu.ids \
+    /opt/amdgpu/share/libdrm/amdgpu.ids
+
 # the environment of uv.lock with the system's python, used by uv in any checkout of the repository
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_PYTHON=python3.12 \

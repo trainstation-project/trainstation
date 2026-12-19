@@ -15,12 +15,11 @@ spec:
       containers:
         - name: shell
           # built from Dockerfile
-          image: ghcr.io/trainstation-project/trainstation:rocm10.0-20261218
+          image: ghcr.io/trainstation-project/trainstation:rocm7.2-20261218-3
           command: ["/bin/bash", "-lc"]
           args:
             - |
               set -euxo pipefail
-              python -c "import torch; print(torch.__version__, torch.version.hip, torch.cuda.device_count())"
               exec sleep infinity
           stdin: true
           tty: true
