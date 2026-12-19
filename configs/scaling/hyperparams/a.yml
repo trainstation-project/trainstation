@@ -2,9 +2,7 @@ dataset:
   data_cache_path: data-cache
   # a list of Megatron prefixes (the .bin and .idx files), or of weights and prefixes to blend several datasets
   train_data_path:
-    - a_text
-  val_data_path:
-    - a_text
+    - /mnt/shared/data/150b/00000
   sequence_length: 4096
 
 model_args:
@@ -181,3 +179,5 @@ distributed_args:
 
 kernel_args:
   torch_compile: true
+  kernels:
+    - scattermoe
