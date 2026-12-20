@@ -131,12 +131,14 @@ def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its
         num_samples = (num_tokens - 1) // _SEQUENCE_LENGTH
         assert len(dataloader.dataset) == num_samples
 
-        num_batches = sum(1 for _ in dataloader)
-        assert num_batches == num_samples // _MICRO_BATCH_SIZE
+        # the last partial batch is padded, the padding isn't counted
+        batches = list(dataloader)
+        assert len(batches) == -(-num_samples // _MICRO_BATCH_SIZE)
+        assert sum((~batch["is_padding"]).sum().item() for batch in batches) == num_samples
 
         # an evaluation reads the whole dataset again
         dataloader.reset()
-        assert sum(1 for _ in dataloader) == num_batches
+        assert sum(1 for _ in dataloader) == len(batches)
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")

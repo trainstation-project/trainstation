@@ -228,6 +228,9 @@ def evaluate(
         totals = torch.zeros(3, dtype=torch.float64, device=Accelerator.get_current_device())
         for batch in val_dataloader:
             input_ids, labels = get_input_ids_and_labels(batch)
+            # the padding of the last partial batch (so every rank runs the same batches) isn't counted
+            labels = labels.masked_fill(batch["is_padding"].to(labels.device).unsqueeze(-1), IGNORE_INDEX)
+
             loss = get_autoregressive_language_modeling_loss(
                 model(input_ids, compute_logits=False).last_hidden_state,
                 model.get_lm_head_weight(),
