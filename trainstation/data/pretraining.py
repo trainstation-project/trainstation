@@ -53,7 +53,7 @@ def _get_dataloader(
 
 class MegatronDatasetBuilder(Buildable):
     """the train, validation and test datasets of Megatron prefixes (the .bin and .idx files of
-    `trainstation.data.preprocess`), calling the config builds them (`MegatronDatasetBuilder.Config(...)(...)`)"""
+    `tools.preprocess`), calling the config builds them (`MegatronDatasetBuilder.Config(...)(...)`)"""
 
     class Config(BuildableArgs):
         # a list of Megatron prefixes, or of weights and prefixes to blend several datasets

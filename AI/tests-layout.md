@@ -26,8 +26,9 @@ description: Use whenever adding, moving or changing tests. Tests mirror the tra
    `skip_test_if_device_unavailable`, `assert_equal_tensors`). Import them; don't redefine one. Helpers
    of the end-to-end training runs (`_training_config`, `_run_pretraining`, `_get_losses`) are imported
    from `tests.train_test`.
-6. **`tests/` mirrors only `trainstation/`.** The one exception is `tests/configs_test.py`, which checks the
-   YAML files in `configs/`.
+6. **`tests/` mirrors only `trainstation/`.** The exceptions are `tests/configs_test.py`, which checks the
+   YAML files in `configs/`, and `tests/tools/`, which mirrors the scripts in `tools/`
+   (`tools/wandb_sweep/` → `tests/tools/wandb_sweep_test.py`).
 
 ## Moving tests
 

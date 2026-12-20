@@ -7,8 +7,8 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
+from tools.preprocess import main
 from trainstation.data.megatron import MMapIndexedDataset
-from trainstation.data.preprocess import main
 
 
 _DOCUMENTS = ["hello world", "world", "hello hello world"]
