@@ -3,6 +3,8 @@ local:
 
 coreweave:
   type: slurm
+  ssh_host: coreweave
+  workdir: ~/scratch/trainstation
   job_script: scripts/slurm/train-job.sh
   sbatch_args:
     - --partition=b300

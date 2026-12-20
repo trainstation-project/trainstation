@@ -4,7 +4,7 @@ run a W&B sweep, one training job per trial:
 
 --cluster names a cluster of tools/wandb_sweep/clusters.yml, its type picks how the trials train:
     local       one after another on this node
-    slurm       one sbatch of the cluster's job_script per trial
+    slurm       one sbatch of the cluster's job_script per trial, over ssh in the cluster's checkout
     kubernetes  one copy of the cluster's job per trial, which clones this commit and trains
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
@@ -16,6 +16,7 @@ import argparse
 import copy
 import json
 import os
+import shlex
 import socket
 import subprocess
 import time
@@ -137,12 +138,34 @@ def _run_local(config_path: str, env: dict, args: argparse.Namespace) -> None:
     subprocess.run(command + ["--config", os.path.abspath(config_path)], env=os.environ | env, cwd=_REPO_ROOT)
 
 
-def _submit_slurm(config_path: str, env: dict, run_id: str, args: argparse.Namespace, cluster: dict) -> None:
+def _submit_slurm(config: dict, env: dict, run_id: str, args: argparse.Namespace, cluster: dict, api_key: str) -> None:
+    """copies the config of the trial into the cluster's checkout and submits it there, both over one ssh"""
+
+    config_path = f"sweep-configs/{run_id}.yml"
+
     exports = ",".join(["ALL"] + [f"{key}={value}" for key, value in env.items()])
-    command = ["sbatch", f"--job-name=sweep-{run_id}", f"--nodes={args.num_nodes}", f"--export={exports}"]
-    command += cluster.get("sbatch_args", [])
-    job_script = os.path.join(_REPO_ROOT, cluster["job_script"])
-    subprocess.run(command + [job_script, os.path.abspath(config_path)], check=True, cwd=_REPO_ROOT)
+    sbatch = ["sbatch", f"--job-name=sweep-{run_id}", f"--nodes={args.num_nodes}", f"--export={exports}"]
+    sbatch += cluster.get("sbatch_args", []) + [cluster["job_script"], config_path]
+
+    # ssh runs a non-interactive shell, which doesn't source the rc files that put sbatch and the venv on PATH,
+    # the workdir is left unquoted so ~ expands
+    remote_command = " && ".join(
+        [
+            f"cd {cluster['workdir']}",
+            "mkdir -p sweep-configs",
+            f"cat > {config_path}",
+            "{ [ -f ~/.bashrc ] && source ~/.bashrc; [ -f .venv/bin/activate ] && source .venv/bin/activate; true; }",
+            # the ranks need the API key to log to W&B, sbatch passes it on with --export=ALL
+            f"WANDB_API_KEY={shlex.quote(api_key)} {shlex.join(sbatch)}",
+        ]
+    )
+
+    subprocess.run(
+        ["ssh", cluster["ssh_host"], remote_command],
+        input=yaml.safe_dump(config, sort_keys=False),
+        text=True,
+        check=True,
+    )
 
 
 def _submit_kubernetes(config: dict, env: dict, run_id: str, commit: str, cluster: dict) -> None:
@@ -239,7 +262,7 @@ def main() -> None:
         if cluster["type"] == "local":
             _run_local(config_path, env, args)
         elif cluster["type"] == "slurm":
-            _submit_slurm(config_path, env, run_id, args, cluster)
+            _submit_slurm(config, env, run_id, args, cluster, api_key)
         else:
             _submit_kubernetes(config, env, run_id, commit, cluster)
 

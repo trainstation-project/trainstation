@@ -1,5 +1,7 @@
 import json
 import os
+import shlex
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -197,21 +199,62 @@ def test_submit_slurm(monkeypatch: pytest.MonkeyPatch) -> None:
     run = _Recorder()
     monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
 
-    env = {"WANDB_RUN_ID": "run1", "WANDB_SWEEP_ID": "sweep1"}
-    cluster = {"type": "slurm", "job_script": "scripts/slurm/train-job.sh", "sbatch_args": ["--partition=b300"]}
-    wandb_sweep._submit_slurm("trial.yml", env, "run1", SimpleNamespace(num_nodes=2), cluster)
+    config = wandb_sweep._get_trial_config(_base_config(), "run1", {})
+    cluster = _cluster("coreweave")
+    wandb_sweep._submit_slurm(config, {"WANDB_RUN_ID": "run1"}, "run1", SimpleNamespace(num_nodes=2), cluster, "key")
 
     command, kwargs = run.calls[0]
-    assert command == [
-        "sbatch",
+    assert command[:2] == ["ssh", cluster["ssh_host"]]
+    assert command[2].startswith(f"cd {cluster['workdir']} && ")
+    assert yaml.safe_load(kwargs["input"]) == config
+    assert kwargs["check"]
+
+
+def test_submit_slurm_remote_command(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """runs the command sent over ssh in a local shell, with a fake sbatch that records what it got"""
+
+    run = _Recorder()
+    monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
+
+    workdir = tmp_path / "checkout dir"
+    workdir.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sbatch = bin_dir / "sbatch"
+    sbatch.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > sbatch-args\nprintf "%s" "$WANDB_API_KEY" > sbatch-key\n')
+    sbatch.chmod(0o755)
+
+    cluster = {
+        "type": "slurm",
+        "ssh_host": "cluster",
+        "workdir": shlex.quote(str(workdir)),
+        "job_script": "scripts/slurm/train-job.sh",
+        "sbatch_args": ["--partition=b300"],
+    }
+    config = wandb_sweep._get_trial_config(_base_config(), "run1", {})
+    env = {"WANDB_RUN_ID": "run1", "WANDB_SWEEP_ID": "sweep1"}
+    wandb_sweep._submit_slurm(config, env, "run1", SimpleNamespace(num_nodes=2), cluster, "key with 'quotes'")
+
+    command, kwargs = run.calls[0]
+    monkeypatch.undo()
+    subprocess.run(
+        ["bash", "-c", command[2]],
+        input=kwargs["input"],
+        text=True,
+        check=True,
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)},
+    )
+
+    assert yaml.safe_load((workdir / "sweep-configs" / "run1.yml").read_text()) == config
+    assert (workdir / "sbatch-args").read_text().splitlines() == [
         "--job-name=sweep-run1",
         "--nodes=2",
         "--export=ALL,WANDB_RUN_ID=run1,WANDB_SWEEP_ID=sweep1",
         "--partition=b300",
-        os.path.join(wandb_sweep._REPO_ROOT, "scripts/slurm/train-job.sh"),
-        os.path.abspath("trial.yml"),
+        "scripts/slurm/train-job.sh",
+        "sweep-configs/run1.yml",
     ]
-    assert kwargs["check"]
+    assert (workdir / "sbatch-key").read_text() == "key with 'quotes'"
 
 
 def test_submit_kubernetes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,7 +339,7 @@ def test_main_creates_a_sweep_and_runs_the_trials(
     monkeypatch.setattr(
         wandb_sweep,
         "_submit_slurm",
-        lambda path, env, run_id, args, cluster: launches.append(("slurm", path, env)),
+        lambda config, env, run_id, args, cluster, api_key: launches.append(("slurm", (config, api_key), env)),
     )
     monkeypatch.setattr(
         wandb_sweep,
@@ -312,12 +355,13 @@ def test_main_creates_a_sweep_and_runs_the_trials(
     # the sweep ran out after two trials
     assert [launch[0] for launch in launches] == [cluster, cluster]
 
-    for (run_id, params), (_, path_or_commit, env) in zip(trials, launches):
+    for (run_id, params), (_, launched, env) in zip(trials, launches):
         assert env == {"WANDB_RUN_ID": run_id, "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": "sweep1"}
 
         trial_path = output_dir / f"{run_id}.yml"
-        assert yaml.safe_load(trial_path.read_text()) == wandb_sweep._get_trial_config(_base_config(), run_id, params)
-        assert path_or_commit == ("abc" if cluster == "kubernetes" else str(trial_path))
+        trial_config = wandb_sweep._get_trial_config(_base_config(), run_id, params)
+        assert yaml.safe_load(trial_path.read_text()) == trial_config
+        assert launched == {"local": str(trial_path), "slurm": (trial_config, "key"), "kubernetes": "abc"}[cluster]
 
 
 def test_main_joins_an_existing_sweep(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
