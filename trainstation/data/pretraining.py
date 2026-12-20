@@ -30,6 +30,7 @@ def _get_dataloader(
     gradient_accumulation_steps: int,
     num_pipeline_stages: int,
     num_workers: int,
+    pad_last: bool = False,
 ) -> MegatronDataLoader | None:
     if dataset is None:
         return None
@@ -48,6 +49,7 @@ def _get_dataloader(
         rank=ProcessGroupManager.get_data_parallel_rank(),
         num_workers=num_workers,
         pin_memory=accelerator not in [Accelerator.cpu, Accelerator.trainium],
+        pad_last=pad_last,
     )
 
 
@@ -141,7 +143,8 @@ def get_pretraining_dataloaders(
     )
 
     train_dataloader = _get_dataloader(dataset.train_dataset, **kwargs)
-    val_dataloaders = [_get_dataloader(i, **kwargs) for i in dataset.val_datasets]
-    test_dataloaders = [_get_dataloader(i, **kwargs) for i in dataset.test_datasets]
+    # an evaluation reads every sample, the last partial batch is padded instead of dropped
+    val_dataloaders = [_get_dataloader(i, pad_last=True, **kwargs) for i in dataset.val_datasets]
+    test_dataloaders = [_get_dataloader(i, pad_last=True, **kwargs) for i in dataset.test_datasets]
 
     return train_dataloader, val_dataloaders, test_dataloaders

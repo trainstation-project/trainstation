@@ -19,10 +19,16 @@ class _IndexDataset(torch.utils.data.Dataset):
 
 
 def _dataloader(
-    dataset: _IndexDataset, num_replicas: int = 1, rank: int = 0, num_workers: int = 0
+    dataset: _IndexDataset, num_replicas: int = 1, rank: int = 0, num_workers: int = 0, pad_last: bool = False
 ) -> MegatronDataLoader:
     return MegatronDataLoader(
-        dataset, micro_batch_size=2, num_replicas=num_replicas, rank=rank, num_workers=num_workers, pin_memory=False
+        dataset,
+        micro_batch_size=2,
+        num_replicas=num_replicas,
+        rank=rank,
+        num_workers=num_workers,
+        pin_memory=False,
+        pad_last=pad_last,
     )
 
 
@@ -92,3 +98,28 @@ def test_dataloader_warns_when_the_index_changed(monkeypatch: pytest.MonkeyPatch
 
     assert len(messages) == 1
     assert "follows a different sample order" in messages[0]
+
+
+@pytest.mark.parametrize("num_workers", [0, 2])
+def test_dataloader_pad_last_reads_every_sample_once(num_workers: int) -> None:
+    # 11 samples on 3 ranks of 2: the last global batch has 5 samples, rank 2 gets 1 sample and 1 padding
+    dataset = _IndexDataset(11)
+    ranks = [
+        _dataloader(dataset, num_replicas=3, rank=rank, num_workers=num_workers, pad_last=True) for rank in range(3)
+    ]
+
+    samples = []
+    for dataloader in ranks:
+        batches = list(dataloader)
+        # every rank runs the same number of batches
+        assert len(batches) == 2
+
+        for batch in batches:
+            assert batch["is_padding"].shape == (2,)
+            samples += batch["text"].flatten()[~batch["is_padding"]].tolist()
+
+    assert sorted(samples) == list(range(11))
+
+
+def test_dataloader_without_pad_last_has_no_padding_mask() -> None:
+    assert "is_padding" not in next(_dataloader(_IndexDataset(4)))
