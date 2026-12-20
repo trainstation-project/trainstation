@@ -10,7 +10,7 @@ from trainstation.utils import load_yaml
 
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_CONFIG = os.path.join(_REPO_ROOT, "configs", "scaling", "hyperparams", "115m-552m.yml")
+_CONFIG = os.path.join(_REPO_ROOT, "configs", "scaling", "hyperparams", "122m-559m.yml")
 
 
 def _toy_moe_config() -> dict:

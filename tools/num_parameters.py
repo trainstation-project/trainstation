@@ -1,6 +1,6 @@
 """
 number of parameters of the model of a training config, counted from the config without building the model:
-    python -m tools.num_parameters --config configs/scaling/hyperparams/115m-552m.yml
+    python -m tools.num_parameters --config configs/scaling/hyperparams/122m-559m.yml
 
 the active parameters are the ones a token goes through (a MoE's token goes through only some of its experts), for
 the MoE blocks it also prints
