@@ -584,8 +584,76 @@ def test_main_joins_an_existing_sweep(monkeypatch: pytest.MonkeyPatch, tmp_path)
     next_trial_args = []
     monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: next_trial_args.append(args) or (None, {}))
 
-    argv = ["--cluster", "local", "--config", str(config_path), "--sweep_id", "sweep1"]
+    argv = ["--cluster", "local", "--config", str(config_path), "--sweep_id", "sweep1", "--count", "1"]
     monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv + ["--output_dir", str(tmp_path / "trials")])
     wandb_sweep.main()
 
     assert next_trial_args == [("key", "sweep-entity", "sweep-project", "sweep1")]
+
+
+def test_get_grid_size() -> None:
+    parameters = {
+        "optimizer_args.config.lr": {"values": [0.001, 0.002, 0.004]},
+        "optimizer_args.config.weight_decay": {"values": [0, 0.1]},
+        "training_parameters.micro_batch_size": {"value": 4},
+        "nested": {"parameters": {"a": {"values": [1, 2]}}},
+    }
+    assert wandb_sweep._get_grid_size(parameters) == 12
+
+
+def test_get_grid_size_needs_values() -> None:
+    with pytest.raises(AssertionError, match="optimizer_args.config.lr"):
+        wandb_sweep._get_grid_size({"optimizer_args.config.lr": {"min": 0.001, "max": 0.01}})
+
+
+def _run_main_without_count(monkeypatch: pytest.MonkeyPatch, tmp_path, sweep_args: list[str], api_sweep=None) -> int:
+    """runs main without --count, returns the number of trials it asked for"""
+
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(_base_config_yaml())
+
+    def get_sweep(path: str) -> SimpleNamespace:
+        assert path == "sweep-entity/sweep-project/sweep1"
+        return api_sweep
+
+    api = SimpleNamespace(api_key="key", default_entity="me", sweep=get_sweep)
+    monkeypatch.setattr(
+        wandb_sweep, "wandb", SimpleNamespace(sweep=lambda *args, **kwargs: "sweep1", Api=lambda: api), raising=False
+    )
+    monkeypatch.setenv("WANDB_API_KEY", "key")
+
+    num_trials = []
+    monkeypatch.setattr(
+        wandb_sweep, "_next_trial", lambda *args: num_trials.append(1) or (f"run{len(num_trials)}", {})
+    )
+    monkeypatch.setattr(wandb_sweep, "_run_local", lambda path, env, args: None)
+
+    argv = ["--cluster", "local", "--config", str(config_path)] + sweep_args
+    monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv + ["--output_dir", str(tmp_path / "trials")])
+    wandb_sweep.main()
+
+    return len(num_trials)
+
+
+_GRID = {"method": "grid", "parameters": {"optimizer_args.config.lr": {"values": [0.001, 0.002, 0.004]}}}
+
+
+def test_main_runs_the_whole_grid_without_count(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    sweep_path = tmp_path / "sweep.yml"
+    sweep_path.write_text(yaml.safe_dump(_GRID))
+
+    assert _run_main_without_count(monkeypatch, tmp_path, ["--sweep", str(sweep_path)]) == 3
+
+
+def test_main_runs_the_rest_of_an_existing_grid_without_count(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    # one of the 3 trials already ran
+    api_sweep = SimpleNamespace(config=_GRID, runs=[SimpleNamespace()])
+    assert _run_main_without_count(monkeypatch, tmp_path, ["--sweep_id", "sweep1"], api_sweep) == 2
+
+
+def test_main_needs_count_for_a_bayes_sweep(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    sweep_path = tmp_path / "sweep.yml"
+    sweep_path.write_text(yaml.safe_dump({**_GRID, "method": "bayes"}))
+
+    with pytest.raises(SystemExit):
+        _run_main_without_count(monkeypatch, tmp_path, ["--sweep", str(sweep_path)])

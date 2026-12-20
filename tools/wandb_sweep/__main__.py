@@ -1,6 +1,6 @@
 """
 run a W&B sweep, one training job per trial:
-    python -m tools.wandb_sweep --cluster coreweave --config configs/test.yml --sweep configs/sweep/lr.yml --count 8
+    python -m tools.wandb_sweep --cluster coreweave --config configs/test.yml --sweep configs/sweep/lr.yml
 
 --cluster names a cluster of tools/wandb_sweep/clusters.yml, its type picks how the trials train:
     local       one after another on this node
@@ -9,7 +9,7 @@ run a W&B sweep, one training job per trial:
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
 optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Pass --sweep_id to add trials to an
-existing sweep.
+existing sweep. A grid sweep runs all of its remaining trials, --count is needed for a random or bayes sweep.
 """
 
 import argparse
@@ -88,6 +88,22 @@ def _graphql(api_key: str, query: str, variables: dict) -> dict:
     if errors := payload.get("errors"):
         raise RuntimeError(f"W&B API error: {errors}")
     return payload["data"]
+
+
+def _get_grid_size(parameters: dict) -> int:
+    """number of trials of a grid sweep, the product of the number of values of every parameter (a nested parameter's
+    `parameters` count as well)"""
+
+    size = 1
+    for name, parameter in parameters.items():
+        if "values" in parameter:
+            size *= len(parameter["values"])
+        elif "parameters" in parameter:
+            size *= _get_grid_size(parameter["parameters"])
+        else:
+            assert "value" in parameter, f"a grid sweep needs `values` or `value` for {name}"
+
+    return size
 
 
 def _next_trial(api_key: str, entity: str | None, project: str, sweep_id: str) -> tuple[str | None, dict]:
@@ -292,7 +308,9 @@ def main() -> None:
     parser.add_argument("--config", required=True, help="base training config")
     parser.add_argument("--sweep", default=None, help="sweep config, creates a new sweep")
     parser.add_argument("--sweep_id", default=None, help="adds trials to an existing sweep instead")
-    parser.add_argument("--count", type=int, default=1, help="number of trials")
+    parser.add_argument(
+        "--count", type=int, default=None, help="number of trials, all the remaining ones of a grid sweep by default"
+    )
     parser.add_argument("--nproc_per_node", type=int, default=8, help="GPUs per trial on a local cluster")
     parser.add_argument("--num_nodes", type=int, default=1, help="nodes per trial on a slurm cluster")
     parser.add_argument("--output_dir", default="sweep-configs", help="where the config of every trial is written")
@@ -321,11 +339,28 @@ def main() -> None:
     sweep_id = args.sweep_id
     if sweep_id is None:
         with open(args.sweep) as f:
-            sweep_id = wandb.sweep(yaml.safe_load(f), project=project, entity=entity)
+            sweep_config = yaml.safe_load(f)
+
+        sweep_id = wandb.sweep(sweep_config, project=project, entity=entity)
+        num_runs = 0
+
+    count = args.count
+    if count is None:
+        if args.sweep_id is not None:
+            api = wandb.Api()
+            sweep = api.sweep(f"{entity or api.default_entity}/{project}/{sweep_id}")
+            sweep_config = sweep.config
+            num_runs = len(sweep.runs)
+
+        if sweep_config["method"] != "grid":
+            parser.error(f"--count is needed for a {sweep_config['method']} sweep, only a grid has a size")
+
+        count = _get_grid_size(sweep_config["parameters"]) - num_runs
+        print(f"{count} trials left in the grid")
 
     os.makedirs(args.output_dir, exist_ok=True)
 
-    for _ in range(args.count):
+    for _ in range(count):
         run_id, params = _next_trial(api_key, entity, project, sweep_id)
         if run_id is None:
             print("the sweep has no more trials")
