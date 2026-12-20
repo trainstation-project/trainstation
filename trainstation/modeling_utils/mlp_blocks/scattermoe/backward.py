@@ -101,7 +101,7 @@ def _swiglu_backward_epilogue(
 def down_projection_backward(
     grad_output: torch.Tensor,
     down_weight: torch.Tensor,
-    tile_table: torch.Tensor,
+    expert_offsets: torch.Tensor,
     x_idx: torch.Tensor,
     h: torch.Tensor,
     scores: torch.Tensor,
@@ -123,7 +123,7 @@ def down_projection_backward(
     grouped_gemm_m(
         grad_output,
         down_weight,
-        tile_table,
+        expert_offsets,
         a_idx=x_idx,
         b_nk=False,
         role="dh",
@@ -145,14 +145,14 @@ def down_projection_backward(
 
 @torch.library.custom_op("trainstation::scattermoe_up_projection_backward", mutates_args={"dx"})
 def up_projection_backward(
-    dh: torch.Tensor, up_weight: torch.Tensor, tile_table: torch.Tensor, dx: torch.Tensor
+    dh: torch.Tensor, up_weight: torch.Tensor, expert_offsets: torch.Tensor, dx: torch.Tensor
 ) -> None:
     """dL/dx of the grouped rows: `dx[r] = dh[r] @ up_weight[e]` for the rows `r` of expert `e`"""
 
     grouped_gemm_m(
         dh,
         up_weight,
-        tile_table,
+        expert_offsets,
         a_idx=None,
         b_nk=False,
         role="dx",

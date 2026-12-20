@@ -51,7 +51,7 @@ def _swiglu_epilogue(
 def up_projection(
     x: torch.Tensor,
     up_weight: torch.Tensor,
-    tile_table: torch.Tensor,
+    expert_offsets: torch.Tensor,
     x_idx: torch.Tensor,
     act: torch.Tensor,
     h: torch.Tensor,
@@ -62,7 +62,7 @@ def up_projection(
     grouped_gemm_m(
         x,
         up_weight,
-        tile_table,
+        expert_offsets,
         a_idx=x_idx,
         b_nk=True,
         role="gate_up",
@@ -72,13 +72,15 @@ def up_projection(
 
 
 @torch.library.custom_op("trainstation::scattermoe_down_projection", mutates_args={"y"})
-def down_projection(act: torch.Tensor, down_weight: torch.Tensor, tile_table: torch.Tensor, y: torch.Tensor) -> None:
+def down_projection(
+    act: torch.Tensor, down_weight: torch.Tensor, expert_offsets: torch.Tensor, y: torch.Tensor
+) -> None:
     """`y[r] = act[r] @ down_weight[e]^T` for the rows `r` of expert `e`"""
 
     grouped_gemm_m(
         act,
         down_weight,
-        tile_table,
+        expert_offsets,
         a_idx=None,
         b_nk=True,
         role="down",

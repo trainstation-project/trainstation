@@ -1,8 +1,9 @@
 """grouped GEMMs over the expert-sorted rows of the routed experts, after ScatterMoE
 (https://github.com/shawntan/scattermoe) and SonicMoE (https://github.com/Dao-AILab/sonic-moe)
 
-the varlen-M GEMM (`grouped_gemm_m`) computes a row tile of one expert at a time and passes it to an epilogue (a Triton
-function, see `store_epilogue`), the varlen-K GEMM (`grouped_gemm_k`) computes the weight gradient of every expert"""
+the varlen-M GEMM (`grouped_gemm_m`) computes the fixed row tiles of the expert-sorted rows like ScatterMoE: a tile loops
+over the experts of its rows (zeroing the rows of the others) and passes the tile to an epilogue (a Triton function, see
+`store_epilogue`), the varlen-K GEMM (`grouped_gemm_k`) computes the weight gradient of every expert"""
 
 from __future__ import annotations
 
@@ -20,7 +21,6 @@ from trainstation.modeling_utils.mlp_blocks.scattermoe.config import (
     gemm_target,
     k_config,
     m_config,
-    m_tile_rows,
 )
 
 
@@ -54,83 +54,26 @@ def _descriptor_workspace(size: int, alignment: int, stream: int | None) -> torc
 
 
 @triton.jit
-def _m_tile_table_kernel(
-    expert_offsets_ptr,
-    table_ptr,
-    E: tl.constexpr,
-    E_POW2: tl.constexpr,
-    BLOCK_M: tl.constexpr,
-    BLOCK_SIZE: tl.constexpr,
-):
-    """the tiles of BLOCK_M rows of expert BLOCK_ID, a program per expert writes BLOCK_SIZE of its tiles at a time"""
+def _tile_experts(m0, expert_offsets_ptr, M, E: tl.constexpr, E_POW2: tl.constexpr, BLOCK_M: tl.constexpr):
+    """the first and the last expert of the rows [m0, m0 + BLOCK_M) of the expert-sorted rows, the expert of a row `r`
+    is the number of experts ending at or before it"""
 
-    BLOCK_ID = tl.program_id(0)
     experts = tl.arange(0, E_POW2)
-    starts = tl.load(expert_offsets_ptr + experts, mask=experts < E, other=0)
-    ends = tl.load(expert_offsets_ptr + experts + 1, mask=experts < E, other=0)
-    num_tiles = tl.cdiv(ends - starts, BLOCK_M)
-    first_tile = tl.sum(tl.where(experts < BLOCK_ID, num_tiles, 0))
-
-    if BLOCK_ID == E - 1:
-        tl.store(table_ptr, tl.sum(num_tiles))
-
-    start = tl.load(expert_offsets_ptr + BLOCK_ID)
-    end = tl.load(expert_offsets_ptr + BLOCK_ID + 1)
-    expert_tiles = tl.cdiv(end - start, BLOCK_M)
-
-    for _BLOCK in tl.range(0, expert_tiles, BLOCK_SIZE):
-        BLOCK = _BLOCK + tl.arange(0, BLOCK_SIZE)
-        MASK = BLOCK < expert_tiles
-
-        entry = table_ptr + 1 + 3 * (first_tile + BLOCK)
-        tl.store(entry, tl.full((BLOCK_SIZE,), BLOCK_ID, tl.int32), mask=MASK)
-        tl.store(entry + 1, start + BLOCK * BLOCK_M, mask=MASK)
-        tl.store(entry + 2, tl.full((BLOCK_SIZE,), end, tl.int32), mask=MASK)
-
-
-@torch.library.custom_op("trainstation::scattermoe_m_tile_table", mutates_args={"table"})
-def _m_tile_table(expert_offsets: torch.Tensor, table: torch.Tensor, block_m: int) -> None:
-    """M tiles of `block_m` rows within one expert: `table[0]` is the tile count, tile `t` is (expert, first row, row
-    end) at `table[1 + 3 * t : 4 + 3 * t]`"""
-
-    E = expert_offsets.numel() - 1
-    _m_tile_table_kernel[(E,)](
-        expert_offsets_ptr=expert_offsets,
-        table_ptr=table,
-        E=E,
-        E_POW2=triton.next_power_of_2(E),
-        BLOCK_M=block_m,
-        BLOCK_SIZE=64,
-        num_warps=1,
-    )
-
-
-def m_tile_table(expert_offsets: torch.Tensor, num_rows: int, dtype: torch.dtype, role: str) -> torch.Tensor:
-    """the M tile table of the varlen-M GEMM `role` over `num_rows` expert-sorted rows"""
-
-    device = expert_offsets.device
-    rows = m_tile_rows(device.index, dtype)[role]
-    table = torch.empty(
-        1 + 3 * (triton.cdiv(num_rows, rows) + expert_offsets.numel() - 1), dtype=torch.int32, device=device
-    )
-    _m_tile_table(expert_offsets, table, rows)
-    return table
+    # the padding ends after every row
+    ends = tl.load(expert_offsets_ptr + 1 + experts, mask=experts < E, other=M)
+    first = tl.sum((ends <= m0).to(tl.int32))
+    last = tl.sum((ends <= tl.minimum(m0 + BLOCK_M, M) - 1).to(tl.int32))
+    return first, last
 
 
 @triton.jit
-def _expert_tile(m_tile, tile_table_ptr):
-    entry = tile_table_ptr + 1 + 3 * m_tile
-    return tl.load(entry), tl.load(entry + 1), tl.load(entry + 2)
-
-
-@triton.jit
-def _a_rows(offs_m, row_end, a_idx_ptr, GATHER_A: tl.constexpr, TMA_GATHER: tl.constexpr):
+def _a_rows(offs_m, row_mask, a_idx_ptr, GATHER_A: tl.constexpr, TMA_GATHER: tl.constexpr):
     if GATHER_A:
         if TMA_GATHER:
             # row -1 zero-fills
-            rows = tl.load(a_idx_ptr + offs_m, mask=offs_m < row_end, other=-1)
+            rows = tl.load(a_idx_ptr + offs_m, mask=row_mask, other=-1)
         else:
-            rows = tl.load(a_idx_ptr + offs_m, mask=offs_m < row_end, other=0)
+            rows = tl.load(a_idx_ptr + offs_m, mask=row_mask, other=0)
     else:
         rows = offs_m
 
@@ -140,8 +83,8 @@ def _a_rows(offs_m, row_end, a_idx_ptr, GATHER_A: tl.constexpr, TMA_GATHER: tl.c
 @triton.jit
 def _a_tile(
     rows,
-    row_start,
-    row_end,
+    row_mask,
+    m0,
     k0,
     a_desc,
     a_ptr,
@@ -155,22 +98,22 @@ def _a_tile(
 ):
     offs_k = k0 + tl.arange(0, BLOCK_K)
 
+    # the rows of the other experts of the tile are zeros (not multiplied by zero: 0 * inf would leak in)
     if GATHER_A:
         if TMA_GATHER:
             a = a_desc.gather(rows, k0)
         else:
             a = tl.load(
                 a_ptr + rows[:, None].to(tl.int64) * stride_am + offs_k[None, :],
-                mask=offs_k[None, :] < K,
+                mask=row_mask[:, None] & (offs_k[None, :] < K),
                 other=0.0,
             )
     elif TMA:
-        # rows past row_end are masked on store
-        a = a_desc.load([row_start, k0])
+        a = tl.where(row_mask[:, None], a_desc.load([m0, k0]), 0.0)
     else:
         a = tl.load(
             a_ptr + rows[:, None].to(tl.int64) * stride_am + offs_k[None, :],
-            mask=(rows[:, None] < row_end) & (offs_k[None, :] < K),
+            mask=row_mask[:, None] & (offs_k[None, :] < K),
             other=0.0,
         )
 
@@ -179,9 +122,11 @@ def _a_tile(
 
 @triton.jit
 def _m_mainloop(
+    acc,
     e,
     row_start,
     row_end,
+    m0,
     n0,
     a_desc,
     a_ptr,
@@ -200,17 +145,17 @@ def _m_mainloop(
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
 ):
-    offs_m = row_start + tl.arange(0, BLOCK_M)
+    """adds the product of the rows [row_start, row_end) of expert `e` in the tile of rows [m0, m0 + BLOCK_M) to acc"""
+
+    offs_m = m0 + tl.arange(0, BLOCK_M)
     offs_n = n0 + tl.arange(0, BLOCK_N)
+    row_mask = (offs_m >= row_start) & (offs_m < row_end)
     w_expert_ptr = w_ptr + e.to(tl.int64) * N * K
-    rows = _a_rows(offs_m, row_end, a_idx_ptr, GATHER_A, TMA_GATHER)
-    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    rows = _a_rows(offs_m, row_mask, a_idx_ptr, GATHER_A, TMA_GATHER)
 
     for k0 in tl.range(0, K, BLOCK_K):
         offs_k = k0 + tl.arange(0, BLOCK_K)
-        a = _a_tile(
-            rows, row_start, row_end, k0, a_desc, a_ptr, stride_am, K, GATHER_A, TMA, TMA_GATHER, BLOCK_M, BLOCK_K
-        )
+        a = _a_tile(rows, row_mask, m0, k0, a_desc, a_ptr, stride_am, K, GATHER_A, TMA, TMA_GATHER, BLOCK_M, BLOCK_K)
 
         if B_NK:
             if TMA:
@@ -306,6 +251,71 @@ def store_epilogue(
 
 
 @triton.jit
+def _m_tile(
+    tile,
+    expert_offsets_ptr,
+    M,
+    a_desc,
+    a_ptr,
+    stride_am,
+    a_idx_ptr,
+    w_desc,
+    w_ptr,
+    N: tl.constexpr,
+    K: tl.constexpr,
+    E: tl.constexpr,
+    E_POW2: tl.constexpr,
+    GATHER_A: tl.constexpr,
+    TMA: tl.constexpr,
+    TMA_GATHER: tl.constexpr,
+    B_NK: tl.constexpr,
+    INPUT_PRECISION: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    """the accumulator of a tile: the product of every expert of its rows, a K loop per expert (like ScatterMoE)"""
+
+    num_n: tl.constexpr = tl.cdiv(N, BLOCK_N)
+    m0 = (tile // num_n) * BLOCK_M
+    first, last = _tile_experts(m0, expert_offsets_ptr, M, E, E_POW2, BLOCK_M)
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+
+    for e in tl.range(first, last + 1):
+        row_start = tl.maximum(tl.load(expert_offsets_ptr + e), m0)
+        row_end = tl.minimum(tl.load(expert_offsets_ptr + e + 1), m0 + BLOCK_M)
+
+        # an expert without rows between two others is skipped
+        if row_start < row_end:
+            acc = _m_mainloop(
+                acc,
+                e,
+                row_start,
+                row_end,
+                m0,
+                (tile % num_n) * BLOCK_N,
+                a_desc,
+                a_ptr,
+                stride_am,
+                a_idx_ptr,
+                w_desc,
+                w_ptr,
+                N,
+                K,
+                GATHER_A,
+                TMA,
+                TMA_GATHER,
+                B_NK,
+                INPUT_PRECISION,
+                BLOCK_M,
+                BLOCK_N,
+                BLOCK_K,
+            )
+
+    return acc
+
+
+@triton.jit
 def _grouped_gemm_m_kernel(
     a_desc,
     a_ptr,
@@ -313,10 +323,13 @@ def _grouped_gemm_m_kernel(
     a_idx_ptr,
     w_desc,
     w_ptr,
-    tile_table_ptr,
+    expert_offsets_ptr,
+    M,
     epilogue_args,
     N: tl.constexpr,
     K: tl.constexpr,
+    E: tl.constexpr,
+    E_POW2: tl.constexpr,
     GATHER_A: tl.constexpr,
     TMA: tl.constexpr,
     TMA_GATHER: tl.constexpr,
@@ -331,17 +344,15 @@ def _grouped_gemm_m_kernel(
     EPILOGUE_SUBTILE: tl.constexpr,
 ):
     num_n: tl.constexpr = tl.cdiv(N, BLOCK_N)
-    total = tl.load(tile_table_ptr) * num_n
+    total = tl.cdiv(M, BLOCK_M) * num_n
 
     if PERSISTENT:
         epi_tile = tl.program_id(0) - NUM_SMS
         for tile in tl.range(tl.program_id(0), total, NUM_SMS, flatten=True, warp_specialize=True):
-            e, row_start, row_end = _expert_tile(tile // num_n, tile_table_ptr)
-            acc = _m_mainloop(
-                e,
-                row_start,
-                row_end,
-                (tile % num_n) * BLOCK_N,
+            acc = _m_tile(
+                tile,
+                expert_offsets_ptr,
+                M,
                 a_desc,
                 a_ptr,
                 stride_am,
@@ -350,6 +361,8 @@ def _grouped_gemm_m_kernel(
                 w_ptr,
                 N,
                 K,
+                E,
+                E_POW2,
                 GATHER_A,
                 TMA,
                 TMA_GATHER,
@@ -361,53 +374,41 @@ def _grouped_gemm_m_kernel(
             )
 
             epi_tile += NUM_SMS
-            _, epi_row_start, epi_row_end = _expert_tile(epi_tile // num_n, tile_table_ptr)
-            offs_m = epi_row_start + tl.arange(0, BLOCK_M)
-            EPILOGUE(
-                acc,
-                epi_tile % num_n,
-                offs_m,
-                offs_m < epi_row_end,
-                epilogue_args,
-                N,
-                BLOCK_M,
-                BLOCK_N,
-                EPILOGUE_SUBTILE,
-            )
+            offs_m = (epi_tile // num_n) * BLOCK_M + tl.arange(0, BLOCK_M)
+            EPILOGUE(acc, epi_tile % num_n, offs_m, offs_m < M, epilogue_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
     else:
         tile = tl.program_id(0)
-        if tile < total:
-            e, row_start, row_end = _expert_tile(tile // num_n, tile_table_ptr)
-            acc = _m_mainloop(
-                e,
-                row_start,
-                row_end,
-                (tile % num_n) * BLOCK_N,
-                a_desc,
-                a_ptr,
-                stride_am,
-                a_idx_ptr,
-                w_desc,
-                w_ptr,
-                N,
-                K,
-                GATHER_A,
-                TMA,
-                TMA_GATHER,
-                B_NK,
-                INPUT_PRECISION,
-                BLOCK_M,
-                BLOCK_N,
-                BLOCK_K,
-            )
-            offs_m = row_start + tl.arange(0, BLOCK_M)
-            EPILOGUE(acc, tile % num_n, offs_m, offs_m < row_end, epilogue_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
+        acc = _m_tile(
+            tile,
+            expert_offsets_ptr,
+            M,
+            a_desc,
+            a_ptr,
+            stride_am,
+            a_idx_ptr,
+            w_desc,
+            w_ptr,
+            N,
+            K,
+            E,
+            E_POW2,
+            GATHER_A,
+            TMA,
+            TMA_GATHER,
+            B_NK,
+            INPUT_PRECISION,
+            BLOCK_M,
+            BLOCK_N,
+            BLOCK_K,
+        )
+        offs_m = (tile // num_n) * BLOCK_M + tl.arange(0, BLOCK_M)
+        EPILOGUE(acc, tile % num_n, offs_m, offs_m < M, epilogue_args, N, BLOCK_M, BLOCK_N, EPILOGUE_SUBTILE)
 
 
 def grouped_gemm_m(
     a: torch.Tensor,
     w: torch.Tensor,
-    tile_table: torch.Tensor,
+    expert_offsets: torch.Tensor,
     *,
     a_idx: torch.Tensor | None,
     b_nk: bool,
@@ -439,19 +440,25 @@ def grouped_gemm_m(
     else:
         a_desc, w_desc = a, w
 
-    num_tiles = (triton.cdiv(M, block_m) + E) * triton.cdiv(N, block_n)
+    num_tiles = triton.cdiv(M, block_m) * triton.cdiv(N, block_n)
+    if num_tiles == 0:
+        return
+
     grid = (min(num_tiles, num_sms) if persistent else num_tiles,)
     _grouped_gemm_m_kernel[grid](
         a_desc=a_desc,
         a_ptr=a,
         stride_am=a.stride(0),
-        a_idx_ptr=a_idx if gather_a else tile_table,
+        a_idx_ptr=a_idx if gather_a else expert_offsets,
         w_desc=w_desc,
         w_ptr=w,
-        tile_table_ptr=tile_table,
+        expert_offsets_ptr=expert_offsets,
+        M=M,
         epilogue_args=epilogue_args,
         N=N,
         K=K,
+        E=E,
+        E_POW2=triton.next_power_of_2(E),
         GATHER_A=gather_a,
         TMA=tma,
         TMA_GATHER=tma_gather,

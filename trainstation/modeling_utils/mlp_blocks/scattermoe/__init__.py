@@ -12,7 +12,6 @@ from trainstation.modeling_utils.mlp_blocks.scattermoe.backward import (
     up_weight_gradient,
 )
 from trainstation.modeling_utils.mlp_blocks.scattermoe.forward import down_projection, up_projection
-from trainstation.modeling_utils.mlp_blocks.scattermoe.grouped_gemm import m_tile_table
 from trainstation.modeling_utils.mlp_blocks.scattermoe.routing import routing_metadata
 from trainstation.modeling_utils.mlp_blocks.scattermoe.token_gather_sum import token_gather_sum
 
@@ -53,7 +52,7 @@ class _UpProjection(torch.autograd.Function):
         act = torch.empty(M, F, device=x.device, dtype=x.dtype)
         h = torch.empty(M, 2 * F, device=x.device, dtype=x.dtype)
 
-        up_projection(x, up_weight, m_tile_table(expert_offsets, M, x.dtype, "gate_up"), x_idx, act, h)
+        up_projection(x, up_weight, expert_offsets, x_idx, act, h)
 
         ctx.save_for_backward(x, up_weight, expert_offsets, x_idx, rev)
         ctx.top_k = top_k
@@ -73,7 +72,7 @@ class _UpProjection(torch.autograd.Function):
 
         if need_dx:
             dx_grouped = torch.empty(M, D, device=x.device, dtype=x.dtype)
-            up_projection_backward(dh, up_weight, m_tile_table(expert_offsets, M, x.dtype, "dx"), dx_grouped)
+            up_projection_backward(dh, up_weight, expert_offsets, dx_grouped)
             dx = torch.empty_like(x)
             token_gather_sum(dx_grouped, None, rev, dx, ctx.top_k)
             del dx_grouped
@@ -111,7 +110,7 @@ class _DownProjection(torch.autograd.Function):
         output = torch.empty(T, D, device=act.device, dtype=act.dtype)
         y = torch.empty(M, D, device=act.device, dtype=act.dtype)
 
-        down_projection(act, down_weight, m_tile_table(expert_offsets, M, act.dtype, "down"), y)
+        down_projection(act, down_weight, expert_offsets, y)
         token_gather_sum(y, scores, rev, output, K)
 
         ctx.save_for_backward(h, down_weight, scores, expert_offsets, x_idx, s_idx)
@@ -135,8 +134,7 @@ class _DownProjection(torch.autograd.Function):
         dh = torch.empty_like(h)
         sa = torch.empty(M, F, device=h.device, dtype=h.dtype) if need_d_down_weight else None
         d_scores = torch.empty_like(scores, dtype=torch.float32)
-        dh_tile_table = m_tile_table(expert_offsets, M, h.dtype, "dh")
-        down_projection_backward(grad_output, down_weight, dh_tile_table, x_idx, h, scores, s_idx, dh, sa, d_scores)
+        down_projection_backward(grad_output, down_weight, expert_offsets, x_idx, h, scores, s_idx, dh, sa, d_scores)
 
         if need_d_down_weight:
             d_down_weight = torch.empty_like(down_weight)

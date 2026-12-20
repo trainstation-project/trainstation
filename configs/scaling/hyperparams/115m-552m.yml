@@ -177,7 +177,7 @@ training_parameters:
   eval_interval: 250
   micro_batch_size: 48
   gradient_accumulation_steps: 1
-  eval_during_training: false
+  eval_during_training: true
 
 optimizer_args:
   param_groups: configs/param-groups/normal.yml

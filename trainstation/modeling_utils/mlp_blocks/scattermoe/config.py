@@ -79,13 +79,6 @@ _K_CONFIGS_LONG_SEGMENTS = {
 }
 
 
-def m_tile_rows(device_index: int, dtype: torch.dtype) -> dict[str, int]:
-    """BLOCK_M of every varlen-M GEMM role"""
-
-    preset, _ = gemm_target(device_index, dtype)
-    return {role: config.block_m for role, config in _M_CONFIGS[preset].items()}
-
-
 def m_tile_cols(role: str, a: torch.Tensor, N: int, K: int) -> int:
     """BLOCK_N of the varlen-M GEMM `role` with the operand `a`"""
 
