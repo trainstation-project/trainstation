@@ -41,7 +41,9 @@ def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) 
 
 
 def _get_position_info(sequence_length: int, offset: int = 0) -> PositionInfo:
-    cos, sin = RoPE.Config(head_dim=_HEAD_DIM, max_position_embeddings=32, base=10000)()(offset + sequence_length)
+    cos, sin = RoPE.Config(max_position_embeddings=32, base=10000).with_inferred(head_dim=_HEAD_DIM)()(
+        offset + sequence_length
+    )
     return PositionInfo(rope_cos_sin=(cos[offset:].double(), sin[offset:].double()))
 
 

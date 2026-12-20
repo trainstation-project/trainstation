@@ -74,7 +74,14 @@ from trainstation.modeling_utils.normalization import (
     PNorm,
     RMSNorm,
 )
-from trainstation.modeling_utils.position_embedding import PositionInfo, RoPE, YaRNScaledRoPE, apply_rotary_pos_emb
+from trainstation.modeling_utils.position_embedding import (
+    LearnedPositionEmbedding,
+    PositionEmbedding,
+    PositionInfo,
+    RoPE,
+    YaRNScaledRoPE,
+    apply_rotary_pos_emb,
+)
 from trainstation.modeling_utils.sequence_mixer_blocks import (
     SoftmaxAttention,
     interleave_query_key_value_tensor_for_attention,
