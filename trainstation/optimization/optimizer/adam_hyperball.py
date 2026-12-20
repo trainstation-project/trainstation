@@ -23,7 +23,7 @@ class AdamHyperball(Optimizer, Buildable):
         # decoupled weight decay of the param groups without hyperball
         weight_decay: float = 0.1
         # whether the param groups use the hyperball update, set per param group with `params_group_kwargs`
-        hyperball: bool = False
+        hyperball: bool = True
         # whether to maximize the objective instead of minimizing it
         maximize: bool = False
 

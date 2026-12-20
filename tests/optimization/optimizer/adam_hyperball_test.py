@@ -77,7 +77,9 @@ def test_param_groups_without_hyperball_are_trained_with_adamw() -> None:
     model = nn.Linear(4, 8)
     torch_model = copy.deepcopy(model)
 
-    optimizer = AdamHyperball.Config(lr=_LR, betas=_BETAS, eps=_EPS, weight_decay=0.1)(params=model.parameters())
+    optimizer = AdamHyperball.Config(lr=_LR, betas=_BETAS, eps=_EPS, weight_decay=0.1, hyperball=False)(
+        params=model.parameters()
+    )
     torch_optimizer = torch.optim.AdamW(
         torch_model.parameters(), lr=_LR, betas=_BETAS, eps=_EPS, weight_decay=0.1, foreach=True
     )
@@ -159,7 +161,7 @@ def test_adam_hyperball_state_round_trips_through_the_flat_state_dict() -> None:
 def test_hyperball_is_set_per_param_group() -> None:
     model = nn.Linear(4, 8)
     optimizer = AdamHyperball.Config(lr=_LR)(
-        params=[{"params": [model.weight], "hyperball": True}, {"params": [model.bias]}]
+        params=[{"params": [model.weight]}, {"params": [model.bias], "hyperball": False}]
     )
 
     assert [group["hyperball"] for group in optimizer.param_groups] == [True, False]
