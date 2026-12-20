@@ -257,7 +257,7 @@ def test_dataset_config() -> None:
             dataset={
                 # a blend of 2 prefixes, weights and prefixes
                 "train_data_path": [0.3, "a_text", 0.7, "b_text"],
-                "val_data_path": ["a_text_val"],
+                "val_data_path": [{"a_text_val": ["a_text_val"]}],
                 "sequence_length": 8,
             }
         )

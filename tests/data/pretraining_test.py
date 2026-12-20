@@ -1,10 +1,11 @@
 import numpy as np
 import pytest
 import torch
+from pydantic import ValidationError
 from torch.utils.cpp_extension import is_ninja_available
 
 from trainstation.arguments import TrainingArgs
-from trainstation.data import MegatronDatasetBuilder, get_pretraining_dataloaders
+from trainstation.data import MegatronDatasetBuilder, get_eval_groups, get_pretraining_dataloaders
 from trainstation.data.megatron import MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
 from trainstation.parallel import ProcessGroupManager
 
@@ -39,8 +40,8 @@ def _training_args(tmp_path, num_documents: int = 100) -> TrainingArgs:
         optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
         dataset={
             "train_data_path": [prefix],
-            "val_data_path": [prefix],
-            "test_data_path": [prefix],
+            "val_data_path": [{"dataset": [prefix]}],
+            "test_data_path": [{"dataset": [prefix]}],
             "sequence_length": _SEQUENCE_LENGTH,
             "data_cache_path": str(tmp_path / "cache"),
             "num_workers": 0,
@@ -118,7 +119,7 @@ def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its
         builder.end_document()
     builder.finalize(get_idx_path(other))
 
-    args.dataset.val_data_path = [args.dataset.val_data_path[0], other]
+    args.dataset.val_data_path = [{"dataset": [str(tmp_path / "dataset")]}, {"other": [other]}]
     args.dataset.test_data_path = []
 
     _, val, test = get_pretraining_dataloaders(args)
@@ -161,3 +162,76 @@ def test_megatron_dataset_is_built_by_its_config(tmp_path, monkeypatch: pytest.M
     assert _first_samples(config.model_copy(update={"seed": 1})(num_train_samples=40, seed=2)) == _first_samples(
         dataset
     )
+
+
+def _write_dataset(prefix: str, num_documents: int) -> None:
+    builder = MMapIndexedDatasetBuilder(get_bin_path(prefix))
+    for _ in range(num_documents):
+        builder.add_item(torch.arange(8))
+        builder.end_document()
+    builder.finalize(get_idx_path(prefix))
+
+
+def test_get_eval_groups() -> None:
+    groups = get_eval_groups([{"c4_en": ["data/c4_en"]}, {"dolma": ["data/dolma/books", "data/dolma/wiki"]}])
+    assert groups == [("c4_en", ["data/c4_en"]), ("dolma", ["data/dolma/books", "data/dolma/wiki"])]
+
+
+@pytest.mark.parametrize(
+    "val_data_path,match",
+    [
+        ([{"a": ["x"], "b": ["y"]}], "name: \\[prefixes\\]"),
+        ([{"a": []}], "has no dataset"),
+        ([{"a": ["x", "x"]}], "given twice"),
+        ([{"a": ["x"]}, {"a": ["y"]}], "same name"),
+        # a prefix alone isn't a dataloader
+        (["data/a"], "val_data_path"),
+    ],
+)
+def test_eval_data_path_checks(val_data_path: list, match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        MegatronDatasetBuilder.Config(train_data_path=["x"], val_data_path=val_data_path, sequence_length=4)
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_a_dataloader_of_several_datasets_reads_all_their_samples(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _single_process(monkeypatch)
+    args = _training_args(tmp_path)
+
+    # 100 and 51 documents of 8 tokens, the second has an odd number of samples so the last batch is padded
+    other = str(tmp_path / "other")
+    _write_dataset(other, num_documents=51)
+    args.dataset.val_data_path = [{"both": [str(tmp_path / "dataset"), other]}]
+
+    _, val, _ = get_pretraining_dataloaders(args)
+    assert len(val) == 1
+
+    num_samples = [(800 - 1) // _SEQUENCE_LENGTH, (408 - 1) // _SEQUENCE_LENGTH]
+    assert len(val[0].dataset) == sum(num_samples)
+
+    samples_per_dataset = [0, 0]
+    for batch in val[0]:
+        for dataset_id, is_padding in zip(batch["dataset_id"].tolist(), batch["is_padding"].tolist()):
+            if not is_padding:
+                samples_per_dataset[dataset_id] += 1
+
+    # every sample of each dataset once, the first dataset before the second
+    assert samples_per_dataset == num_samples
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_a_dataset_shorter_than_a_sequence_is_an_error(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _single_process(monkeypatch)
+    args = _training_args(tmp_path)
+
+    # 3 tokens, a sample needs sequence_length + 1
+    short = str(tmp_path / "short")
+    builder = MMapIndexedDatasetBuilder(get_bin_path(short))
+    builder.add_item(torch.arange(3))
+    builder.end_document()
+    builder.finalize(get_idx_path(short))
+
+    args.dataset.val_data_path = [{"both": [str(tmp_path / "dataset"), short]}]
+
+    with pytest.raises(AssertionError, match="short has no sample"):
+        get_pretraining_dataloaders(args)

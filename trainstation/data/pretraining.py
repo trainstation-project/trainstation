@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from trainstation.accelerator import Accelerator
 from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.data.megatron import (
     BlendedDataset,
+    ConcatDataset,
     GPTDataset,
     MegatronDataLoader,
     Split,
@@ -24,8 +25,33 @@ if TYPE_CHECKING:
     from trainstation.arguments import TrainingArgs
 
 
+def get_eval_groups(data_path: list[dict[str, list[str]]]) -> list[tuple[str, list[str]]]:
+    """the name and the Megatron prefixes of every evaluation dataloader of `val_data_path` or `test_data_path`, every
+    entry is a dataloader `{name: [prefixes]}`
+
+    Args:
+        data_path (list[dict[str, list[str]]]): the dataloaders
+
+    Returns:
+        list[tuple[str, list[str]]]: the name and the prefixes of every dataloader
+    """
+
+    groups = []
+    for entry in data_path:
+        assert len(entry) == 1, f"an evaluation dataloader is `name: [prefixes]`, got {entry}"
+        ((name, prefixes),) = entry.items()
+        assert len(prefixes) > 0, f"the dataloader {name} has no dataset"
+        assert len(set(prefixes)) == len(prefixes), f"a dataset is given twice in the dataloader {name}"
+        groups.append((name, list(prefixes)))
+
+    names = [name for name, _ in groups]
+    assert len(set(names)) == len(names), f"two evaluation dataloaders have the same name: {names}"
+
+    return groups
+
+
 def _get_dataloader(
-    dataset: BlendedDataset | GPTDataset | None,
+    dataset: BlendedDataset | ConcatDataset | GPTDataset | None,
     micro_batch_size: int,
     gradient_accumulation_steps: int,
     num_pipeline_stages: int,
@@ -60,9 +86,10 @@ class MegatronDatasetBuilder(Buildable):
     class Config(BuildableArgs):
         # a list of Megatron prefixes, or of weights and prefixes to blend several datasets
         train_data_path: list[str | float]
-        # lists of Megatron prefixes, each evaluated separately on all of its samples
-        val_data_path: list[str] = []
-        test_data_path: list[str] = []
+        # the evaluation dataloaders `{name: [Megatron prefixes]}`, every sample of every dataset is read, the loss is
+        # tracked per dataset (of a dataloader of several), per dataloader and for all the dataloaders (when several)
+        val_data_path: list[dict[str, list[str]]] = []
+        test_data_path: list[dict[str, list[str]]] = []
         sequence_length: int
         # directory of the sample indices, None keeps them next to the data
         data_cache_path: str | None = None
@@ -76,6 +103,10 @@ class MegatronDatasetBuilder(Buildable):
         node_uses_local_storage: bool = False
         # seed of the sample order, None is the seed of the run
         seed: int | None = None
+
+        def model_post_init(self, __context: Any) -> None:
+            get_eval_groups(self.val_data_path)
+            get_eval_groups(self.test_data_path)
 
     def __init__(
         self, config: Config, num_train_samples: int, seed: int, tokenizer: Tokenizer | None = None
@@ -109,14 +140,25 @@ class MegatronDatasetBuilder(Buildable):
         self.train_dataset = build(
             config.train_data_path, index_split=Split.train, num_samples=num_train_samples, **dataset_kwargs
         )
+
         self.val_datasets = [
-            build_gpt_dataset(prefix, index_split=Split.valid, **dataset_kwargs) for prefix in config.val_data_path
+            _build_eval_dataset(prefixes, Split.valid, dataset_kwargs)
+            for _, prefixes in get_eval_groups(config.val_data_path)
         ]
+
         self.test_datasets = [
-            build_gpt_dataset(prefix, index_split=Split.test, **dataset_kwargs) for prefix in config.test_data_path
+            _build_eval_dataset(prefixes, Split.test, dataset_kwargs)
+            for _, prefixes in get_eval_groups(config.test_data_path)
         ]
 
         log_rank_0(logging.INFO, "> finished creating GPT datasets ...")
+
+
+def _build_eval_dataset(prefixes: list[str], index_split: Split, dataset_kwargs: dict) -> ConcatDataset | None:
+    """the datasets of an evaluation dataloader one after the other, None on the ranks that don't build them"""
+
+    datasets = [build_gpt_dataset(prefix, index_split=index_split, **dataset_kwargs) for prefix in prefixes]
+    return None if any(dataset is None for dataset in datasets) else ConcatDataset(datasets, names=prefixes)
 
 
 def get_pretraining_dataloaders(
