@@ -13,7 +13,7 @@ existing sweep.
 """
 
 import argparse
-import copy
+import io
 import json
 import os
 import shlex
@@ -65,6 +65,19 @@ torchrun --nproc_per_node={num_gpus} -m trainstation.train --config sweep-trial.
 """
 
 
+class _JobDumper(yaml.SafeDumper):
+    """writes the multi-line strings of a job (the startup script and the trial config) as | blocks, so the job
+    reads like a hand-written one"""
+
+
+def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
+    style = "|" if "\n" in data else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
+
+
+_JobDumper.add_representer(str, _represent_str)
+
+
 def _graphql(api_key: str, query: str, variables: dict) -> dict:
     base_url = os.environ.get("WANDB_BASE_URL", "https://api.wandb.ai")
     response = requests.post(
@@ -103,24 +116,92 @@ def _next_trial(api_key: str, entity: str | None, project: str, sweep_id: str) -
     return None, {}
 
 
-def _set(config: dict, dotted_key: str, value) -> None:
+class _AnchorKeepingLoader(yaml.SafeLoader):
+    """composes a config into YAML nodes and remembers the name of every anchor (&dense_block), a block used
+    under several aliases stays one node"""
+
+    def compose_document(self) -> yaml.Node:
+        # the same as yaml.composer.Composer.compose_document, which forgets the anchors at the end
+        self.get_event()
+        node = self.compose_node(None, None)
+        self.get_event()
+        self.anchor_names = {node: name for name, node in self.anchors.items()}
+        self.anchors = {}
+        return node
+
+
+class _AnchorKeepingDumper(yaml.SafeDumper):
+    """writes the nodes back with the anchor names they were loaded with, instead of id001, id002, ..."""
+
+    anchor_names: dict[yaml.Node, str] = {}
+
+    def generate_anchor(self, node: yaml.Node) -> str:
+        return self.anchor_names.get(node) or super().generate_anchor(node)
+
+
+def _get_value_index(mapping: yaml.MappingNode, key: str) -> int | None:
+    for index, (key_node, _) in enumerate(mapping.value):
+        if key_node.value == key:
+            return index
+    return None
+
+
+def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
     *parents, key = dotted_key.split(".")
     for parent in parents:
-        config = config.setdefault(parent, {})
-    config[key] = value
+        index = _get_value_index(mapping, parent)
+        if index is None:
+            child = yaml.MappingNode("tag:yaml.org,2002:map", [])
+            mapping.value.append((yaml.ScalarNode("tag:yaml.org,2002:str", parent), child))
+            mapping = child
+        else:
+            mapping = mapping.value[index][1]
+
+    value_node = yaml.SafeDumper(io.StringIO()).represent_data(value)
+    index = _get_value_index(mapping, key)
+    if index is None:
+        mapping.value.append((yaml.ScalarNode("tag:yaml.org,2002:str", key), value_node))
+    else:
+        mapping.value[index] = (mapping.value[index][0], value_node)
 
 
-def _get_trial_config(base_config: dict, run_id: str, params: dict) -> dict:
-    config = copy.deepcopy(base_config)
+def _get_trial_config(base_config: str, run_id: str, params: dict) -> str:
+    """the YAML of the base config with the params of the trial filled in, it keeps the anchors and aliases of
+    the base config with their names (comments are dropped)"""
+
+    loader = _AnchorKeepingLoader(base_config)
+    try:
+        config = loader.get_single_node()
+        anchor_names = loader.anchor_names
+    finally:
+        loader.dispose()
+
     for dotted_key, value in params.items():
         _set(config, dotted_key, value)
 
     # let wandb name every trial and keep their checkpoints apart
-    config["logging_args"]["wandb_args"].pop("name", None)
-    if config.get("save_args", {}).get("save_path") is not None:
-        config["save_args"]["save_path"] = os.path.join(config["save_args"]["save_path"], run_id)
+    wandb_args = config.value[_get_value_index(config, "logging_args")][1]
+    wandb_args = wandb_args.value[_get_value_index(wandb_args, "wandb_args")][1]
+    name_index = _get_value_index(wandb_args, "name")
+    if name_index is not None:
+        wandb_args.value.pop(name_index)
 
-    return config
+    save_path = yaml.safe_load(base_config).get("save_args", {}).get("save_path")
+    save_path = params.get("save_args.save_path", save_path)
+    if save_path is not None:
+        _set(config, "save_args.save_path", os.path.join(save_path, run_id))
+
+    stream = io.StringIO()
+    dumper = _AnchorKeepingDumper(stream)
+    dumper.anchor_names = anchor_names
+    try:
+        dumper.open()
+        dumper.serialize(config)
+        dumper.close()
+    finally:
+        dumper.dispose()
+
+    return stream.getvalue()
 
 
 def _get_pushed_commit() -> str:
@@ -138,7 +219,7 @@ def _run_local(config_path: str, env: dict, args: argparse.Namespace) -> None:
     subprocess.run(command + ["--config", os.path.abspath(config_path)], env=os.environ | env, cwd=_REPO_ROOT)
 
 
-def _submit_slurm(config: dict, env: dict, run_id: str, args: argparse.Namespace, cluster: dict, api_key: str) -> None:
+def _submit_slurm(config: str, env: dict, run_id: str, args: argparse.Namespace, cluster: dict, api_key: str) -> None:
     """copies the config of the trial into the cluster's checkout and submits it there, both over one ssh"""
 
     config_path = f"sweep-configs/{run_id}.yml"
@@ -162,13 +243,13 @@ def _submit_slurm(config: dict, env: dict, run_id: str, args: argparse.Namespace
 
     subprocess.run(
         ["ssh", cluster["ssh_host"], remote_command],
-        input=yaml.safe_dump(config, sort_keys=False),
+        input=config,
         text=True,
         check=True,
     )
 
 
-def _submit_kubernetes(config: dict, env: dict, run_id: str, commit: str, cluster: dict) -> None:
+def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster: dict) -> None:
     with open(os.path.join(_REPO_ROOT, cluster["job"])) as f:
         job = yaml.safe_load(f)
 
@@ -182,7 +263,7 @@ def _submit_kubernetes(config: dict, env: dict, run_id: str, commit: str, cluste
     container.pop("stdin", None)
     container.pop("tty", None)
     container["env"] = [{"name": key, "value": value} for key, value in env.items()] + [
-        {"name": "SWEEP_TRIAL_CONFIG", "value": yaml.safe_dump(config, sort_keys=False)},
+        {"name": "SWEEP_TRIAL_CONFIG", "value": config},
         # the API key stays in a secret: kubectl create secret generic wandb --from-literal=WANDB_API_KEY=...
         {
             "name": "WANDB_API_KEY",
@@ -190,7 +271,8 @@ def _submit_kubernetes(config: dict, env: dict, run_id: str, commit: str, cluste
         },
     ]
 
-    subprocess.run(["kubectl", "apply", "-f", "-"], input=yaml.safe_dump(job), text=True, check=True)
+    job = yaml.dump(job, Dumper=_JobDumper, sort_keys=False)
+    subprocess.run(["kubectl", "apply", "-f", "-"], input=job, text=True, check=True)
 
 
 def _load_clusters(path: str) -> dict:
@@ -230,9 +312,9 @@ def main() -> None:
     commit = _get_pushed_commit() if cluster["type"] == "kubernetes" else None
 
     with open(args.config) as f:
-        base_config = yaml.safe_load(f)
+        base_config = f.read()
 
-    wandb_args = base_config["logging_args"]["wandb_args"]
+    wandb_args = yaml.safe_load(base_config)["logging_args"]["wandb_args"]
     project = wandb_args["project"]
     entity = wandb_args.get("entity")
 
@@ -254,7 +336,7 @@ def main() -> None:
         config = _get_trial_config(base_config, run_id, params)
         config_path = os.path.join(args.output_dir, f"{run_id}.yml")
         with open(config_path, "w") as f:
-            yaml.safe_dump(config, f, sort_keys=False)
+            f.write(config)
 
         # the tracking rank attaches to the run the sweep server created
         env = {"WANDB_RUN_ID": run_id, "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": sweep_id}

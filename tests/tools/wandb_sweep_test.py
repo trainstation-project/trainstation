@@ -29,6 +29,10 @@ def _base_config() -> dict:
     }
 
 
+def _base_config_yaml() -> str:
+    return yaml.safe_dump(_base_config(), sort_keys=False)
+
+
 def _heartbeat(*commands: dict) -> dict:
     return {"agentHeartbeat": {"commands": json.dumps(list(commands))}}
 
@@ -48,27 +52,92 @@ def _fake_graphql(heartbeats: list[dict]):
 
 
 def test_set_creates_the_missing_parents() -> None:
-    config = {"a": {"b": 1}}
+    config = yaml.compose("a:\n  b: 1\n")
     wandb_sweep._set(config, "a.c.d", 2)
-    wandb_sweep._set(config, "e", 3)
-    assert config == {"a": {"b": 1, "c": {"d": 2}}, "e": 3}
+    wandb_sweep._set(config, "a.b", [3])
+    wandb_sweep._set(config, "e", 4)
+    assert yaml.safe_load(yaml.serialize(config)) == {"a": {"b": [3], "c": {"d": 2}}, "e": 4}
 
 
-def test_trial_config_fills_the_params_and_keeps_the_base() -> None:
-    base_config = _base_config()
-    config = wandb_sweep._get_trial_config(base_config, "run1", {"optimizer_args.config.lr": 0.002})
+def test_trial_config_fills_the_params() -> None:
+    params = {"optimizer_args.config.lr": 0.002, "training_parameters.micro_batch_size": 8}
+    config = yaml.safe_load(wandb_sweep._get_trial_config(_base_config_yaml(), "run1", params))
 
-    assert config["optimizer_args"]["config"] == {"type": "AdamW", "lr": 0.002}
-    assert "name" not in config["logging_args"]["wandb_args"]
-    assert config["save_args"]["save_path"] == os.path.join("checkpoints/base", "run1")
-    assert base_config == _base_config()
+    expected = _base_config()
+    expected["optimizer_args"]["config"]["lr"] = 0.002
+    expected["training_parameters"] = {"micro_batch_size": 8}
+    # wandb names every trial, the checkpoints of every trial are apart
+    expected["logging_args"]["wandb_args"].pop("name")
+    expected["save_args"]["save_path"] = os.path.join("checkpoints/base", "run1")
+    assert config == expected
 
 
 def test_trial_config_without_save_args() -> None:
     base_config = _base_config()
     base_config.pop("save_args")
-    config = wandb_sweep._get_trial_config(base_config, "run1", {})
-    assert "save_args" not in config
+    config = wandb_sweep._get_trial_config(yaml.safe_dump(base_config), "run1", {})
+    assert "save_args" not in yaml.safe_load(config)
+
+
+def test_trial_config_with_a_swept_save_path() -> None:
+    config = wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {"save_args.save_path": "elsewhere"})
+    assert yaml.safe_load(config)["save_args"]["save_path"] == os.path.join("elsewhere", "run1")
+
+
+def test_trial_config_keeps_the_anchors() -> None:
+    base_config = """logging_args:
+  wandb_args:
+    project: sweep-project
+model_args:
+  hidden_size: &hidden_size 256
+  blocks:
+  - &dense_block
+    norm: &norm
+      normalized_shape: *hidden_size
+    mlp:
+      in_features: *hidden_size
+  - *dense_block
+  norm: *norm
+"""
+
+    config = wandb_sweep._get_trial_config(base_config, "run1", {"model_args.hidden_size": 512})
+
+    # the anchors keep their names, a swept value replaces only its own key, so the other uses of the anchor
+    # keep 256 and the anchor moves to the first of them
+    assert (
+        config
+        == """logging_args:
+  wandb_args:
+    project: sweep-project
+model_args:
+  hidden_size: 512
+  blocks:
+  - &dense_block
+    norm: &norm
+      normalized_shape: &hidden_size 256
+    mlp:
+      in_features: *hidden_size
+  - *dense_block
+  norm: *norm
+"""
+    )
+
+
+def test_trial_config_of_a_real_config() -> None:
+    with open(os.path.join(wandb_sweep._REPO_ROOT, "configs", "test.yml")) as f:
+        base_config = f.read()
+    base_config = base_config.replace("logging_args:\n", "logging_args:\n  wandb_args:\n    project: p\n", 1)
+
+    config = wandb_sweep._get_trial_config(base_config, "run1", {"optimizer_args.config.lr": 0.002})
+
+    expected = yaml.safe_load(base_config)
+    expected["optimizer_args"]["config"]["lr"] = 0.002
+    expected["save_args"]["save_path"] = os.path.join(expected["save_args"]["save_path"], "run1")
+    assert yaml.safe_load(config) == expected
+
+    # written with the anchors of the config, not as id001, id002, ...
+    assert "&id0" not in config and "*id0" not in config
+    assert "&dense_block" in config and "*dense_block" in config
 
 
 def test_next_trial_unwraps_the_params(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,14 +268,14 @@ def test_submit_slurm(monkeypatch: pytest.MonkeyPatch) -> None:
     run = _Recorder()
     monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
 
-    config = wandb_sweep._get_trial_config(_base_config(), "run1", {})
+    config = wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {})
     cluster = _cluster("coreweave")
     wandb_sweep._submit_slurm(config, {"WANDB_RUN_ID": "run1"}, "run1", SimpleNamespace(num_nodes=2), cluster, "key")
 
     command, kwargs = run.calls[0]
     assert command[:2] == ["ssh", cluster["ssh_host"]]
     assert command[2].startswith(f"cd {cluster['workdir']} && ")
-    assert yaml.safe_load(kwargs["input"]) == config
+    assert kwargs["input"] == config
     assert kwargs["check"]
 
 
@@ -231,7 +300,7 @@ def test_submit_slurm_remote_command(monkeypatch: pytest.MonkeyPatch, tmp_path) 
         "job_script": "scripts/slurm/train-job.sh",
         "sbatch_args": ["--partition=b300"],
     }
-    config = wandb_sweep._get_trial_config(_base_config(), "run1", {})
+    config = wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {})
     env = {"WANDB_RUN_ID": "run1", "WANDB_SWEEP_ID": "sweep1"}
     wandb_sweep._submit_slurm(config, env, "run1", SimpleNamespace(num_nodes=2), cluster, "key with 'quotes'")
 
@@ -245,7 +314,7 @@ def test_submit_slurm_remote_command(monkeypatch: pytest.MonkeyPatch, tmp_path) 
         env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)},
     )
 
-    assert yaml.safe_load((workdir / "sweep-configs" / "run1.yml").read_text()) == config
+    assert (workdir / "sweep-configs" / "run1.yml").read_text() == config
     assert (workdir / "sbatch-args").read_text().splitlines() == [
         "--job-name=sweep-run1",
         "--nodes=2",
@@ -261,7 +330,7 @@ def test_submit_kubernetes(monkeypatch: pytest.MonkeyPatch) -> None:
     run = _Recorder()
     monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
 
-    config = wandb_sweep._get_trial_config(_base_config(), "run1", {})
+    config = wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {})
     cluster = _cluster("national-compute")
     wandb_sweep._submit_kubernetes(config, {"WANDB_RUN_ID": "run1"}, "run1", "abc", cluster)
 
@@ -289,8 +358,144 @@ def test_submit_kubernetes(monkeypatch: pytest.MonkeyPatch) -> None:
 
     env = {variable["name"]: variable for variable in container["env"]}
     assert env["WANDB_RUN_ID"]["value"] == "run1"
-    assert yaml.safe_load(env["SWEEP_TRIAL_CONFIG"]["value"]) == config
+    assert env["SWEEP_TRIAL_CONFIG"]["value"] == config
     assert env["WANDB_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "wandb"
+
+
+def test_submit_kubernetes_full_job(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """the whole job sent to kubectl, from a template like scripts/national-compute/interactive.yml"""
+
+    template = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": "gpu", "namespace": "default", "labels": {"price": "7.00"}},
+        "spec": {
+            "backoffLimit": 0,
+            "template": {
+                "spec": {
+                    "restartPolicy": "Never",
+                    "containers": [
+                        {
+                            "name": "shell",
+                            "image": "trainstation:latest",
+                            "command": ["/bin/bash", "-lc"],
+                            "args": ["exec sleep infinity"],
+                            "stdin": True,
+                            "tty": True,
+                            "resources": {"requests": {"nvidia.com/gpu": 4}, "limits": {"nvidia.com/gpu": 4}},
+                            "volumeMounts": [{"name": "shared", "mountPath": "/mnt/shared"}],
+                        }
+                    ],
+                    "volumes": [{"name": "shared", "hostPath": {"path": "/mnt/shared"}}],
+                }
+            },
+        },
+    }
+    template_path = tmp_path / "job.yml"
+    template_path.write_text(yaml.safe_dump(template))
+
+    run = _Recorder()
+    monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
+
+    config = wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {"optimizer_args.config.lr": 0.002})
+    env = {"WANDB_RUN_ID": "run1", "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": "sweep1"}
+    wandb_sweep._submit_kubernetes(config, env, "run1", "abc", {"type": "kubernetes", "job": str(template_path)})
+
+    script = f"""set -euxo pipefail
+git init -q /opt/workdir/trainstation
+cd /opt/workdir/trainstation
+git fetch -q --depth 1 {wandb_sweep._REPO_URL} abc
+git checkout -q FETCH_HEAD
+printf '%s' "${{SWEEP_TRIAL_CONFIG}}" > sweep-trial.yml
+export TOKENIZERS_PARALLELISM=false
+export TRITON_PRINT_AUTOTUNING=1
+torchrun --nproc_per_node=4 -m trainstation.train --config sweep-trial.yml
+"""
+    trial_config = """logging_args:
+  wandb_args:
+    project: sweep-project
+    entity: sweep-entity
+save_args:
+  save_path: checkpoints/base/run1
+  save_interval: 100
+optimizer_args:
+  config:
+    type: AdamW
+    lr: 0.002
+"""
+
+    assert yaml.safe_load(run.calls[0][1]["input"]) == {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": "gpu-sweep-run1", "namespace": "default", "labels": {"price": "7.00"}},
+        "spec": {
+            "backoffLimit": 0,
+            "template": {
+                "spec": {
+                    "restartPolicy": "Never",
+                    "containers": [
+                        {
+                            "name": "shell",
+                            "image": "trainstation:latest",
+                            "command": ["/bin/bash", "-lc"],
+                            "args": [script],
+                            "resources": {"requests": {"nvidia.com/gpu": 4}, "limits": {"nvidia.com/gpu": 4}},
+                            "volumeMounts": [{"name": "shared", "mountPath": "/mnt/shared"}],
+                            "env": [
+                                {"name": "WANDB_RUN_ID", "value": "run1"},
+                                {"name": "WANDB_RESUME", "value": "allow"},
+                                {"name": "WANDB_SWEEP_ID", "value": "sweep1"},
+                                {"name": "SWEEP_TRIAL_CONFIG", "value": trial_config},
+                                {
+                                    "name": "WANDB_API_KEY",
+                                    "valueFrom": {
+                                        "secretKeyRef": {"name": "wandb", "key": "WANDB_API_KEY", "optional": True}
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                    "volumes": [{"name": "shared", "hostPath": {"path": "/mnt/shared"}}],
+                }
+            },
+        },
+    }
+
+
+def test_main_submits_a_kubernetes_job_per_trial(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(_base_config_yaml())
+
+    monkeypatch.setattr(wandb_sweep, "wandb", SimpleNamespace(), raising=False)
+    monkeypatch.setenv("WANDB_API_KEY", "key")
+    monkeypatch.setattr(wandb_sweep, "_get_pushed_commit", lambda: "abc")
+
+    trials = [("run1", {"optimizer_args.config.lr": 0.001}), ("run2", {"optimizer_args.config.lr": 0.002})]
+    next_trials = trials + [(None, {})]
+    monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: next_trials.pop(0))
+
+    run = _Recorder()
+    monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
+
+    argv = ["--cluster", "national-compute", "--config", str(config_path), "--sweep_id", "sweep1", "--count", "5"]
+    monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv + ["--output_dir", str(tmp_path / "trials")])
+    wandb_sweep.main()
+
+    # one job per trial, each with only its own config
+    assert len(run.calls) == len(trials)
+    for (run_id, params), (command, kwargs) in zip(trials, run.calls):
+        assert command == ["kubectl", "apply", "-f", "-"]
+
+        job = yaml.safe_load(kwargs["input"])
+        assert job["metadata"]["name"].endswith(f"-sweep-{run_id}")
+
+        env = {
+            variable["name"]: variable.get("value")
+            for variable in job["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        assert env["WANDB_RUN_ID"] == run_id
+        assert env["WANDB_SWEEP_ID"] == "sweep1"
+        assert env["SWEEP_TRIAL_CONFIG"] == wandb_sweep._get_trial_config(_base_config_yaml(), run_id, params)
 
 
 @pytest.mark.parametrize("sweep_args", [[], ["--sweep", "sweep.yml", "--sweep_id", "sweep1"]])
@@ -315,7 +520,7 @@ def test_main_creates_a_sweep_and_runs_the_trials(
     monkeypatch: pytest.MonkeyPatch, tmp_path, cluster_name: str, cluster: str
 ) -> None:
     config_path = tmp_path / "config.yml"
-    config_path.write_text(yaml.safe_dump(_base_config()))
+    config_path.write_text(_base_config_yaml())
     sweep_path = tmp_path / "sweep.yml"
     sweep_path.write_text(yaml.safe_dump({"method": "grid", "parameters": {"optimizer_args.config.lr": {}}}))
     output_dir = tmp_path / "trials"
@@ -359,14 +564,14 @@ def test_main_creates_a_sweep_and_runs_the_trials(
         assert env == {"WANDB_RUN_ID": run_id, "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": "sweep1"}
 
         trial_path = output_dir / f"{run_id}.yml"
-        trial_config = wandb_sweep._get_trial_config(_base_config(), run_id, params)
-        assert yaml.safe_load(trial_path.read_text()) == trial_config
+        trial_config = wandb_sweep._get_trial_config(_base_config_yaml(), run_id, params)
+        assert trial_path.read_text() == trial_config
         assert launched == {"local": str(trial_path), "slurm": (trial_config, "key"), "kubernetes": "abc"}[cluster]
 
 
 def test_main_joins_an_existing_sweep(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     config_path = tmp_path / "config.yml"
-    config_path.write_text(yaml.safe_dump(_base_config()))
+    config_path.write_text(_base_config_yaml())
 
     def sweep(*args, **kwargs):
         raise AssertionError("an existing sweep is not created again")
