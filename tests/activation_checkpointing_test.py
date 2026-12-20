@@ -39,6 +39,7 @@ def _toy_moe_transformer(num_layers: int) -> Transformer:
         "down_projection": {"num_experts": 4, "in_features": 16, "out_features": 16},
         "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
         "num_experts_per_tok": 2,
+        "load_balancer": {"type": "SwitchLossLoadBalancer"},
     }
     config["blocks"] = [block] * num_layers
 

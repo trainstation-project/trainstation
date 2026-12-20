@@ -24,6 +24,7 @@ from trainstation.modeling_utils import (
     RoPE,
     SiLU,
     SoftmaxAttention,
+    SwitchLossLoadBalancer,
     Transformer,
     TransformerBlock,
     YaRNScaledRoPE,
@@ -74,6 +75,7 @@ def _moe_config() -> MoE.Config:
         down_projection=Experts.Config(num_experts=4, in_features=8, out_features=_HIDDEN_SIZE),
         activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
+        load_balancer=SwitchLossLoadBalancer.Config(),
     )
 
 

@@ -6,7 +6,7 @@ import torch
 from tests.helpers import needs_nvidia_gpu
 from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import reset_extra_metrics
-from trainstation.modeling_utils import GLU, Experts, Linear, MoE, NormalInit, SiLU
+from trainstation.modeling_utils import GLU, Experts, Linear, MoE, NormalInit, SiLU, SwitchLossLoadBalancer
 from trainstation.packages import is_cute_dsl_available
 
 
@@ -66,6 +66,7 @@ def test_moe_expert_frequency_with_continuous_count() -> None:
             ),
             activation=GLU.Config(activation=SiLU.Config()),
             num_experts_per_tok=2,
+            load_balancer=SwitchLossLoadBalancer.Config(),
         )
         .with_inferred(layer_idx=0)()
         .cuda()
@@ -96,6 +97,7 @@ def test_continuous_count_needs_the_cute_dsl() -> None:
         ),
         activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
+        load_balancer=SwitchLossLoadBalancer.Config(),
     ).with_inferred(layer_idx=0)()
 
     with enable_kernels([Kernel.continuous_count]):
