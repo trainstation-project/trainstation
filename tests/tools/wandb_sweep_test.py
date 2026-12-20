@@ -361,6 +361,30 @@ def test_submit_kubernetes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert env["SWEEP_TRIAL_CONFIG"]["value"] == config
     assert env["WANDB_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "wandb"
 
+    # the output of the trial is also appended to the cluster's log
+    assert script.rstrip().endswith(f") 2>&1 | tee -a {cluster['log']}")
+
+
+def test_logged_command_keeps_the_output_and_the_failure(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    log = tmp_path / "logs" / "err.log"
+    command = wandb_sweep._get_logged_command("set -e\necho out\necho err >&2\nfalse\necho never\n", str(log))
+
+    # subprocess.run is only monkeypatched by other tests, this one runs bash
+    env = {**os.environ, "WANDB_RUN_ID": "run1"}
+    for _ in range(2):
+        result = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True)
+
+        # the job fails with the trial, the output is still printed
+        assert result.returncode != 0
+        assert "out" in result.stdout and "err" in result.stdout
+
+    # every run is appended, with a header, stdout and stderr, until the failure
+    lines = log.read_text().splitlines()
+    assert len(lines) == 6
+    assert lines[0].startswith("=== ") and "trial run1 on" in lines[0]
+    assert lines[1:3] == ["out", "err"] and lines[3:6][1:] == ["out", "err"]
+    assert "never" not in log.read_text()
+
 
 def test_submit_kubernetes_full_job(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """the whole job sent to kubectl, from a template like scripts/national-compute/interactive.yml"""
@@ -533,6 +557,7 @@ def test_main_creates_a_sweep_and_runs_the_trials(
 
     monkeypatch.setattr(wandb_sweep, "wandb", SimpleNamespace(sweep=sweep), raising=False)
     monkeypatch.setenv("WANDB_API_KEY", "key")
+    monkeypatch.setenv("WANDB_BASE_URL", "https://wandb.example.com")
 
     trials = [("run1", {"optimizer_args.config.lr": 0.001}), ("run2", {"optimizer_args.config.lr": 0.002})]
     next_trials = trials + [(None, {})]
@@ -561,7 +586,15 @@ def test_main_creates_a_sweep_and_runs_the_trials(
     assert [launch[0] for launch in launches] == [cluster, cluster]
 
     for (run_id, params), (_, launched, env) in zip(trials, launches):
-        assert env == {"WANDB_RUN_ID": run_id, "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": "sweep1"}
+        # the trial looks the sweep up in the entity and project of the config, on the server of the sweep
+        assert env == {
+            "WANDB_RUN_ID": run_id,
+            "WANDB_RESUME": "allow",
+            "WANDB_SWEEP_ID": "sweep1",
+            "WANDB_PROJECT": "sweep-project",
+            "WANDB_ENTITY": "sweep-entity",
+            "WANDB_BASE_URL": "https://wandb.example.com",
+        }
 
         trial_path = output_dir / f"{run_id}.yml"
         trial_config = wandb_sweep._get_trial_config(_base_config_yaml(), run_id, params)

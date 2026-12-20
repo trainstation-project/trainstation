@@ -6,6 +6,7 @@ run a W&B sweep, one training job per trial:
     local       one after another on this node
     slurm       one sbatch of the cluster's job_script per trial, over ssh in the cluster's checkout
     kubernetes  one copy of the cluster's job per trial, which clones this commit and trains
+                (with a `log`, the output of every trial is also appended to it)
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
 optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Pass --sweep_id to add trials to an
@@ -64,6 +65,15 @@ export TRITON_PRINT_AUTOTUNING=1
 torchrun --nproc_per_node={num_gpus} -m trainstation.train --config sweep-trial.yml
 """
 
+# with a `log` in the cluster, the output of a trial is also appended to it, so an error is kept after its pod is
+# deleted: the pipe makes tee write every line before the job exits, and the job fails with the trial (pipefail)
+_LOGGED_COMMAND = """set -uo pipefail
+mkdir -p "$(dirname {log})"
+(
+echo "=== $(date -u +%FT%TZ) trial ${{WANDB_RUN_ID:-}} on $(hostname) ==="
+{command}) 2>&1 | tee -a {log}
+"""
+
 
 class _JobDumper(yaml.SafeDumper):
     """writes the multi-line strings of a job (the startup script and the trial config) as | blocks, so the job
@@ -78,8 +88,14 @@ def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
 _JobDumper.add_representer(str, _represent_str)
 
 
+def _get_base_url() -> str:
+    """the W&B server of the sweep, its trials log to it too"""
+
+    return os.environ.get("WANDB_BASE_URL", "https://api.wandb.ai")
+
+
 def _graphql(api_key: str, query: str, variables: dict) -> dict:
-    base_url = os.environ.get("WANDB_BASE_URL", "https://api.wandb.ai")
+    base_url = _get_base_url()
     response = requests.post(
         f"{base_url}/graphql", auth=("api", api_key), json={"query": query, "variables": variables}, timeout=30
     )
@@ -265,6 +281,12 @@ def _submit_slurm(config: str, env: dict, run_id: str, args: argparse.Namespace,
     )
 
 
+def _get_logged_command(command: str, log: str) -> str:
+    """the command, with its output (stdout, stderr and the commands of `set -x`) also appended to `log`"""
+
+    return _LOGGED_COMMAND.format(command=command, log=shlex.quote(log))
+
+
 def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster: dict) -> None:
     with open(os.path.join(_REPO_ROOT, cluster["job"])) as f:
         job = yaml.safe_load(f)
@@ -275,7 +297,11 @@ def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster
     # every GPU of the job, like amd.com/gpu or nvidia.com/gpu
     (num_gpus,) = [value for key, value in container["resources"]["limits"].items() if key.endswith("/gpu")]
 
-    container["args"] = [_KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus)]
+    command = _KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus)
+    if "log" in cluster:
+        command = _get_logged_command(command, cluster["log"])
+
+    container["args"] = [command]
     container.pop("stdin", None)
     container.pop("tty", None)
     container["env"] = [{"name": key, "value": value} for key, value in env.items()] + [
@@ -373,8 +399,17 @@ def main() -> None:
         with open(config_path, "w") as f:
             f.write(config)
 
-        # the tracking rank attaches to the run the sweep server created
-        env = {"WANDB_RUN_ID": run_id, "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": sweep_id}
+        # the tracking rank attaches to the run the sweep server created, wandb.init ignores the entity and project
+        # of the config in a sweep (it looks the sweep up in the default entity of the API key), so they are given
+        env = {
+            "WANDB_RUN_ID": run_id,
+            "WANDB_RESUME": "allow",
+            "WANDB_SWEEP_ID": sweep_id,
+            "WANDB_PROJECT": project,
+            "WANDB_BASE_URL": _get_base_url(),
+        }
+        if entity is not None:
+            env["WANDB_ENTITY"] = entity
 
         if cluster["type"] == "local":
             _run_local(config_path, env, args)
