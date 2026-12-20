@@ -12,3 +12,5 @@ coreweave:
 national-compute:
   type: kubernetes
   job: scripts/national-compute/interactive.yml
+  # the output of every trial is appended here, it stays after the pod of a failed trial is deleted
+  log: /mnt/shared/mayank/err.log
