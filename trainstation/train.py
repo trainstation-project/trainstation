@@ -17,7 +17,7 @@ from trainstation.checkpointing import (
 )
 from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
-from trainstation.data import MegatronDataLoader, get_next_batch, get_pretraining_dataloaders
+from trainstation.data import MegatronDataLoader, get_eval_groups, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
 from trainstation.graph_capture import graph_capture_teardown, wrap_with_graph_capture
 from trainstation.kernels import Kernel, enable_kernels, is_kernel_allowed
@@ -155,7 +155,7 @@ def track_val_metrics(
     global_step_in_tokens: int,
     experiments_tracker: ExperimentsTracker,
     metrics_tracker: MetricsTrackingDict,
-    group_name: str,
+    group_name: str | None,
     context: str = "val",
 ) -> None:
     """tracks metrics like validation loss
@@ -165,14 +165,15 @@ def track_val_metrics(
         global_step_in_tokens (int): global step during training in number of tokens
         experiments_tracker (ExperimentsTracker): experiments tracker
         metrics_tracker (MetricsTrackingDict): metrics tracker
-        group_name (str): name of the validation / test dataset
+        group_name (str | None): name of the validation / test dataset, None for all of them
         context (str): context
     """
 
     # same colors as torchtitan's validation logs
     color = get_color()
 
-    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}, group_name = {group_name}"
+    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}"
+    message += f", group_name = {'all' if group_name is None else group_name}"
 
     for key in metrics_tracker:
         if key == "tokens":
@@ -182,14 +183,31 @@ def track_val_metrics(
 
     log_rank_0(logging.INFO, message + color.reset)
 
-    message = {f"{group_name}-{key}": metrics_tracker[key] for key in metrics_tracker}
+    message = {key if group_name is None else f"{group_name}-{key}": metrics_tracker[key] for key in metrics_tracker}
     experiments_tracker.track(message, step=global_step, context=context)
+
+
+def _get_val_metrics(
+    totals: torch.Tensor, global_step_in_tokens: int, track_bits_per_byte: bool
+) -> MetricsTrackingDict:
+    """the metrics of the summed loss, number of tokens and number of bytes of an evaluation"""
+
+    # normalized by the number of tokens, like the training loss
+    loss = totals[0] / totals[1]
+    metrics_tracker = MetricsTrackingDict(
+        {"loss": loss, "perplexity": torch.exp(loss), "tokens": global_step_in_tokens}
+    )
+
+    if track_bits_per_byte:
+        metrics_tracker["bits-per-byte"] = get_bits_per_byte(totals[0], totals[2])
+
+    return metrics_tracker
 
 
 @torch.no_grad()
 def evaluate(
     val_dataloaders: list[MegatronDataLoader],
-    group_names: list[str],
+    groups: list[tuple[str, list[str]]],
     model_container: ModelContainer,
     global_step: int,
     global_step_in_tokens: int,
@@ -198,11 +216,13 @@ def evaluate(
     torch_compile: bool,
     token_byte_lengths: torch.Tensor | None = None,
 ) -> None:
-    """main validation loop for the program, every dataset is read entirely
+    """main validation loop for the program, every dataset is read entirely, the loss is tracked for every dataset of
+    a dataloader (when it has several), for every dataloader and for all of them (when there are several), each
+    normalized by its number of tokens
 
     Args:
-        val_dataloaders (list[MegatronDataLoader]): a dataloader per validation (or test) dataset
-        group_names (list[str]): names of the datasets
+        val_dataloaders (list[MegatronDataLoader]): a dataloader per validation (or test) group of datasets
+        groups (list[tuple[str, list[str]]]): name and Megatron prefixes of every dataloader (`get_eval_groups`)
         model_container (ModelContainer): container of models
         global_step (int): global step during training
         global_step_in_tokens (int): global step during training in number of tokens
@@ -218,54 +238,78 @@ def evaluate(
     assert len(model_container) == 1
     model = model_container[0]
 
-    for group_name, val_dataloader in zip(group_names, val_dataloaders):
+    track_kwargs = dict(
+        global_step=global_step,
+        global_step_in_tokens=global_step_in_tokens,
+        experiments_tracker=experiments_tracker,
+        context=context,
+    )
+
+    get_metrics = partial(
+        _get_val_metrics,
+        global_step_in_tokens=global_step_in_tokens,
+        track_bits_per_byte=token_byte_lengths is not None,
+    )
+
+    # the totals of all the dataloaders
+    all_totals = torch.zeros(3, dtype=torch.float64)
+    num_evaluated = 0
+
+    for (group_name, prefixes), val_dataloader in zip(groups, val_dataloaders):
         if val_dataloader is None:
             continue
 
         val_dataloader.reset()
 
-        # the summed loss, number of tokens and number of bytes, in fp64 to sum a whole dataset exactly
-        totals = torch.zeros(3, dtype=torch.float64, device=Accelerator.get_current_device())
+        # the summed loss, number of tokens and number of bytes of every dataset, in fp64 to sum a whole dataset exactly
+        totals = torch.zeros(len(prefixes), 3, dtype=torch.float64, device=Accelerator.get_current_device())
         for batch in val_dataloader:
             input_ids, labels = get_input_ids_and_labels(batch)
             # the padding of the last partial batch (so every rank runs the same batches) isn't counted
             labels = labels.masked_fill(batch["is_padding"].to(labels.device).unsqueeze(-1), IGNORE_INDEX)
+            hidden_states = model(input_ids, compute_logits=False).last_hidden_state
 
-            loss = get_autoregressive_language_modeling_loss(
-                model(input_ids, compute_logits=False).last_hidden_state,
-                model.get_lm_head_weight(),
-                labels,
-                torch_compile=torch_compile,
-            )
+            # a batch can span several datasets (`ConcatDataset` reads them one after the other), the loss of each is
+            # computed on its samples (the dataset ids are on the CPU, so this doesn't synchronize)
+            dataset_ids = batch["dataset_id"]
+            for dataset_id in dataset_ids.unique().tolist():
+                # copies from CPU to GPU
+                is_other_dataset = (dataset_ids != dataset_id).to(labels.device).unsqueeze(-1)
+                dataset_labels = labels.masked_fill(is_other_dataset, IGNORE_INDEX)
 
-            num_tokens = (labels != IGNORE_INDEX).sum()
+                loss = get_autoregressive_language_modeling_loss(
+                    hidden_states, model.get_lm_head_weight(), dataset_labels, torch_compile=torch_compile
+                )
 
-            if token_byte_lengths is None:
-                num_bytes = num_tokens.new_zeros(())
-            else:
-                num_bytes = get_num_bytes(labels, token_byte_lengths)
+                num_tokens = (dataset_labels != IGNORE_INDEX).sum()
 
-            totals += torch.stack([loss.double(), num_tokens.double(), num_bytes.double()])
+                if token_byte_lengths is None:
+                    num_bytes = num_tokens.new_zeros(())
+                else:
+                    num_bytes = get_num_bytes(dataset_labels, token_byte_lengths)
 
-        totals = MetricsTrackingDict({"totals": totals}).all_reduce(average=False)["totals"]
+                totals[dataset_id] += torch.stack([loss.double(), num_tokens.double(), num_bytes.double()])
 
-        # normalized by the global number of tokens, like the training loss
-        loss = totals[0] / totals[1]
-        metrics_tracker = MetricsTrackingDict(
-            {"loss": loss, "perplexity": torch.exp(loss), "tokens": global_step_in_tokens}
-        )
+        # summed across the ranks, the metrics are computed on the CPU
+        totals = MetricsTrackingDict({"totals": totals}).all_reduce(average=False)["totals"].cpu()
 
-        if token_byte_lengths is not None:
-            metrics_tracker["bits-per-byte"] = get_bits_per_byte(totals[0], totals[2])
+        if len(prefixes) > 1:
+            # every dataset of the dataloader
+            for prefix, dataset_totals in zip(prefixes, totals):
+                track_val_metrics(
+                    metrics_tracker=get_metrics(dataset_totals),
+                    group_name=f"{group_name}/{os.path.basename(prefix)}",
+                    **track_kwargs,
+                )
 
-        track_val_metrics(
-            global_step=global_step,
-            global_step_in_tokens=global_step_in_tokens,
-            experiments_tracker=experiments_tracker,
-            metrics_tracker=metrics_tracker,
-            group_name=group_name,
-            context=context,
-        )
+        group_totals = totals.sum(dim=0)
+        track_val_metrics(metrics_tracker=get_metrics(group_totals), group_name=group_name, **track_kwargs)
+
+        all_totals += group_totals
+        num_evaluated += 1
+
+    if num_evaluated > 1:
+        track_val_metrics(metrics_tracker=get_metrics(all_totals), group_name=None, **track_kwargs)
 
     model_container.train()
 
@@ -312,9 +356,9 @@ def train(
     save_interval = args.save_args.save_interval
     track_model_statistics = args.logging_args.track_model_statistics
 
-    # the datasets are named by their prefix in the metrics
-    val_group_names = [os.path.basename(path) for path in args.dataset.val_data_path]
-    test_group_names = [os.path.basename(path) for path in args.dataset.test_data_path]
+    # the name and the datasets of every evaluation dataloader
+    val_groups = get_eval_groups(args.dataset.val_data_path)
+    test_groups = get_eval_groups(args.dataset.test_data_path)
 
     model_container.train()
 
@@ -338,7 +382,7 @@ def train(
     if eval_during_training:
         evaluate(
             val_dataloaders=val_dataloaders,
-            group_names=val_group_names,
+            groups=val_groups,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
             context="val",
@@ -488,7 +532,7 @@ def train(
         if eval_during_training and (global_step % eval_interval == 0 or global_step == num_training_steps):
             evaluate(
                 val_dataloaders=val_dataloaders,
-                group_names=val_group_names,
+                groups=val_groups,
                 global_step=global_step,
                 global_step_in_tokens=global_step_in_tokens,
                 context="val",
@@ -525,7 +569,7 @@ def train(
     if eval_during_training and not stopped_by_killswitch:
         evaluate(
             val_dataloaders=test_dataloaders,
-            group_names=test_group_names,
+            groups=test_groups,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
             context="test",

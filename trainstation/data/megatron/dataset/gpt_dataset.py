@@ -45,7 +45,9 @@ class GPTDataset(torch.utils.data.Dataset):
         if num_samples is None:
             num_samples = int(np.sum(indexed_dataset.sequence_lengths[indexed_indices]) - 1) // sequence_length
 
-        assert num_samples > 0
+        assert (
+            num_samples > 0
+        ), f"{indexed_dataset.path_prefix} has no sample, it has fewer tokens than a sequence ({sequence_length} + 1)"
 
         self.indexed_dataset = indexed_dataset
         self.indexed_indices = indexed_indices

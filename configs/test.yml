@@ -3,8 +3,17 @@ dataset:
   # a list of Megatron prefixes (the .bin and .idx files), or of weights and prefixes to blend several datasets
   train_data_path:
     - a_text
+  # every evaluation dataloader is `name: [Megatron prefixes]` (the loss is tracked for every dataset, every dataloader
+  # and all of them)
   val_data_path:
-    - a_text
+    - dolma_100_programing_languages:
+      - data-merged/dolma_100_programing_languages/00_text
+      - data-merged/dolma_100_programing_languages/01_markdown
+    - dolma-v1_5:
+      - data-merged/dolma-v1_5/books
+      - data-merged/dolma-v1_5/common-crawl
+    - c4_en:
+      - data-merged/c4_en
   sequence_length: 4096
 
 model_args:

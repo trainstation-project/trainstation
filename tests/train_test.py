@@ -34,8 +34,8 @@ def _training_config(tmp_path, **training_parameters) -> dict:
         "lr_scheduler_args": {"num_warmup_steps": 2, "lr_decay_style": "cosine"},
         "dataset": {
             "train_data_path": [f"{tmp_path}/dataset"],
-            "val_data_path": [f"{tmp_path}/dataset"],
-            "test_data_path": [f"{tmp_path}/dataset"],
+            "val_data_path": [{"dataset": [f"{tmp_path}/dataset"]}],
+            "test_data_path": [{"dataset": [f"{tmp_path}/dataset"]}],
             "sequence_length": 8,
             "data_cache_path": f"{tmp_path}/cache",
             "num_workers": 0,
@@ -122,6 +122,28 @@ def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
     # the throughput is logged with every training loss (MFU and memory need a known accelerator, not the CPU)
     assert len(re.findall(r"tps = [\d,]+, model_tflops = [\d,.]+, hardware_tflops = [\d,.]+", output)) == 4
     assert len(re.findall(r"step_time \(sec\) = [\d.]+", output)) == 4
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_pretraining_tracks_the_eval_loss_per_dataloader_and_for_all(tmp_path) -> None:
+    _build_dataset(f"{tmp_path}/other", num_documents=101)
+
+    config = _training_config(tmp_path)
+    # a dataloader of two datasets and a dataloader of one
+    config["dataset"]["val_data_path"] = [
+        {"both": [f"{tmp_path}/dataset", f"{tmp_path}/other"]},
+        {"dataset": [f"{tmp_path}/dataset"]},
+    ]
+    output = _run_pretraining(tmp_path, nproc=2, config=config)
+
+    # validated before training, every 20 steps and at the end: once for every dataset of a dataloader of several,
+    # every dataloader and all of them
+    for group_name in ["both/dataset", "both/other", "both", "dataset", "all"]:
+        assert len(re.findall(rf"group_name = {group_name}, .*val-loss = [\d.]+", output)) == 3, group_name
+
+    # the test datasets are a single dataloader, without the loss of all the dataloaders
+    assert len(re.findall(r"group_name = dataset, .*test-loss = [\d.]+", output)) == 1
+    assert "group_name = all, test-loss" not in output
 
 
 _DISTRIBUTED_VARIANTS = {
