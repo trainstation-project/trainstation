@@ -6,6 +6,15 @@
     - class_name: LayerNorm
       parameter_names:
         - weight
+    - class_name: RMSNorm
+      parameter_names:
+        - weight
+    - class_name: PNorm
+      parameter_names:
+        - weight
+    - class_name: MoE
+      parameter_names:
+        - router.weight
   patterns:
     - "*.bias"
   params_group_kwargs:

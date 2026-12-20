@@ -145,16 +145,16 @@ logging_args:
   log_interval: 10
 
 training_parameters:
-  num_training_steps: 25000
-  eval_interval: 50
-  micro_batch_size: 4
+  num_training_steps: 2500
+  eval_interval: 250
+  micro_batch_size: 48
   gradient_accumulation_steps: 1
   eval_during_training: false
 
 optimizer_args:
   param_groups: configs/param-groups/normal.yml
   config:
-    type: AdamW
+    type: AdamHyperball
     lr: 0.01
     weight_decay: 0.1
     betas:
