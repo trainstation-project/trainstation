@@ -49,7 +49,6 @@ model_args:
           head_dim: 128
           attention_multiplier_method: 1 / head_dim
           exclusive_self_attention: true
-          use_rope: false
         mlp_block_norm: *norm
         mlp_block:
           type: MLP
@@ -150,7 +149,10 @@ model_args:
       - *moe_block
       - *moe_block
     norm: *norm
-    max_position_embeddings: 4096
+    position_embedding:
+      type: RoPE
+      max_position_embeddings: 4096
+      base: 1000000
   efficient_initialization: true
 
 save_args:

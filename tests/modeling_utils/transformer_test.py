@@ -14,16 +14,19 @@ from trainstation.modeling_utils import (
     Dropout,
     Embedding,
     Experts,
+    LearnedPositionEmbedding,
     Linear,
     LMHead,
     MoE,
     NormalInit,
     PositionInfo,
     RMSNorm,
+    RoPE,
     SiLU,
     SoftmaxAttention,
     Transformer,
     TransformerBlock,
+    YaRNScaledRoPE,
     get_autoregressive_language_modeling_loss,
 )
 
@@ -92,7 +95,7 @@ def _transformer_config(block: TransformerBlock.Config | None = None, **kwargs) 
             # a single block config shared by every layer
             "blocks": [block] * _NUM_LAYERS,
             "norm": RMSNorm.Config(normalized_shape=_HIDDEN_SIZE),
-            "rope_theta": 10000,
+            "position_embedding": RoPE.Config(max_position_embeddings=64, base=10000),
             **kwargs,
         }
     )
@@ -188,8 +191,7 @@ def test_transformer_generation_matches_full_sequence(position_embedding: bool) 
         # learned absolute positions instead of RoPE
         kwargs = dict(
             block=_block_config(use_rope=False),
-            position_embedding=Embedding.Config(num_embeddings=16, embedding_dim=_HIDDEN_SIZE),
-            rope_theta=None,
+            position_embedding=LearnedPositionEmbedding.Config(max_position_embeddings=16, embedding_dim=_HIDDEN_SIZE),
         )
 
     transformer = _get_transformer(**kwargs)
@@ -279,13 +281,26 @@ def test_transformer_from_yaml() -> None:
         embedding={"num_embeddings": _VOCAB_SIZE, "embedding_dim": _HIDDEN_SIZE},
         blocks=[block, {**block, "mlp_block": gelu_mlp_block}],
         norm=norm,
-        rope_theta=10000,
-        rope_scaling={"factor": 2, "original_max_position_embeddings": 64},
+        position_embedding={
+            "type": "YaRNScaledRoPE",
+            "max_position_embeddings": 128,
+            "base": 10000,
+            "scale": 2,
+            "original_max_position_embeddings": 64,
+            "extrapolation_factor": 1,
+            "attn_factor": 1,
+            "beta_fast": 32,
+            "beta_slow": 1,
+        },
     )
 
     assert Transformer.Config(**config.model_dump()) == config
 
     transformer = config()
+    # the `type` key picked YaRN, its head_dim is inferred from the attentions (and not dumped)
+    assert type(transformer.rope) is YaRNScaledRoPE
+    assert transformer.rope.head_dim == 4
+    assert "head_dim" not in config.model_dump()["position_embedding"]
     assert type(transformer.blocks[0].mlp_block.activation) is GLU
     assert type(transformer.blocks[1].mlp_block.activation) is GELU
     assert transformer(torch.randint(0, _VOCAB_SIZE, (1, 5))).logits.size() == (1, 5, _VOCAB_SIZE)
@@ -298,11 +313,24 @@ def test_transformer_from_yaml() -> None:
         ({"embedding": Embedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=8)}, "block 0"),
         ({"lm_head": LMHead.Config(num_embeddings=8, embedding_dim=_HIDDEN_SIZE)}, "vocabulary"),
         (
-            {"position_embedding": Embedding.Config(num_embeddings=16, embedding_dim=8)},
-            "position_embedding",
+            {
+                "block": _block_config(use_rope=False),
+                "position_embedding": LearnedPositionEmbedding.Config(max_position_embeddings=16, embedding_dim=8),
+            },
+            "position_embedding should be of the embedding size",
         ),
-        ({"rope_theta": None}, "rope_theta"),
-        ({"rope_scaling": {"factor": 2}}, "rope_scaling"),
+        ({"position_embedding": None}, "should be RoPE since an attention uses RoPE"),
+        (
+            {
+                "position_embedding": LearnedPositionEmbedding.Config(
+                    max_position_embeddings=16, embedding_dim=_HIDDEN_SIZE
+                )
+            },
+            "should be RoPE since an attention uses RoPE",
+        ),
+        ({"block": _block_config(use_rope=False)}, "no attention uses RoPE"),
+        # a base config builds nothing, the data names the position embedding
+        ({"position_embedding": {"max_position_embeddings": 16}}, "`type` is needed"),
         ({"blocks": []}, "needs a block"),
     ],
 )

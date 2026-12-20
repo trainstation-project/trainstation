@@ -3,23 +3,29 @@ from __future__ import annotations
 import math
 
 import torch
+from pydantic import PrivateAttr
 
-from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
+from trainstation.modeling_utils.position_embedding.base import PositionEmbedding
 
 
 class RoPE(BaseModule):
-    class Config(BuildableArgs):
-        head_dim: int
-        max_position_embeddings: int
-        base: int
+    """rotary position embedding of the attentions using RoPE, the cos / sin are computed once for all of them"""
+
+    class Config(PositionEmbedding.Config):
+        # theta of the rotation frequencies
+        base: float
+        # the rotated dimensions, the head_dim of the attentions using RoPE (inferred by the Transformer)
+        _head_dim: int | None = PrivateAttr(None)
 
     def __init__(self, config: Config) -> RoPE:
         super().__init__()
 
+        assert config._head_dim is not None, "the head_dim of RoPE is inferred, build it with `with_inferred`"
+
         self.config = config
-        self.head_dim = config.head_dim
+        self.head_dim = config._head_dim
         self.max_position_embeddings = config.max_position_embeddings
         self.base = config.base
         self.mscale = self._get_mscale()
@@ -70,12 +76,12 @@ class RoPE(BaseModule):
 
 class YaRNScaledRoPE(RoPE):
     class Config(RoPE.Config):
-        scale: float = 1
-        original_max_position_embeddings: int = 2048
-        extrapolation_factor: float = 1
-        attn_factor: float = 1
-        beta_fast: int = 32
-        beta_slow: int = 1
+        scale: float
+        original_max_position_embeddings: int
+        extrapolation_factor: float
+        attn_factor: float
+        beta_fast: int
+        beta_slow: int
 
     def _get_mscale(self) -> float:
         # Get n-d magnitude scaling corrected for interpolation
@@ -132,15 +138,13 @@ def _rotate_half(x: torch.Tensor) -> torch.Tensor:
 
 
 # Inverse dim formula to find dim based on number of rotations
-def _yarn_find_correction_dim(
-    num_rotations: int, dim: int, base: int = 10000, max_position_embeddings: int = 2048
-) -> float:
+def _yarn_find_correction_dim(num_rotations: int, dim: int, base: int, max_position_embeddings: int) -> float:
     return (dim * math.log(max_position_embeddings / (num_rotations * 2 * math.pi))) / (2 * math.log(base))
 
 
 # Find dim range bounds based on rotations
 def _yarn_find_correction_range(
-    low_rot: int, high_rot: int, dim: int, base: int = 10000, max_position_embeddings: int = 2048
+    low_rot: int, high_rot: int, dim: int, base: int, max_position_embeddings: int
 ) -> tuple[int, int]:
     low = math.floor(_yarn_find_correction_dim(low_rot, dim, base, max_position_embeddings))
     high = math.ceil(_yarn_find_correction_dim(high_rot, dim, base, max_position_embeddings))
@@ -156,7 +160,7 @@ def _yarn_linear_ramp_mask(min: float, max: float, dim: int) -> torch.Tensor:
     return ramp_func
 
 
-def _yarn_get_mscale(scale: float = 1) -> float:
+def _yarn_get_mscale(scale: float) -> float:
     if scale <= 1:
         return 1.0
     return 0.1 * math.log(scale) + 1.0

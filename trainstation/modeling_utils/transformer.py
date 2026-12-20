@@ -20,7 +20,12 @@ from trainstation.modeling_utils.linear import get_linear_flops
 from trainstation.modeling_utils.lm_head import LMHead
 from trainstation.modeling_utils.mlp_blocks import MLP, MoE
 from trainstation.modeling_utils.normalization import Normalization
-from trainstation.modeling_utils.position_embedding import PositionInfo, RoPE, YaRNScaledRoPE
+from trainstation.modeling_utils.position_embedding import (
+    LearnedPositionEmbedding,
+    PositionEmbedding,
+    PositionInfo,
+    RoPE,
+)
 from trainstation.modeling_utils.sequence_mixer_blocks import SoftmaxAttention
 
 
@@ -140,8 +145,9 @@ class Transformer(BaseModule):
     class Config(BuildableArgs):
         # token embedding
         embedding: Embedding.Config
-        # learned absolute position embedding, None to have none (with RoPE in the attention for example)
-        position_embedding: Embedding.Config | None = None
+        # the `type` key picks a learned absolute position embedding (added to the token embedding) or RoPE (of the
+        # attentions using RoPE), None for no position embedding
+        position_embedding: PositionEmbedding.Config | None = None
         embedding_dropout: Dropout.Config = Dropout.Config()
         # multiplier of the embedding output
         m_emb: float | None = None
@@ -152,12 +158,6 @@ class Transformer(BaseModule):
         lm_head: LMHead.Config | None = None
         # the logits are divided by `m_width`
         m_width: float | None = None
-        # positions the RoPE cos / sin are precomputed for, longer sequences grow the cache
-        max_position_embeddings: int = 4096
-        # needed when an attention uses RoPE
-        rope_theta: float | None = None
-        # YaRN scaling of RoPE: `factor` and `original_max_position_embeddings`
-        rope_scaling: dict | None = None
 
         def model_post_init(self, __context: Any) -> None:
             vocab_size = self.embedding.num_embeddings
@@ -170,7 +170,7 @@ class Transformer(BaseModule):
 
             assert self.norm.normalized_shape == hidden_size, "norm should be of the embedding size"
 
-            if self.position_embedding is not None:
+            if isinstance(self.position_embedding, LearnedPositionEmbedding.Config):
                 assert (
                     self.position_embedding.embedding_dim == hidden_size
                 ), "position_embedding should be of the embedding size"
@@ -182,14 +182,14 @@ class Transformer(BaseModule):
             rope_head_dims = {block.sequence_mixer.head_dim for block in self.blocks if block.sequence_mixer.use_rope}
 
             if len(rope_head_dims) > 0:
-                assert self.rope_theta is not None, "rope_theta is needed since an attention uses RoPE"
+                assert isinstance(
+                    self.position_embedding, RoPE.Config
+                ), "the position_embedding should be RoPE since an attention uses RoPE"
                 assert len(rope_head_dims) == 1, "every attention using RoPE should have the same head_dim"
-
-            if self.rope_scaling is not None:
-                assert set(self.rope_scaling) == {
-                    "factor",
-                    "original_max_position_embeddings",
-                }, "rope_scaling should have `factor` and `original_max_position_embeddings`"
+            else:
+                assert not isinstance(
+                    self.position_embedding, RoPE.Config
+                ), "the position_embedding is RoPE but no attention uses RoPE"
 
         def resolve(self, context: InitContext) -> Transformer.Config:
             return self.model_copy(
@@ -234,7 +234,7 @@ class Transformer(BaseModule):
         config = config.resolve(InitContext(num_layers=len(config.blocks), m_width=config.m_width))
 
         self.embedding = config.embedding()
-        if config.position_embedding is not None:
+        if isinstance(config.position_embedding, LearnedPositionEmbedding.Config):
             self.position_embedding = config.position_embedding()
 
         self.embedding_dropout = config.embedding_dropout()
@@ -245,20 +245,9 @@ class Transformer(BaseModule):
         if config.lm_head is not None:
             self.lm_head = config.lm_head()
 
-        rope_dim = config.get_rope_dim()
-        if rope_dim is not None:
-            if config.rope_scaling is None:
-                self.rope = RoPE.Config(
-                    head_dim=rope_dim, max_position_embeddings=config.max_position_embeddings, base=config.rope_theta
-                )()
-            else:
-                self.rope = YaRNScaledRoPE.Config(
-                    head_dim=rope_dim,
-                    max_position_embeddings=config.max_position_embeddings,
-                    base=config.rope_theta,
-                    scale=config.rope_scaling["factor"],
-                    original_max_position_embeddings=config.rope_scaling["original_max_position_embeddings"],
-                )()
+        if isinstance(config.position_embedding, RoPE.Config):
+            # computes the cos / sin of every attention using RoPE, they rotate the head_dim
+            self.rope = config.position_embedding.with_inferred(head_dim=config.get_rope_dim())()
 
     def forward(
         self,
@@ -301,7 +290,7 @@ class Transformer(BaseModule):
 
         x = self.embedding(input_ids)
 
-        if self.config.position_embedding is not None:
+        if hasattr(self, "position_embedding"):
             x = x + self.position_embedding(position_info.position_ids)
 
         x = self.embedding_dropout(x)

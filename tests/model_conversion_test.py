@@ -72,8 +72,7 @@ def _config(
         "norm": norm,
         "lm_head": None if tied else embedding,
         "m_width": m_width,
-        "max_position_embeddings": 64,
-        "rope_theta": 10000,
+        "position_embedding": {"type": "RoPE", "max_position_embeddings": 64, "base": 10000},
     }
 
 

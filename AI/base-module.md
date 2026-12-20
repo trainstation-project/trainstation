@@ -19,7 +19,7 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
    `from trainstation.modeling_utils import BaseModule`.
 4. **Every module has a nested `Config`.** It defines `class Config(BuildableArgs)` (or a subclass of a shared
    base config like `Normalization.Config` or `Activation.Config`, so a `type` key can pick it), even a module
-   with few settings (`RoPE.Config(head_dim=..., max_position_embeddings=..., base=...)`).
+   with few settings (`RoPE.Config(max_position_embeddings=..., base=...)`).
 5. **`__init__` takes only the config.** The signature is `def __init__(self, config: Config)`, with no other
    arguments. It stores `self.config = config`; when the torch class's `__init__` calls `reset_parameters` (which
    reads the config, like `nn.Linear`), set it before `super().__init__(...)`.
@@ -40,8 +40,9 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
    applied.
 8. **Build by calling the config.** Construct modules as `Component.Config(...)()`, children included
    (`self.up_projection = config.up_projection()`), never `Component(config=...)` or `config(some_value=...)`.
-   A config the parent fills in entirely from its own settings (`RoPE.Config` from the transformer's
-   `rope_theta`) is built inside the parent and isn't a field of the parent's config.
+   A config the parent fills in entirely from its own settings is built inside the parent and isn't a field of
+   the parent's config; a config with settings of its own is a field, its inferred values set by the parent
+   (`RoPE.Config` is the transformer's `position_embedding`, its `head_dim` is inferred from the attentions).
 9. **Unique class names.** Configs are registered by the class name for the `type` key, so two modules can't
    share a name.
 
