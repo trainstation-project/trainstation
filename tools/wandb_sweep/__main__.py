@@ -1,11 +1,11 @@
 """
 run a W&B sweep, one training job per trial:
-    python scripts/wandb-sweep.py --cluster local --config configs/test.yml --sweep configs/sweep/lr.yml --count 8
+    python -m tools.wandb_sweep --cluster coreweave --config configs/test.yml --sweep configs/sweep/lr.yml --count 8
 
---cluster picks where the trials train:
+--cluster names a cluster of tools/wandb_sweep/clusters.yml, its type picks how the trials train:
     local       one after another on this node
-    slurm       one sbatch of scripts/slurm/train-job.sh per trial
-    kubernetes  one copy of scripts/national-compute/interactive.yml per trial, which clones this commit and trains
+    slurm       one sbatch of the cluster's job_script per trial
+    kubernetes  one copy of the cluster's job per trial, which clones this commit and trains
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
 optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Pass --sweep_id to add trials to an
@@ -20,15 +20,20 @@ import socket
 import subprocess
 import time
 
-import requests
-import wandb
 import yaml
 
+from trainstation.packages import is_wandb_available
 
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+if is_wandb_available():
+    import requests
+    import wandb
+
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _REPO_URL = "https://github.com/trainstation-project/trainstation.git"
-_SLURM_SCRIPT = os.path.join(_REPO_ROOT, "scripts", "slurm", "train-job.sh")
-_KUBERNETES_JOB = os.path.join(_REPO_ROOT, "scripts", "national-compute", "interactive.yml")
+_CLUSTERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clusters.yml")
+_CLUSTER_TYPES = ["local", "slurm", "kubernetes"]
 
 _REGISTER_AGENT = """
 mutation CreateAgent($input: CreateAgentInput!) {
@@ -129,23 +134,26 @@ def _get_pushed_commit() -> str:
 def _run_local(config_path: str, env: dict, args: argparse.Namespace) -> None:
     command = ["torchrun", f"--nproc_per_node={args.nproc_per_node}", "-m", "trainstation.train"]
     # a failed trial is marked as crashed by wandb, the sweep moves on
-    subprocess.run(command + ["--config", config_path], env=os.environ | env, cwd=_REPO_ROOT)
+    subprocess.run(command + ["--config", os.path.abspath(config_path)], env=os.environ | env, cwd=_REPO_ROOT)
 
 
-def _submit_slurm(config_path: str, env: dict, run_id: str, args: argparse.Namespace) -> None:
+def _submit_slurm(config_path: str, env: dict, run_id: str, args: argparse.Namespace, cluster: dict) -> None:
     exports = ",".join(["ALL"] + [f"{key}={value}" for key, value in env.items()])
     command = ["sbatch", f"--job-name=sweep-{run_id}", f"--nodes={args.num_nodes}", f"--export={exports}"]
-    subprocess.run(command + [_SLURM_SCRIPT, os.path.abspath(config_path)], check=True, cwd=_REPO_ROOT)
+    command += cluster.get("sbatch_args", [])
+    job_script = os.path.join(_REPO_ROOT, cluster["job_script"])
+    subprocess.run(command + [job_script, os.path.abspath(config_path)], check=True, cwd=_REPO_ROOT)
 
 
-def _submit_kubernetes(config: dict, env: dict, run_id: str, commit: str) -> None:
-    with open(_KUBERNETES_JOB) as f:
+def _submit_kubernetes(config: dict, env: dict, run_id: str, commit: str, cluster: dict) -> None:
+    with open(os.path.join(_REPO_ROOT, cluster["job"])) as f:
         job = yaml.safe_load(f)
 
     job["metadata"]["name"] = f"{job['metadata']['name']}-sweep-{run_id}"
 
     container = job["spec"]["template"]["spec"]["containers"][0]
-    num_gpus = container["resources"]["limits"]["amd.com/gpu"]
+    # every GPU of the job, like amd.com/gpu or nvidia.com/gpu
+    (num_gpus,) = [value for key, value in container["resources"]["limits"].items() if key.endswith("/gpu")]
 
     container["args"] = [_KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus)]
     container.pop("stdin", None)
@@ -162,25 +170,41 @@ def _submit_kubernetes(config: dict, env: dict, run_id: str, commit: str) -> Non
     subprocess.run(["kubectl", "apply", "-f", "-"], input=yaml.safe_dump(job), text=True, check=True)
 
 
+def _load_clusters(path: str) -> dict:
+    with open(path) as f:
+        clusters = yaml.safe_load(f)
+
+    for name, cluster in clusters.items():
+        assert cluster["type"] in _CLUSTER_TYPES, f"the type of {name} should be one of {_CLUSTER_TYPES}"
+
+    return clusters
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="run a W&B sweep")
-    parser.add_argument("--cluster", choices=["local", "slurm", "kubernetes"], required=True, help="where to train")
+    parser.add_argument("--cluster", required=True, help="where to train, a cluster of --clusters")
+    parser.add_argument("--clusters", default=_CLUSTERS, help="the clusters and their types")
     parser.add_argument("--config", required=True, help="base training config")
     parser.add_argument("--sweep", default=None, help="sweep config, creates a new sweep")
     parser.add_argument("--sweep_id", default=None, help="adds trials to an existing sweep instead")
     parser.add_argument("--count", type=int, default=1, help="number of trials")
-    parser.add_argument("--nproc_per_node", type=int, default=8, help="GPUs per trial with --cluster local")
-    parser.add_argument("--num_nodes", type=int, default=1, help="nodes per trial with --cluster slurm")
+    parser.add_argument("--nproc_per_node", type=int, default=8, help="GPUs per trial on a local cluster")
+    parser.add_argument("--num_nodes", type=int, default=1, help="nodes per trial on a slurm cluster")
     parser.add_argument("--output_dir", default="sweep-configs", help="where the config of every trial is written")
     args = parser.parse_args()
 
     if (args.sweep is None) == (args.sweep_id is None):
         parser.error("pass exactly one of --sweep and --sweep_id")
 
+    clusters = _load_clusters(args.clusters)
+    if args.cluster not in clusters:
+        parser.error(f"--cluster should be one of {list(clusters)}")
+    cluster = clusters[args.cluster]
+
     api_key = os.environ.get("WANDB_API_KEY") or wandb.Api().api_key
     assert api_key, "log in with `wandb login` or set WANDB_API_KEY"
 
-    commit = _get_pushed_commit() if args.cluster == "kubernetes" else None
+    commit = _get_pushed_commit() if cluster["type"] == "kubernetes" else None
 
     with open(args.config) as f:
         base_config = yaml.safe_load(f)
@@ -212,12 +236,12 @@ def main() -> None:
         # the tracking rank attaches to the run the sweep server created
         env = {"WANDB_RUN_ID": run_id, "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": sweep_id}
 
-        if args.cluster == "local":
+        if cluster["type"] == "local":
             _run_local(config_path, env, args)
-        elif args.cluster == "slurm":
-            _submit_slurm(config_path, env, run_id, args)
+        elif cluster["type"] == "slurm":
+            _submit_slurm(config_path, env, run_id, args, cluster)
         else:
-            _submit_kubernetes(config, env, run_id, commit)
+            _submit_kubernetes(config, env, run_id, commit, cluster)
 
 
 if __name__ == "__main__":

@@ -6,11 +6,11 @@ import torch
 from torch.utils.cpp_extension import is_ninja_available
 
 from tests.train_test import _get_losses, _run_pretraining, _training_config
+from tools.unshard import unshard
 from trainstation.arguments import UnshardingArgs
 from trainstation.checkpointing import load_checkpoint_and_unshard
 from trainstation.model_conversion import export_to_huggingface, load_pretrained
 from trainstation.packages import is_transformers_available
-from trainstation.unshard import unshard
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")

@@ -1,0 +1,12 @@
+local:
+  type: local
+
+coreweave:
+  type: slurm
+  job_script: scripts/slurm/train-job.sh
+  sbatch_args:
+    - --partition=b300
+
+national-compute:
+  type: kubernetes
+  job: scripts/national-compute/interactive.yml
