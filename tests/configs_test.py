@@ -2,8 +2,10 @@ import glob
 import os
 
 import pytest
+import torch.nn as nn
 
 from trainstation.arguments import TrainingArgs, UnshardingArgs
+from trainstation.modeling_utils import normalization
 from trainstation.utils import load_yaml
 
 
@@ -27,3 +29,24 @@ def _collect_configs():
 @pytest.mark.parametrize("config_path,args_class", _collect_configs())
 def test_config_is_valid(config_path: str, args_class: type) -> None:
     args_class(**load_yaml(config_path))
+
+
+def _get_normalization_classes() -> list[type]:
+    return [
+        value
+        for value in vars(normalization).values()
+        if isinstance(value, type)
+        and issubclass(value, nn.Module)
+        and issubclass(getattr(value, "Config", object), normalization.Normalization.Config)
+    ]
+
+
+@pytest.mark.parametrize("path", sorted(glob.glob(os.path.join(_CONFIGS_DIR, "param-groups", "*.yml"))))
+def test_no_weight_decay_covers_every_normalization(path: str) -> None:
+    # module_matches compares the exact class name, every normalization (a subclass too) has to be listed
+    (group,) = [group for group in load_yaml(path) if group["name"] == "no_weight_decay"]
+    class_names = {match["class_name"] for match in group["module_matches"] if "weight" in match["parameter_names"]}
+
+    normalization_classes = {cls.__name__ for cls in _get_normalization_classes()}
+    assert normalization_classes == {"LayerNorm", "RMSNorm", "PNorm"}
+    assert normalization_classes <= class_names

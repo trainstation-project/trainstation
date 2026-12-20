@@ -3,8 +3,15 @@
 #     param_groups: configs/param-groups/mup.yml
 # the model config needs `m_width`
 - name: no_weight_decay
+  # the weights of every normalization (an exact class name, a subclass like PNorm is listed on its own)
   module_matches:
+    - class_name: LayerNorm
+      parameter_names:
+        - weight
     - class_name: RMSNorm
+      parameter_names:
+        - weight
+    - class_name: PNorm
       parameter_names:
         - weight
   patterns:
