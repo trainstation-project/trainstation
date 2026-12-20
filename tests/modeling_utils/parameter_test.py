@@ -45,6 +45,7 @@ def _toy_transformer(mlp_type: str = "MLP", use_rope: bool = True, **kwargs) -> 
             "shared_expert": block["mlp_block"],
             "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
             "num_experts_per_tok": 2,
+            "load_balancer": {"type": "SwitchLossLoadBalancer"},
         }
         config["blocks"] = [block, block]
 

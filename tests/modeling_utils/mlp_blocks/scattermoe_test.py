@@ -12,7 +12,7 @@ from trainstation.constants import MOE_EXPERT_FREQUENCY
 from trainstation.graph_capture import GraphCaptureWrapper, graph_capture_teardown
 from trainstation.kernels import Kernel, enable_kernels
 from trainstation.metrics import get_extra_metrics, reset_extra_metrics
-from trainstation.modeling_utils import GELU, GLU, Experts, Linear, MoE, NormalInit, SiLU
+from trainstation.modeling_utils import GELU, GLU, Experts, Linear, MoE, NormalInit, SiLU, SwitchLossLoadBalancer
 from trainstation.packages import is_triton_available
 
 
@@ -53,6 +53,7 @@ def _moe(
         ),
         activation=GLU.Config(activation=SiLU.Config()) if activation is None else activation,
         num_experts_per_tok=K,
+        load_balancer=SwitchLossLoadBalancer.Config(),
         normalized_topk=normalized_topk,
     ).with_inferred(layer_idx=0)()
 

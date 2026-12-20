@@ -17,6 +17,7 @@ from trainstation.modeling_utils import (
     QBLoadBalancer,
     SiLU,
     SMEBULoadBalancer,
+    SwitchLossLoadBalancer,
 )
 from trainstation.packages import is_sonicmoe_available
 
@@ -27,7 +28,12 @@ _INTERMEDIATE_SIZE = 6
 _SHARED_INTERMEDIATE_SIZE = 4
 
 
-def _moe_config(bias: bool = False, normalized_topk: bool = True, shared_expert: bool = True) -> dict:
+def _moe_config(
+    bias: bool = False,
+    normalized_topk: bool = True,
+    shared_expert: bool = True,
+    load_balancer: LoadBalancer.Config | None = None,
+) -> dict:
     normal = NormalInit.Config(std=0.1)
 
     return dict(
@@ -59,6 +65,7 @@ def _moe_config(bias: bool = False, normalized_topk: bool = True, shared_expert:
         activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
         normalized_topk=normalized_topk,
+        load_balancer=SwitchLossLoadBalancer.Config() if load_balancer is None else load_balancer,
     )
 
 
@@ -117,7 +124,7 @@ def _aux_loss_free_moe(normalized_topk: bool = True, load_balancer: LoadBalancer
     if load_balancer is None:
         load_balancer = AuxLossFreeLoadBalancer.Config()
 
-    config = MoE.Config(**_moe_config(normalized_topk=normalized_topk), load_balancer=load_balancer)
+    config = MoE.Config(**_moe_config(normalized_topk=normalized_topk, load_balancer=load_balancer))
     return config.with_inferred(layer_idx=3)()
 
 

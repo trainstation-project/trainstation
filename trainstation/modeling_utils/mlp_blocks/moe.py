@@ -123,8 +123,8 @@ class MoE(BaseModule):
         activation: Activation.Config
         num_experts_per_tok: int
         dropout: Dropout.Config = Dropout.Config()
-        # the switch loss by default
-        load_balancer: LoadBalancer.Config = SwitchLossLoadBalancer.Config()
+        # the `type` key picks the load balancing method
+        load_balancer: LoadBalancer.Config
         z_loss_coefficient: float = 0.0001
         normalized_topk: bool = True
         # index of the layer (inferred by the Transformer), names the router metrics

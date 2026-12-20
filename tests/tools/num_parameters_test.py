@@ -26,6 +26,7 @@ def _toy_moe_config() -> dict:
                 "down_projection": {"num_experts": 8, "in_features": 16, "out_features": 16, "bias": False},
                 "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
                 "num_experts_per_tok": 2,
+                "load_balancer": {"type": "SwitchLossLoadBalancer"},
             },
         },
     ]
