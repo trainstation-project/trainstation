@@ -5,7 +5,7 @@ import torch
 import yaml
 
 from tests.helpers import get_toy_transformer_config
-from tools.num_parameters import get_model_config, get_num_parameters_per_component, main
+from tools.num_parameters import get_model_config, get_moe_shapes, get_num_parameters_per_component, main
 from trainstation.utils import load_yaml
 
 
@@ -60,6 +60,31 @@ def test_active_parameters_count_only_the_experts_a_token_goes_through() -> None
     assert sum(total.values()) == sum(param.numel() for param in model.parameters())
 
 
+def test_moe_shapes() -> None:
+    # (num_experts_per_tok, num_experts, hidden_size, intermediate_width): number of MoE blocks
+    assert get_moe_shapes(get_model_config(load_yaml(_CONFIG))) == {(8, 128, 256, 128): 37}
+    # the GLU halves the up projection's 32 outputs
+    assert get_moe_shapes(get_model_config(_toy_moe_config())) == {(2, 8, 16, 16): 1}
+
+    dense_config = get_toy_transformer_config(vocab_size=64)
+    assert get_moe_shapes(get_model_config({"model_args": {"pretrained_config": dense_config}})) == {}
+
+
+def test_main_prints_sparsity_and_granularity(capsys: pytest.CaptureFixture) -> None:
+    main(["--config", _CONFIG])
+
+    (moe_line,) = [line for line in capsys.readouterr().out.splitlines() if line.startswith("│ 37 ")]
+    assert moe_line.replace("│", "").split() == ["37", "8/128", "256/128"]
+
+
+def test_main_without_moe_prints_no_moe_table(tmp_path, capsys: pytest.CaptureFixture) -> None:
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(yaml.safe_dump({"model_args": {"pretrained_config": get_toy_transformer_config(64)}}))
+
+    main(["--config", str(config_path)])
+    assert "sparsity" not in capsys.readouterr().out
+
+
 def test_only_transformers_are_supported() -> None:
     config = _toy_moe_config()
     config["model_args"]["pretrained_config"]["model_type"] = "mamba"
@@ -74,12 +99,16 @@ def test_main_prints_the_table(tmp_path, capsys: pytest.CaptureFixture) -> None:
     main(["--config", str(config_path)])
 
     output = capsys.readouterr().out
-    (total_line,) = [line for line in output.splitlines() if line.startswith("total")]
+    (total_line,) = [line for line in output.splitlines() if line.startswith("│ total")]
 
     model_config = get_model_config(_toy_moe_config())
     assert total_line.split() == [
+        "│",
         "total",
+        "│",
         f"{model_config.get_num_parameters(active=False):,}",
+        "│",
         f"{model_config.get_num_parameters(active=True):,}",
+        "│",
     ]
     assert "the LM head is tied to the embedding" in output
