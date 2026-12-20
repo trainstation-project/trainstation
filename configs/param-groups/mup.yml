@@ -18,6 +18,8 @@
     - "*.bias"
   params_group_kwargs:
     weight_decay: 0
+    # with AdamHyperball, the norms and routers are trained freely (the hyperball would keep their norm fixed)
+    hyperball: false
 
 # the weights of the hidden linears (attention, MLP and MoE) are trained with lr / m_width
 - name: mup
