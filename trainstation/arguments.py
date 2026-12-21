@@ -65,6 +65,8 @@ class TrainingParameters(BaseArgs):
     eval_interval: int | None = None
     # whether to use val dataset for validation during training
     eval_during_training: bool = True
+    # whether to also validate before the first training step (with eval_during_training)
+    eval_at_start: bool = False
     # gradient clip value
     gradient_clipping: float | None = 1
 

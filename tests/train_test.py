@@ -47,6 +47,8 @@ def _training_config(tmp_path, **training_parameters) -> dict:
         "training_parameters": {
             "num_training_steps": 40,
             "eval_interval": 20,
+            # a val loss before training to compare with
+            "eval_at_start": True,
             "micro_batch_size": 2,
             "gradient_accumulation_steps": 2,
             **training_parameters,
@@ -125,6 +127,16 @@ def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
     # the throughput is logged with every training loss (MFU and memory need a known accelerator, not the CPU)
     assert len(re.findall(r"tps = [\d,]+, model_tflops = [\d,.]+, hardware_tflops = [\d,.]+", output)) == 4
     assert len(re.findall(r"step_time \(sec\) = [\d.]+", output)) == 4
+
+
+@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
+def test_pretraining_validates_before_training_only_when_asked(tmp_path) -> None:
+    config = _training_config(tmp_path)
+    config["training_parameters"].pop("eval_at_start")
+    output = _run_pretraining(tmp_path, nproc=1, config=config)
+
+    # every 20 of 40 steps (step 40 once), not before training
+    assert len(_get_losses(output, "val")) == 2
 
 
 @pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")

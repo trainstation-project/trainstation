@@ -232,7 +232,7 @@ def train(
         ),
     )
 
-    if eval_during_training:
+    if eval_during_training and args.training_parameters.eval_at_start:
         evaluate(
             val_dataloaders=val_dataloaders,
             groups=val_groups,
