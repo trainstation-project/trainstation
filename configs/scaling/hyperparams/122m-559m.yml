@@ -543,11 +543,11 @@ logging_args:
       - token-scaling
 
 training_parameters:
-  num_training_steps: 3600
-  eval_interval: 250
+  num_training_steps: 15000
+  eval_interval: 500
   micro_batch_size: 48
   gradient_accumulation_steps: 1
-  eval_during_training: false
+  eval_during_training: true
 
 optimizer_args:
   param_groups: configs/param-groups/hyperball.yml
@@ -561,10 +561,11 @@ optimizer_args:
     eps: 1e-10
 
 lr_scheduler_args:
-  lr_decay_style: cosine
+  lr_decay_style: linear
   num_constant_steps: 0
-  num_warmup_steps: 3600
-  num_decay_steps: 32400
+  num_warmup_steps: 1500
+  num_decay_steps: 13500
+  lr_decay_factor: 0
 
 mixed_precision_args:
   dtype: bf16

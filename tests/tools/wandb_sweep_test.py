@@ -11,6 +11,21 @@ import yaml
 from tools.wandb_sweep import __main__ as wandb_sweep
 
 
+# the real one, every test gets a recorder instead (registered_runs) so that no test talks to W&B
+_register_run = wandb_sweep._register_run
+
+
+@pytest.fixture(autouse=True)
+def registered_runs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    runs = []
+
+    def register_run(api_key: str, entity: str | None, project: str, sweep_id: str, run_id: str) -> None:
+        runs.append((sweep_id, run_id))
+
+    monkeypatch.setattr(wandb_sweep, "_register_run", register_run)
+    return runs
+
+
 class _Recorder:
     """stands in for subprocess.run and records every call"""
 
@@ -49,6 +64,58 @@ def _fake_graphql(heartbeats: list[dict]):
         return heartbeats.pop(0)
 
     return graphql, queries
+
+
+def _fake_run_count_graphql(run_counts: list[int]):
+    """answers every run count query with the next count, and records the queries"""
+
+    queries = []
+
+    def graphql(api_key: str, query: str, variables: dict) -> dict:
+        queries.append((query, variables))
+        if query == wandb_sweep._GET_RUN_COUNT:
+            return {"project": {"sweep": {"runCount": run_counts.pop(0)}}}
+        return {}
+
+    return graphql, queries
+
+
+def test_register_run_creates_the_run_and_waits_until_the_sweep_counts_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the sweep counts 3 runs, and the new one only on the third query after it is created
+    graphql, queries = _fake_run_count_graphql([3, 3, 3, 4])
+    monkeypatch.setattr(wandb_sweep, "_graphql", graphql)
+    monkeypatch.setattr(wandb_sweep.time, "sleep", lambda seconds: None)
+
+    _register_run("key", "sweep-entity", "sweep-project", "sweep1", "run1")
+
+    run_count = (wandb_sweep._GET_RUN_COUNT, {"sweep": "sweep1", "project": "sweep-project", "entity": "sweep-entity"})
+    register = (
+        wandb_sweep._REGISTER_RUN,
+        {"name": "run1", "project": "sweep-project", "entity": "sweep-entity", "sweep": "sweep1"},
+    )
+    assert queries == [run_count, register, run_count, run_count, run_count]
+
+
+def test_register_run_stops_waiting_after_the_timeout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    graphql, _ = _fake_run_count_graphql([3] * 100)
+    monkeypatch.setattr(wandb_sweep, "_graphql", graphql)
+    monkeypatch.setattr(wandb_sweep.time, "sleep", lambda seconds: None)
+
+    _register_run("key", None, "sweep-project", "sweep1", "run1", timeout=5)
+    assert "didn't count the run run1 in 5 seconds" in capsys.readouterr().out
+
+
+def test_register_run_does_not_stop_the_sweep_on_an_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    def graphql(api_key: str, query: str, variables: dict) -> dict:
+        raise RuntimeError("W&B API error")
+
+    monkeypatch.setattr(wandb_sweep, "_graphql", graphql)
+    _register_run("key", None, "sweep-project", "sweep1", "run1")
+    assert "couldn't create the run run1" in capsys.readouterr().out
 
 
 def test_set_creates_the_missing_parents() -> None:
@@ -511,7 +578,9 @@ optimizer_args:
     }
 
 
-def test_main_submits_a_kubernetes_job_per_trial(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_main_submits_a_kubernetes_job_per_trial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, registered_runs: list[tuple[str, str]]
+) -> None:
     config_path = tmp_path / "config.yml"
     config_path.write_text(_base_config_yaml())
 
@@ -530,6 +599,9 @@ def test_main_submits_a_kubernetes_job_per_trial(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv + ["--output_dir", str(tmp_path / "trials")])
     wandb_sweep.main()
 
+    # every run is created on W&B as it is handed out, so the next trial gets the next number (and colour)
+    assert registered_runs == [("sweep1", run_id) for run_id, _ in trials]
+
     # one job per trial, each with only its own config
     assert len(run.calls) == len(trials)
     for (run_id, params), (command, kwargs) in zip(trials, run.calls):
@@ -544,7 +616,51 @@ def test_main_submits_a_kubernetes_job_per_trial(monkeypatch: pytest.MonkeyPatch
         }
         assert env["WANDB_RUN_ID"] == run_id
         assert env["WANDB_SWEEP_ID"] == "sweep1"
-        assert env["SWEEP_TRIAL_CONFIG"] == wandb_sweep._get_trial_config(_base_config_yaml(), run_id, params)
+        trial_config = wandb_sweep._get_trial_config(_base_config_yaml(), run_id, params)
+        assert env["SWEEP_TRIAL_CONFIG"] == trial_config
+
+
+@pytest.mark.parametrize("cluster", ["national-compute", "local"])
+def test_main_dry_run_launches_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path, cluster: str) -> None:
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(_base_config_yaml())
+
+    monkeypatch.setattr(wandb_sweep, "wandb", SimpleNamespace(), raising=False)
+    monkeypatch.setenv("WANDB_API_KEY", "key")
+    # a dry run does not need the commit on GitHub
+    monkeypatch.setattr(wandb_sweep, "_get_pushed_commit", lambda: pytest.fail("a dry run needs no pushed commit"))
+    monkeypatch.setattr(wandb_sweep, "_get_head_commit", lambda: "abc")
+
+    trials = [("run1", {"optimizer_args.config.lr": 0.001}), ("run2", {"optimizer_args.config.lr": 0.002})]
+    next_trials = trials + [(None, {})]
+    monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: next_trials.pop(0))
+
+    run = _Recorder()
+    monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
+
+    output_dir = tmp_path / "trials"
+    argv = ["--cluster", cluster, "--config", str(config_path), "--sweep_id", "sweep1", "--count", "5"]
+    monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv + ["--output_dir", str(output_dir), "--dry_run"])
+    wandb_sweep.main()
+
+    # nothing is launched, every trial still gets its config (and its job on kubernetes)
+    assert run.calls == []
+    for run_id, params in trials:
+        trial_config = wandb_sweep._get_trial_config(_base_config_yaml(), run_id, params)
+        assert (output_dir / f"{run_id}.yml").read_text() == trial_config
+
+        job_path = output_dir / f"{run_id}.job.yml"
+        if cluster == "local":
+            assert not job_path.exists()
+            continue
+
+        job = yaml.safe_load(job_path.read_text())
+        assert job["metadata"]["name"].endswith(f"-sweep-{run_id}")
+        env = {
+            variable["name"]: variable.get("value")
+            for variable in job["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        assert env["SWEEP_TRIAL_CONFIG"] == trial_config
 
 
 @pytest.mark.parametrize("sweep_args", [[], ["--sweep", "sweep.yml", "--sweep_id", "sweep1"]])
