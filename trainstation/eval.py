@@ -3,6 +3,7 @@ import os
 from functools import partial
 
 import torch
+from torch.distributed.fsdp import FSDPModule
 
 from trainstation.accelerator import Accelerator
 from trainstation.containers import ModelContainer
@@ -177,5 +178,12 @@ def evaluate(
 
     if num_evaluated > 1:
         track_val_metrics(metrics_tracker=get_metrics(all_totals), group_name=None, **track_kwargs)
+
+    # the forward of an FSDP unit that isn't resharded after forward (the root) leaves its parameters gathered, which
+    # only a backward reshards. A captured training step replays without FSDP's bookkeeping, so the unit would stay
+    # gathered (stale gathered parameters instead of the sharded ones) for the rest of training
+    for module in model.modules():
+        if isinstance(module, FSDPModule):
+            module.reshard()
 
     model_container.train()

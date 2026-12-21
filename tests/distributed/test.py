@@ -72,6 +72,15 @@ def test_gradients_match_a_single_process_with_unequal_tokens_per_rank(zero_stag
     )
 
 
+@pytest.mark.parametrize("tie_lm_head", [True, False])
+@pytest.mark.parametrize("zero_stage", [0, 3])
+def test_evaluation_leaves_the_parameters_sharded(zero_stage: int, tie_lm_head: bool) -> None:
+    _run_two_workers(
+        "tests.distributed.eval_worker",
+        {"CUDA_VISIBLE_DEVICES": "", "ZERO_STAGE": str(zero_stage), "TIE_LM_HEAD": str(int(tie_lm_head))},
+    )
+
+
 @pytest.mark.skipif(
     torch.cuda.device_count() < 2 or not is_triton_available(), reason="ScatterMoE with NCCL needs 2 GPUs and triton"
 )
