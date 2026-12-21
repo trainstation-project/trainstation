@@ -14,7 +14,16 @@ from trainstation.checkpointing import (
     load_checkpoint_for_training,
     save_checkpoint,
 )
-from trainstation.constants import AUX_LOSS, GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
+from trainstation.constants import (
+    EXTRA_METRICS,
+    GRAD_NORM,
+    LEARNING_RATE,
+    MEMORY,
+    PARAM_NORM,
+    THROUGHPUT,
+    TOKENS,
+    TRAIN,
+)
 from trainstation.containers import ModelContainer
 from trainstation.data import MegatronDataLoader, get_eval_groups, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
@@ -360,7 +369,7 @@ def train(
                 experiments_tracker=experiments_tracker,
                 metrics_trackers=[
                     (train_metrics_tracker, TRAIN),
-                    (extra_metrics_tracker, AUX_LOSS),
+                    (extra_metrics_tracker, EXTRA_METRICS),
                     (param_norm_tracker, PARAM_NORM),
                     (grad_norm_tracker, GRAD_NORM),
                     (throughput_tracker, THROUGHPUT),

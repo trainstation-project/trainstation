@@ -1,6 +1,6 @@
 PARAM_NORM = "param_norm"
 GRAD_NORM = "grad_norm"
-AUX_LOSS = "aux_loss"
+EXTRA_METRICS = "extra_metrics"
 STEP = "step"
 THROUGHPUT = "throughput"
 MEMORY = "memory"

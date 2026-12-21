@@ -7,7 +7,7 @@ from trainstation.activation_checkpointing import get_num_recomputed_flops
 from trainstation.arguments import TrainingArgs
 from trainstation.config_utils import BuildableArgs
 from trainstation.constants import (
-    AUX_LOSS,
+    EXTRA_METRICS,
     GRAD_NORM,
     LEARNING_RATE,
     MEMORY,
@@ -160,7 +160,7 @@ def track_metrics(
                     continue
 
                 # the MoE losses summed across the layers are printed, the metrics of every layer are only tracked
-                if context == AUX_LOSS and key not in [MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS]:
+                if context == EXTRA_METRICS and key not in [MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS]:
                     continue
 
                 if context == THROUGHPUT and key not in throughput_formats:
