@@ -5,12 +5,14 @@ run a W&B sweep, one training job per trial:
 --cluster names a cluster of tools/wandb_sweep/clusters.yml, its type picks how the trials train:
     local       one after another on this node
     slurm       one sbatch of the cluster's job_script per trial, over ssh in the cluster's checkout
-    kubernetes  one copy of the cluster's job per trial, which clones this commit and trains
+    kubernetes  one copy of the cluster's job per trial, which clones this commit and runs tools.wandb_sweep.trial
                 (with a `logdir`, the output of every trial is also appended to <logdir>/<run id>.log)
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
-optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Pass --sweep_id to add trials to an
-existing sweep. A grid sweep runs all of its remaining trials, --count is needed for a random or bayes sweep.
+optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. A kubernetes job asks for its trial
+only once it starts (see tools/wandb_sweep/trial.py), so W&B numbers the runs in the order they start and a job deleted
+before it starts takes no trial. Pass --sweep_id to add trials to an existing sweep. A grid sweep runs all of its
+remaining trials, --count is needed for a random or bayes sweep.
 """
 
 import argparse
@@ -21,6 +23,7 @@ import shlex
 import socket
 import subprocess
 import time
+import uuid
 
 import yaml
 
@@ -59,10 +62,10 @@ git init -q /opt/workdir/trainstation
 cd /opt/workdir/trainstation
 git fetch -q --depth 1 {repo_url} {commit}
 git checkout -q FETCH_HEAD
-printf '%s' "${{SWEEP_TRIAL_CONFIG}}" > sweep-trial.yml
+printf '%s' "${{SWEEP_BASE_CONFIG}}" > sweep-base.yml
 export TOKENIZERS_PARALLELISM=false
 export TRITON_PRINT_AUTOTUNING=1
-torchrun --nproc_per_node={num_gpus} -m trainstation.train --config sweep-trial.yml
+exec python -m tools.wandb_sweep.trial --config sweep-base.yml --nproc_per_node {num_gpus}{logdir}
 """
 
 # with a `logdir` in the cluster, the output of a trial is also appended to its log (named by the W&B run id, like
@@ -92,6 +95,22 @@ def _get_base_url() -> str:
     """the W&B server of the sweep, its trials log to it too"""
 
     return os.environ.get("WANDB_BASE_URL", "https://api.wandb.ai")
+
+
+def _get_sweep_env(sweep_id: str, project: str, entity: str | None) -> dict:
+    """wandb.init ignores the entity and project of the config in a sweep (it looks the sweep up in the default
+    entity of the API key), so they are given, with the server of the sweep"""
+
+    env = {"WANDB_SWEEP_ID": sweep_id, "WANDB_PROJECT": project, "WANDB_BASE_URL": _get_base_url()}
+    if entity is not None:
+        env["WANDB_ENTITY"] = entity
+    return env
+
+
+def _get_trial_env(run_id: str, sweep_id: str, project: str, entity: str | None) -> dict:
+    """the tracking rank attaches to the run the sweep server created for the trial"""
+
+    return {"WANDB_RUN_ID": run_id, "WANDB_RESUME": "allow"} | _get_sweep_env(sweep_id, project, entity)
 
 
 def _graphql(api_key: str, query: str, variables: dict) -> dict:
@@ -287,25 +306,27 @@ def _get_logged_command(command: str, log: str) -> str:
     return _LOGGED_COMMAND.format(command=command, log=shlex.quote(log))
 
 
-def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster: dict) -> None:
+def _submit_kubernetes(base_config: str, env: dict, commit: str, cluster: dict) -> None:
+    """submits a job without a trial, it asks the sweep server for one once it starts"""
+
     with open(os.path.join(_REPO_ROOT, cluster["job"])) as f:
         job = yaml.safe_load(f)
 
-    job["metadata"]["name"] = f"{job['metadata']['name']}-sweep-{run_id}"
+    # the run id isn't known before the job starts
+    job["metadata"]["name"] = f"{job['metadata']['name']}-sweep-{env['WANDB_SWEEP_ID']}-{uuid.uuid4().hex[:6]}"
 
     container = job["spec"]["template"]["spec"]["containers"][0]
     # every GPU of the job, like amd.com/gpu or nvidia.com/gpu
     (num_gpus,) = [value for key, value in container["resources"]["limits"].items() if key.endswith("/gpu")]
 
-    command = _KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus)
-    if "logdir" in cluster:
-        command = _get_logged_command(command, os.path.join(cluster["logdir"], f"{run_id}.log"))
+    logdir = f" --logdir {shlex.quote(cluster['logdir'])}" if "logdir" in cluster else ""
+    command = _KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus, logdir=logdir)
 
     container["args"] = [command]
     container.pop("stdin", None)
     container.pop("tty", None)
     container["env"] = [{"name": key, "value": value} for key, value in env.items()] + [
-        {"name": "SWEEP_TRIAL_CONFIG", "value": config},
+        {"name": "SWEEP_BASE_CONFIG", "value": base_config},
         # the API key stays in a secret: kubectl create secret generic wandb --from-literal=WANDB_API_KEY=...
         {
             "name": "WANDB_API_KEY",
@@ -384,6 +405,12 @@ def main() -> None:
         count = _get_grid_size(sweep_config["parameters"]) - num_runs
         print(f"{count} trials left in the grid")
 
+    if cluster["type"] == "kubernetes":
+        for _ in range(count):
+            _submit_kubernetes(base_config, _get_sweep_env(sweep_id, project, entity), commit, cluster)
+        print(f"submitted {count} jobs to sweep {sweep_id}, each asks for its trial once it starts")
+        return
+
     os.makedirs(args.output_dir, exist_ok=True)
 
     for _ in range(count):
@@ -399,24 +426,11 @@ def main() -> None:
         with open(config_path, "w") as f:
             f.write(config)
 
-        # the tracking rank attaches to the run the sweep server created, wandb.init ignores the entity and project
-        # of the config in a sweep (it looks the sweep up in the default entity of the API key), so they are given
-        env = {
-            "WANDB_RUN_ID": run_id,
-            "WANDB_RESUME": "allow",
-            "WANDB_SWEEP_ID": sweep_id,
-            "WANDB_PROJECT": project,
-            "WANDB_BASE_URL": _get_base_url(),
-        }
-        if entity is not None:
-            env["WANDB_ENTITY"] = entity
-
+        env = _get_trial_env(run_id, sweep_id, project, entity)
         if cluster["type"] == "local":
             _run_local(config_path, env, args)
-        elif cluster["type"] == "slurm":
-            _submit_slurm(config, env, run_id, args, cluster, api_key)
         else:
-            _submit_kubernetes(config, env, run_id, commit, cluster)
+            _submit_slurm(config, env, run_id, args, cluster, api_key)
 
 
 if __name__ == "__main__":
