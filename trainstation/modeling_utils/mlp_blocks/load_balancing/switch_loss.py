@@ -47,6 +47,6 @@ class SwitchLossLoadBalancer(LoadBalancer, BaseModule):
         f = global_expert_frequency / TK
         loss = E * (P * f).sum()
 
-        get_extra_metrics()[f"{MOE_ROUTER_AUX_LOSS}/{self.layer_idx}"] = (loss, self.config.coefficient)
+        get_extra_metrics()[f"{MOE_ROUTER_AUX_LOSS}/layer-{self.layer_idx}"] = (loss, self.config.coefficient)
 
         return loss

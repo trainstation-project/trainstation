@@ -108,9 +108,13 @@ def test_moe_matches_dense_computation(bias: bool, normalized_topk: bool) -> Non
     assert all(parameter.grad is not None for parameter in moe.parameters())
 
     metrics = get_extra_metrics()
-    assert set(metrics.get_dict()) == {"moe_router_aux_loss/3", "moe_z_loss/3", "moe_expert_frequency/3"}
-    assert metrics["moe_expert_frequency/3"].sum() == 2 * tokens.size(0)
-    assert metrics["moe_router_aux_loss/3"][1] == config.load_balancer.coefficient
+    assert set(metrics.get_dict()) == {
+        "moe_router_aux_loss/layer-3",
+        "moe_z_loss/layer-3",
+        "moe_expert_frequency/layer-3",
+    }
+    assert metrics["moe_expert_frequency/layer-3"].sum() == 2 * tokens.size(0)
+    assert metrics["moe_router_aux_loss/layer-3"][1] == config.load_balancer.coefficient
 
 
 def test_moe_without_shared_expert() -> None:
@@ -189,10 +193,10 @@ def test_aux_loss_free_moe_counts_the_tokens_and_skips_the_switch_loss() -> None
     moe(x)
 
     metrics = get_extra_metrics()
-    assert set(metrics.get_dict()) == {"moe_z_loss/3", "moe_expert_frequency/3"}
+    assert set(metrics.get_dict()) == {"moe_z_loss/layer-3", "moe_expert_frequency/layer-3"}
     # the loads of every forward since the last update
     expert_load = moe.load_balancer.expert_load
-    assert torch.equal(expert_load, 2 * metrics["moe_expert_frequency/3"].long())
+    assert torch.equal(expert_load, 2 * metrics["moe_expert_frequency/layer-3"].long())
     assert expert_load.sum() == 2 * 2 * 10
 
     # nothing is counted in evaluation

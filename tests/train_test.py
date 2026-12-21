@@ -264,11 +264,12 @@ def test_forward_backward_returns_the_losses_and_the_moe_metrics() -> None:
     # the unweighted MoE losses of every layer and their totals, the expert frequency of every layer
     num_layers = len(model.blocks)
     for prefix in [MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS]:
-        assert torch.allclose(extra_metrics[prefix], sum(extra_metrics[f"{prefix}/{i}"] for i in range(num_layers)))
+        layer_losses = [extra_metrics[f"{prefix}/layer-{i}"] for i in range(num_layers)]
+        assert torch.allclose(extra_metrics[prefix], sum(layer_losses))
 
     for i in range(num_layers):
         # every token is routed to 2 experts
-        assert extra_metrics[f"{MOE_EXPERT_FREQUENCY}/{i}"].sum() == 2 * input_ids.numel()
+        assert extra_metrics[f"{MOE_EXPERT_FREQUENCY}/layer-{i}"].sum() == 2 * input_ids.numel()
 
     assert all(value.dtype == torch.float32 and not value.requires_grad for value in extra_metrics.values())
 
