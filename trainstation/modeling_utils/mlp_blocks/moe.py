@@ -270,7 +270,7 @@ class MoE(BaseModule):
 
         if self.training:
             self.load_balancer(router_logits=router_logits, expert_frequency=expert_frequency)
-            get_extra_metrics()[f"{MOE_EXPERT_FREQUENCY}/{self.layer_idx}"] = expert_frequency
+            get_extra_metrics()[f"{MOE_EXPERT_FREQUENCY}/layer-{self.layer_idx}"] = expert_frequency
             self._compute_z_loss(logits=router_logits)
 
         return x
@@ -385,6 +385,6 @@ class MoE(BaseModule):
         moe_z_loss = (torch.logsumexp(logits, dim=-1) ** 2).mean()
 
         metrics_tracker = get_extra_metrics()
-        metrics_tracker[f"{MOE_Z_LOSS}/{self.layer_idx}"] = (moe_z_loss, self.config.z_loss_coefficient)
+        metrics_tracker[f"{MOE_Z_LOSS}/layer-{self.layer_idx}"] = (moe_z_loss, self.config.z_loss_coefficient)
 
         return moe_z_loss

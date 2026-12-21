@@ -39,7 +39,7 @@ from trainstation.logging_utils import (
     get_statistics_from_tensors,
     log_rank_0,
 )
-from trainstation.metrics import get_moe_load_metrics
+from trainstation.metrics import get_moe_load_metrics, split_expert_frequencies
 from trainstation.modeling_utils import (
     MoE,
     get_autoregressive_language_modeling_loss,
@@ -331,14 +331,17 @@ def train(
             step_time = time_elapsed / steps_since_start_time
 
             train_metrics_tracker = train_metrics_tracker / log_interval
-            extra_metrics_tracker = extra_metrics_tracker / log_interval
-            # from the expert frequencies averaged across the steps and the ranks, the load of the whole interval
-            extra_metrics_tracker = extra_metrics_tracker + get_moe_load_metrics(extra_metrics_tracker)
+            train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
+            train_metrics_tracker[TOKENS] = global_step_in_tokens
+
             param_norm_tracker = param_norm_tracker / log_interval
             grad_norm_tracker = grad_norm_tracker / log_interval
 
-            train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
-            train_metrics_tracker[TOKENS] = global_step_in_tokens
+            extra_metrics_tracker = extra_metrics_tracker / log_interval
+            # from the expert frequencies averaged across the steps and the ranks, the load of the whole interval
+            extra_metrics_tracker = extra_metrics_tracker + get_moe_load_metrics(extra_metrics_tracker)
+            extra_metrics_tracker = split_expert_frequencies(extra_metrics_tracker)
+
             tokens_per_second = tokens_per_batch / step_time / num_accelerators
             model_flops_per_second = num_model_flops_per_step / step_time / num_accelerators
             hardware_flops_per_second = num_hardware_flops_per_step / step_time / num_accelerators

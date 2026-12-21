@@ -37,7 +37,7 @@ def test_switch_loss_is_one_for_a_uniform_routing() -> None:
     loss = load_balancer(torch.zeros(8, _NUM_EXPERTS), torch.full((_NUM_EXPERTS,), 4, dtype=torch.int32))
 
     assert loss.item() == pytest.approx(1)
-    assert get_extra_metrics()["moe_router_aux_loss/3"] == (loss, 0.5)
+    assert get_extra_metrics()["moe_router_aux_loss/layer-3"] == (loss, 0.5)
 
 
 def test_switch_loss_grows_with_the_imbalance() -> None:

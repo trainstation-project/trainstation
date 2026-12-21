@@ -60,9 +60,9 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
                 MetricsTrackingDict(
                     {
                         "moe_z_loss": 3.0,
-                        "moe_z_loss/0": 1.0,
+                        "moe_z_loss/layer-0": 1.0,
                         "moe_router_aux_loss": 2.0,
-                        "moe_expert_frequency/0": torch.tensor([3.0, 5.0]),
+                        "moe_expert_frequency/layer-0": torch.tensor([3.0, 5.0]),
                     }
                 ),
                 EXTRA_METRICS,
@@ -86,7 +86,7 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     # the MoE losses summed across the layers, not the metrics of every layer
     assert "extra_metrics-moe_z_loss = 3.0000" in message
     assert "extra_metrics-moe_router_aux_loss = 2.0000" in message
-    assert "moe_z_loss/0" not in message and "moe_expert_frequency" not in message
+    assert "moe_z_loss/layer-0" not in message and "moe_expert_frequency" not in message
     assert "memory = 195.05GiB (72.87%)" in message
     assert "tps = 57,591" in message
     assert "model_tflops = 1,113.56" in message

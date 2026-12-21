@@ -235,7 +235,7 @@ def test_transformer_blocks_get_their_layer_idx() -> None:
 
     # the MoE's losses are named by the layer
     extra_metrics = transformer(torch.randint(0, _VOCAB_SIZE, (2, 5))).extra_metrics
-    assert {f"{MOE_ROUTER_AUX_LOSS}/{i}" for i in range(_NUM_LAYERS)} <= set(extra_metrics)
+    assert {f"{MOE_ROUTER_AUX_LOSS}/layer-{i}" for i in range(_NUM_LAYERS)} <= set(extra_metrics)
 
 
 def test_layer_idx_cant_be_specified() -> None:
