@@ -46,7 +46,6 @@
             "blocks.0.sequence_mixer_norm.bias",
             "blocks.0.sequence_mixer_norm.weight",
             "blocks.1.mlp_block.down_projection.bias",
-            "blocks.1.mlp_block.router.weight",
             "blocks.1.mlp_block.up_projection.bias",
             "blocks.1.mlp_block_norm.weight",
             "blocks.1.sequence_mixer_norm.weight",
@@ -66,6 +65,7 @@
             "weight_decay": 0.1
         },
         "params": [
+            "blocks.1.mlp_block.router.weight",
             "embedding.weight",
             "lm_head.weight",
             "position_embedding.weight"
