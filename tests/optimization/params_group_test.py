@@ -9,7 +9,7 @@ from tests.optimization.optimizer_test import _CATCH_ALL, _Model, _optimizer_arg
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import Transformer
-from trainstation.optimization import ParamsGroupsContainer, get_param_groups_list
+from trainstation.optimization import ParamsGroupsContainer, get_optimizer_container, get_param_groups_list
 
 
 _PARAM_GROUPS_CONFIG_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "configs", "param-groups")
@@ -92,18 +92,20 @@ def _get_model(wrapper: str) -> torch.nn.Module:
     return model
 
 
-def _get_param_groups(model: torch.nn.Module, path: str) -> dict[str, dict]:
-    """name -> the optimizer's kwargs and the (canonical) parameter names of every params group"""
+def _get_param_groups(model: torch.nn.Module, path: str, optimizer_config: dict) -> dict[str, dict]:
+    """name -> every argument of the optimizer's param group (the optimizer's defaults included) and the (canonical)
+    parameter names of every params group"""
 
-    optimizer_args = OptimizerArgs(param_groups=path, config={"type": "AdamW", "lr": _LR})
+    optimizer_args = OptimizerArgs(param_groups=path, config={"lr": _LR, **optimizer_config})
     ((params_groups,),) = get_param_groups_list(ModelContainer([model]), [optimizer_args])
+    (optimizer,) = get_optimizer_container([optimizer_args], ModelContainer([model]))
 
     result = {}
-    for group in params_groups:
-        param_group = group.to_param_group()
-        param_names = param_group.pop("param_names")
-        param_group.pop("params")
-        result[group.name] = {"kwargs": param_group, "params": param_names}
+    for params_group, param_group in zip(params_groups, optimizer.param_groups):
+        kwargs = {key: value for key, value in param_group.items() if key not in ["params", "param_names"]}
+        # like the JSON snapshot (the betas are a list)
+        kwargs = json.loads(json.dumps(kwargs))
+        result[params_group.name] = {"kwargs": kwargs, "params": param_group["param_names"]}
 
     return result
 
@@ -114,11 +116,20 @@ def _get_param_groups(model: torch.nn.Module, path: str) -> dict[str, dict]:
 @pytest.mark.parametrize(
     "wrapper", ["none", "torch_compile", "activation_checkpointing", "activation_checkpointing_and_torch_compile"]
 )
-@pytest.mark.parametrize("name", ["normal", "mup", "hyperball"])
-def test_params_groups_of_the_configs(name: str, wrapper: str) -> None:
+@pytest.mark.parametrize(
+    "name,optimizer_config",
+    [
+        ("normal", {"type": "AdamW"}),
+        ("mup", {"type": "AdamW", "weight_decay": 0.1}),
+        ("hyperball", {"type": "AdamHyperball"}),
+    ],
+)
+def test_params_groups_of_the_configs(name: str, optimizer_config: dict, wrapper: str) -> None:
     # every parameter of every group of configs/param-groups/<name>.yml, a change of a config or of the matching has
     # to update the snapshot
-    param_groups = _get_param_groups(_get_model(wrapper), os.path.join(_PARAM_GROUPS_CONFIG_DIR, f"{name}.yml"))
+    param_groups = _get_param_groups(
+        _get_model(wrapper), os.path.join(_PARAM_GROUPS_CONFIG_DIR, f"{name}.yml"), optimizer_config
+    )
 
     with open(os.path.join(_SNAPSHOTS_DIR, f"{name}.json")) as f:
         assert param_groups == json.load(f)

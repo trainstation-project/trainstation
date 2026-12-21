@@ -1,6 +1,14 @@
 {
     "no_weight_decay": {
         "kwargs": {
+            "amsgrad": false,
+            "betas": [
+                0.9,
+                0.999
+            ],
+            "eps": 1e-08,
+            "lr": 0.001,
+            "maximize": false,
             "weight_decay": 0
         },
         "params": [
@@ -20,7 +28,17 @@
         ]
     },
     "normal": {
-        "kwargs": {},
+        "kwargs": {
+            "amsgrad": false,
+            "betas": [
+                0.9,
+                0.999
+            ],
+            "eps": 1e-08,
+            "lr": 0.001,
+            "maximize": false,
+            "weight_decay": 0.01
+        },
         "params": [
             "blocks.0.mlp_block.down_projection.weight",
             "blocks.0.mlp_block.up_projection.weight",
