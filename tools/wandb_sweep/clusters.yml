@@ -12,6 +12,4 @@ coreweave:
 national-compute:
   type: kubernetes
   job: scripts/national-compute/interactive.yml
-  # the output of every trial is appended to <logdir>/<W&B run id>.log, it stays after the pod of a failed trial is
-  # deleted
   logdir: /mnt/shared/mayank/logs
