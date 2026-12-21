@@ -9,9 +9,6 @@
     - class_name: PNorm
       parameter_names:
         - weight
-    - class_name: MoE
-      parameter_names:
-        - router.weight
   patterns:
     - "*.bias"
   params_group_kwargs:
@@ -29,6 +26,9 @@
     - class_name: LearnedPositionEmbedding
       parameter_names:
         - weight
+    - class_name: MoE
+      parameter_names:
+        - router.weight
   params_group_kwargs:
     hyperball: false
 
