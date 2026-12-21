@@ -6,7 +6,7 @@ run a W&B sweep, one training job per trial:
     local       one after another on this node
     slurm       one sbatch of the cluster's job_script per trial, over ssh in the cluster's checkout
     kubernetes  one copy of the cluster's job per trial, which clones this commit and trains
-                (with a `log`, the output of every trial is also appended to it)
+                (with a `logdir`, the output of every trial is also appended to <logdir>/<run id>.log)
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
 optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Pass --sweep_id to add trials to an
@@ -65,8 +65,8 @@ export TRITON_PRINT_AUTOTUNING=1
 torchrun --nproc_per_node={num_gpus} -m trainstation.train --config sweep-trial.yml
 """
 
-# with a `log` in the cluster, the output of a trial is also appended to it, so an error is kept after its pod is
-# deleted: the pipe makes tee write every line before the job exits, and the job fails with the trial (pipefail)
+# with a `logdir` in the cluster, the output of a trial is also appended to its log (named by the W&B run id, like
+# its checkpoints), so an error is kept after its pod is deleted: the pipe makes tee write every line before the job exits, and the job fails with the trial (pipefail)
 _LOGGED_COMMAND = """set -uo pipefail
 mkdir -p "$(dirname {log})"
 (
@@ -298,8 +298,8 @@ def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster
     (num_gpus,) = [value for key, value in container["resources"]["limits"].items() if key.endswith("/gpu")]
 
     command = _KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus)
-    if "log" in cluster:
-        command = _get_logged_command(command, cluster["log"])
+    if "logdir" in cluster:
+        command = _get_logged_command(command, os.path.join(cluster["logdir"], f"{run_id}.log"))
 
     container["args"] = [command]
     container.pop("stdin", None)

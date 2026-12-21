@@ -361,12 +361,12 @@ def test_submit_kubernetes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert env["SWEEP_TRIAL_CONFIG"]["value"] == config
     assert env["WANDB_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "wandb"
 
-    # the output of the trial is also appended to the cluster's log
-    assert script.rstrip().endswith(f") 2>&1 | tee -a {cluster['log']}")
+    # the output of the trial is also appended to its log in the cluster's logdir, named by the W&B run id
+    assert script.rstrip().endswith(f") 2>&1 | tee -a {cluster['logdir']}/run1.log")
 
 
 def test_logged_command_keeps_the_output_and_the_failure(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    log = tmp_path / "logs" / "err.log"
+    log = tmp_path / "logs" / "run1.log"
     command = wandb_sweep._get_logged_command("set -e\necho out\necho err >&2\nfalse\necho never\n", str(log))
 
     # subprocess.run is only monkeypatched by other tests, this one runs bash
