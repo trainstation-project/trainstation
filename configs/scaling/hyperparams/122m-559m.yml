@@ -576,5 +576,6 @@ distributed_args:
 
 kernel_args:
   torch_compile: true
+  graph_capture: true
   kernels:
     - scattermoe
