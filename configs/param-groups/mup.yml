@@ -1,9 +1,4 @@
-# μP param groups (lm-engine's `params_group_method: mup`), point a training config at this file with:
-#   optimizer_args:
-#     param_groups: configs/param-groups/mup.yml
-# the model config needs `m_width`
 - name: no_weight_decay
-  # the weights of every normalization (an exact class name, a subclass like PNorm is listed on its own)
   module_matches:
     - class_name: LayerNorm
       parameter_names:
@@ -18,10 +13,7 @@
     - "*.bias"
   params_group_kwargs:
     weight_decay: 0
-    # with AdamHyperball, the norms and routers are trained freely (the hyperball would keep their norm fixed)
-    hyperball: false
 
-# the weights of the hidden linears (attention, MLP and MoE) are trained with lr / m_width
 - name: mup
   module_matches:
     - class_name: Linear
@@ -33,7 +25,6 @@
   params_group_kwargs:
     lr_multiplier_method: 1 / m_width
 
-# the embedding (and the LM head tied to it) is trained with lr
 - name: normal
   patterns:
     - "*"

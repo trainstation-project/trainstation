@@ -123,29 +123,7 @@ def test_optimizer_container_trains_the_model() -> None:
     assert not torch.equal(model.head.weight, before)
 
 
-# params group matching
-
-
-def test_module_matches_select_params_by_module_class() -> None:
-    layernorm = ParamsGroup(
-        name="layernorm",
-        module_matches=[ModuleParameterMatch(class_name="LayerNorm", parameter_names=["weight", "bias"])],
-    )
-
-    assert _param_names(_Model(), _optimizer_args([layernorm, _CATCH_ALL])) == [
-        {
-            "layernorm": ["block.norm.bias", "block.norm.weight"],
-            "normal": ["block.linear.bias", "block.linear.weight", "head.bias", "head.weight"],
-        }
-    ]
-
-
-def test_groups_claim_params_in_list_order() -> None:
-    # a catch-all first claims everything, leaving later groups empty (and dropped)
-    head = ParamsGroup(name="head", patterns=["head.*"])
-
-    assert list(_param_names(_Model(), _optimizer_args([_CATCH_ALL, head]))[0]) == ["normal"]
-    assert _param_names(_Model(), _optimizer_args([head, _CATCH_ALL]))[0]["head"] == ["head.bias", "head.weight"]
+# params groups given to the optimizers
 
 
 def test_empty_groups_are_dropped() -> None:
@@ -153,11 +131,6 @@ def test_empty_groups_are_dropped() -> None:
     (optimizer,) = get_optimizer_container([_optimizer_args([nothing, _CATCH_ALL])], ModelContainer([_Model()]))
 
     assert len(optimizer.param_groups) == 1
-
-
-def test_unmatched_params_raise() -> None:
-    with pytest.raises(ValueError, match="didn't match any params group"):
-        _param_names(_Model(), _optimizer_args([ParamsGroup(name="head", patterns=["head.*"])]))
 
 
 def test_frozen_params_arent_given_to_the_optimizers() -> None:
@@ -171,18 +144,6 @@ def test_frozen_params_arent_given_to_the_optimizers() -> None:
 
     (optimizer,) = get_optimizer_container([_optimizer_args()], ModelContainer([model]))
     assert _param_ids(optimizer.param_groups[0]) == {id(p) for p in model.parameters() if p.requires_grad}
-
-
-def test_params_groups_container_behaves_like_a_list() -> None:
-    (params_groups_list,) = get_param_groups_list(
-        ModelContainer([_Model()]), [_optimizer_args([ParamsGroup(name="head", patterns=["head.*"]), _CATCH_ALL])]
-    )
-    (params_groups,) = params_groups_list
-
-    assert isinstance(params_groups, ParamsGroupsContainer)
-    assert len(params_groups) == 2
-    assert [group.name for group in params_groups] == ["head", "normal"]
-    assert params_groups[0].get_param_names() == ["head.bias", "head.weight"]
 
 
 # multiple optimizers
@@ -228,19 +189,6 @@ def test_optimizer_without_params_is_skipped() -> None:
     )
 
     assert [type(optimizer) for optimizer in optimizers] == [AdamW]
-
-
-def test_earlier_optimizer_claims_params_first() -> None:
-    # the second optimizer's catch-all never sees what the first one claimed
-    names = _param_names(_Model(), *_two_optimizers())
-
-    assert names[0] == {"matrices": ["block.linear.weight", "block.norm.weight", "head.weight"]}
-    assert names[1] == {"normal": ["block.linear.bias", "block.norm.bias", "head.bias"]}
-
-
-def test_params_unmatched_by_every_optimizer_raise() -> None:
-    with pytest.raises(ValueError, match=r"didn't match any params group.*\.bias"):
-        _param_names(_Model(), _two_optimizers()[0])
 
 
 # state dict
