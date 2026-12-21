@@ -54,6 +54,23 @@ mutation AgentHeartbeat($id: ID!, $metrics: JSONString, $runState: JSONString) {
 }
 """
 
+# creates the run of a trial in its sweep, the way wandb.init does when the trial starts
+_REGISTER_RUN = """
+mutation UpsertBucket($name: String, $project: String, $entity: String, $sweep: String) {
+    upsertBucket(input: {name: $name, modelName: $project, entityName: $entity, sweep: $sweep}) {
+        bucket { id displayName }
+    }
+}
+"""
+
+_GET_RUN_COUNT = """
+query GetRunCount($sweep: String!, $project: String, $entity: String) {
+    project(name: $project, entityName: $entity) {
+        sweep(sweepName: $sweep) { runCount }
+    }
+}
+"""
+
 # what a kubernetes trial runs instead of the sleep of interactive.yml
 _KUBERNETES_COMMAND = """set -euxo pipefail
 git init -q /opt/workdir/trainstation
@@ -173,6 +190,35 @@ def _next_trial(
         waited += interval
 
 
+def _get_run_count(api_key: str, entity: str | None, project: str, sweep_id: str) -> int:
+    data = _graphql(api_key, _GET_RUN_COUNT, {"sweep": sweep_id, "project": project, "entity": entity})
+    return data["project"]["sweep"]["runCount"]
+
+
+def _register_run(
+    api_key: str, entity: str | None, project: str, sweep_id: str, run_id: str, timeout: float = 30
+) -> None:
+    """creates the run of a trial on W&B as soon as the sweep hands it out, and waits until the sweep counts it. The
+    sweep numbers a trial by how many of its runs it counts (<adjective>-sweep-<N>) and the default colour follows
+    that number, so every trial handed out before the sweep counts the previous one gets the same number and the
+    same colour (the count lags the runs by seconds). lm-engine gets the same order from Slurm starting its jobs one
+    after another"""
+
+    try:
+        run_count = _get_run_count(api_key, entity, project, sweep_id)
+        _graphql(api_key, _REGISTER_RUN, {"name": run_id, "project": project, "entity": entity, "sweep": sweep_id})
+
+        waited = 0
+        while _get_run_count(api_key, entity, project, sweep_id) <= run_count:
+            if waited >= timeout:
+                print(f"the sweep didn't count the run {run_id} in {timeout:g} seconds, it may share a colour")
+                return
+            time.sleep(1)
+            waited += 1
+    except (RuntimeError, requests.RequestException) as error:
+        print(f"couldn't create the run {run_id} on W&B: {error}")
+
+
 class _AnchorKeepingLoader(yaml.SafeLoader):
     """composes a config into YAML nodes and remembers the name of every anchor (&dense_block), a block used
     under several aliases stays one node"""
@@ -266,10 +312,14 @@ def _get_trial_config(base_config: str, run_id: str, params: dict) -> str:
     return stream.getvalue()
 
 
+def _get_head_commit() -> str:
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, text=True).strip()
+
+
 def _get_pushed_commit() -> str:
     """the commit the kubernetes trials clone, it has to be on GitHub"""
 
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT, text=True).strip()
+    commit = _get_head_commit()
     remote_branches = subprocess.check_output(["git", "branch", "-r", "--contains", commit], cwd=_REPO_ROOT, text=True)
     assert remote_branches.strip(), f"push {commit} first, the kubernetes trials clone it from GitHub"
     return commit
@@ -317,7 +367,9 @@ def _get_logged_command(command: str, log: str) -> str:
     return _LOGGED_COMMAND.format(command=command, log=shlex.quote(log))
 
 
-def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster: dict) -> None:
+def _get_kubernetes_job(config: str, env: dict, run_id: str, commit: str, cluster: dict) -> str:
+    """the YAML of the kubernetes job of a trial, a copy of the cluster's job that clones the commit and trains"""
+
     with open(os.path.join(_REPO_ROOT, cluster["job"])) as f:
         job = yaml.safe_load(f)
 
@@ -343,7 +395,11 @@ def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster
         },
     ]
 
-    job = yaml.dump(job, Dumper=_JobDumper, sort_keys=False)
+    return yaml.dump(job, Dumper=_JobDumper, sort_keys=False)
+
+
+def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster: dict) -> None:
+    job = _get_kubernetes_job(config, env, run_id, commit, cluster)
     subprocess.run(["kubectl", "apply", "-f", "-"], input=job, text=True, check=True)
 
 
@@ -370,6 +426,12 @@ def main() -> None:
     parser.add_argument("--nproc_per_node", type=int, default=8, help="GPUs per trial on a local cluster")
     parser.add_argument("--num_nodes", type=int, default=1, help="nodes per trial on a slurm cluster")
     parser.add_argument("--output_dir", default="sweep-configs", help="where the config of every trial is written")
+    parser.add_argument(
+        "--dry_run",
+        action="store_true",
+        help="creates the sweep and takes its trials from W&B, writes their configs (and kubernetes jobs) but "
+        "launches nothing",
+    )
     args = parser.parse_args()
 
     if (args.sweep is None) == (args.sweep_id is None):
@@ -383,7 +445,10 @@ def main() -> None:
     api_key = os.environ.get("WANDB_API_KEY") or wandb.Api().api_key
     assert api_key, "log in with `wandb login` or set WANDB_API_KEY"
 
-    commit = _get_pushed_commit() if cluster["type"] == "kubernetes" else None
+    commit = None
+    if cluster["type"] == "kubernetes":
+        # a dry run launches nothing, so its commit does not need to be on GitHub yet
+        commit = _get_head_commit() if args.dry_run else _get_pushed_commit()
 
     with open(args.config) as f:
         base_config = f.read()
@@ -427,6 +492,7 @@ def main() -> None:
             break
 
         print(f"trial {run_id}: {params}")
+        _register_run(api_key, entity, project, sweep_id, run_id)
 
         config = _get_trial_config(base_config, run_id, params)
         config_path = os.path.join(args.output_dir, f"{run_id}.yml")
@@ -434,7 +500,15 @@ def main() -> None:
             f.write(config)
 
         env = _get_trial_env(run_id, sweep_id, project, entity)
-        if cluster["type"] == "local":
+        if args.dry_run:
+            if cluster["type"] == "kubernetes":
+                job_path = os.path.join(args.output_dir, f"{run_id}.job.yml")
+                with open(job_path, "w") as f:
+                    f.write(_get_kubernetes_job(config, env, run_id, commit, cluster))
+                print(f"dry run, the job of trial {run_id} is in {job_path}")
+            else:
+                print(f"dry run, the config of trial {run_id} is in {config_path}")
+        elif cluster["type"] == "local":
             _run_local(config_path, env, args)
         elif cluster["type"] == "slurm":
             _submit_slurm(config, env, run_id, args, cluster, api_key)

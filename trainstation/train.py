@@ -39,6 +39,7 @@ from trainstation.logging_utils import (
     get_statistics_from_tensors,
     log_rank_0,
 )
+from trainstation.metrics import get_moe_load_metrics
 from trainstation.modeling_utils import (
     MoE,
     get_autoregressive_language_modeling_loss,
@@ -331,6 +332,8 @@ def train(
 
             train_metrics_tracker = train_metrics_tracker / log_interval
             extra_metrics_tracker = extra_metrics_tracker / log_interval
+            # from the expert frequencies averaged across the steps and the ranks, the load of the whole interval
+            extra_metrics_tracker = extra_metrics_tracker + get_moe_load_metrics(extra_metrics_tracker)
             param_norm_tracker = param_norm_tracker / log_interval
             grad_norm_tracker = grad_norm_tracker / log_interval
 
