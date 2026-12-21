@@ -530,7 +530,7 @@ model_args:
   efficient_initialization: true
 
 save_args:
-  save_path: checkpoints/moe
+  save_path: /mnt/shared/mayank/checkpoints/moe
   save_interval: 100
 
 logging_args:
