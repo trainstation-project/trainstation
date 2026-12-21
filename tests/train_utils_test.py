@@ -9,7 +9,7 @@ from tests.arguments_test import _training_config
 from tests.helpers import get_toy_transformer_config
 from trainstation import train_utils
 from trainstation.arguments import TrainingArgs
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TRAIN
+from trainstation.constants import EXTRA_METRICS, GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TRAIN
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import MetricsTrackingDict
 from trainstation.modeling_utils import Transformer
@@ -55,7 +55,18 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
         global_step_in_tokens=1000,
         experiments_tracker=experiments_tracker,
         metrics_trackers=[
-            (MetricsTrackingDict({"loss": 7.5, LEARNING_RATE: 3e-4}), TRAIN),
+            (MetricsTrackingDict({"loss": 7.5, "lm_loss": 7.25, LEARNING_RATE: 3e-4}), TRAIN),
+            (
+                MetricsTrackingDict(
+                    {
+                        "moe_z_loss": 3.0,
+                        "moe_z_loss/0": 1.0,
+                        "moe_router_aux_loss": 2.0,
+                        "moe_expert_frequency/0": torch.tensor([3.0, 5.0]),
+                    }
+                ),
+                EXTRA_METRICS,
+            ),
             (MetricsTrackingDict({"norm": 1.0}), PARAM_NORM),
             (MetricsTrackingDict({"norm": 2.0}), GRAD_NORM),
             (MetricsTrackingDict(throughput), THROUGHPUT),
@@ -66,10 +77,16 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     # everything is tracked
     assert experiments_tracker.tracked["throughput/data_loading (%)"] == 0.44
     assert experiments_tracker.tracked["memory/num_ooms"] == 0
+    assert experiments_tracker.tracked["extra_metrics/moe_z_loss"] == 3.0
 
     # only the headline metrics are printed
     message = re.sub(r"\x1b\[[0-9;]*m", "", messages[0])
     assert "train-loss = 7.5000" in message
+    assert "train-lm_loss = 7.2500" in message
+    # the MoE losses summed across the layers, not the metrics of every layer
+    assert "extra_metrics-moe_z_loss = 3.0000" in message
+    assert "extra_metrics-moe_router_aux_loss = 2.0000" in message
+    assert "moe_z_loss/0" not in message and "moe_expert_frequency" not in message
     assert "memory = 195.05GiB (72.87%)" in message
     assert "tps = 57,591" in message
     assert "model_tflops = 1,113.56" in message

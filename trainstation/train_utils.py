@@ -6,7 +6,18 @@ from torch.distributed.tensor import DTensor
 from trainstation.activation_checkpointing import get_num_recomputed_flops
 from trainstation.arguments import TrainingArgs
 from trainstation.config_utils import BuildableArgs
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, STEP, THROUGHPUT, TOKENS
+from trainstation.constants import (
+    EXTRA_METRICS,
+    GRAD_NORM,
+    LEARNING_RATE,
+    MEMORY,
+    MOE_ROUTER_AUX_LOSS,
+    MOE_Z_LOSS,
+    PARAM_NORM,
+    STEP,
+    THROUGHPUT,
+    TOKENS,
+)
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics, log_rank_0
 from trainstation.parallel import ProcessGroupManager
@@ -110,6 +121,7 @@ def track_metrics(
     key_colors = {
         LEARNING_RATE: color.magenta,
         "loss": color.green,
+        "lm_loss": color.green,
         "grad_norm": color.orange,
         "tps": color.blue,
         "model_tflops": color.cyan,
@@ -143,7 +155,12 @@ def track_metrics(
                 )
         else:
             for key in metrics_tracker:
+                # the statistics of every parameter are only tracked
                 if context in [PARAM_NORM, GRAD_NORM] or key == TOKENS:
+                    continue
+
+                # the MoE losses summed across the layers are printed, the metrics of every layer are only tracked
+                if context == EXTRA_METRICS and key not in [MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS]:
                     continue
 
                 if context == THROUGHPUT and key not in throughput_formats:
