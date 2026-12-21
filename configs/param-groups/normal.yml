@@ -1,6 +1,3 @@
-# Point a training config at this file with:
-#   optimizer_args:
-#     param_groups: configs/param-groups/normal.yml
 - name: no_weight_decay
   module_matches:
     - class_name: LayerNorm
@@ -12,15 +9,10 @@
     - class_name: PNorm
       parameter_names:
         - weight
-    - class_name: MoE
-      parameter_names:
-        - router.weight
   patterns:
     - "*.bias"
   params_group_kwargs:
     weight_decay: 0
-    # with AdamHyperball, the norms and routers are trained freely (the hyperball would keep their norm fixed)
-    hyperball: false
 
 - name: normal
   patterns:
