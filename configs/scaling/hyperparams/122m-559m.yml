@@ -418,6 +418,7 @@ model_args:
           head_dim: 128
           attention_multiplier_method: 1 / head_dim
           exclusive_self_attention: true
+          use_rope: true
         mlp_block_norm: *norm
         mlp_block:
           type: MLP
@@ -531,7 +532,7 @@ model_args:
 
 save_args:
   save_path: /mnt/shared/mayank/checkpoints/moe
-  save_interval: 100
+  save_interval: 36000
 
 logging_args:
   log_interval: 10
@@ -542,7 +543,7 @@ logging_args:
       - token-scaling
 
 training_parameters:
-  num_training_steps: 2500
+  num_training_steps: 3600
   eval_interval: 250
   micro_batch_size: 48
   gradient_accumulation_steps: 1
@@ -562,8 +563,8 @@ optimizer_args:
 lr_scheduler_args:
   lr_decay_style: cosine
   num_constant_steps: 0
-  num_warmup_steps: 2500
-  num_decay_steps: 22500
+  num_warmup_steps: 3600
+  num_decay_steps: 32400
 
 mixed_precision_args:
   dtype: bf16
