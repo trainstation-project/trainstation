@@ -14,7 +14,7 @@ from trainstation.checkpointing import (
     load_checkpoint_for_training,
     save_checkpoint,
 )
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
+from trainstation.constants import AUX_LOSS, GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
 from trainstation.containers import ModelContainer
 from trainstation.data import MegatronDataLoader, get_eval_groups, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
@@ -58,10 +58,10 @@ def forward_backward(
     model: nn.Module,
     aux_loss_multiplier: float,
     torch_compile: bool,
-) -> torch.Tensor:
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     # the loss applies the LM head to chunks of tokens, the logits of all the tokens never exist
     output = model(input_ids, compute_logits=False)
-    loss = get_autoregressive_language_modeling_loss(
+    lm_loss = get_autoregressive_language_modeling_loss(
         output.last_hidden_state,
         model.get_lm_head_weight(),
         labels,
@@ -71,10 +71,16 @@ def forward_backward(
 
     # the MoE losses are means over the micro batch, averaged across the gradient accumulation steps and the data
     # parallel ranks (FSDP sums the gradients across the ranks)
-    aux_loss = output.extra_metrics.aggregate_loss() * aux_loss_multiplier
-    (loss + aux_loss).backward()
+    loss = lm_loss + output.extra_metrics.aggregate_loss() * aux_loss_multiplier
+    loss.backward()
 
-    return loss.detach()
+    # the MoE losses (without their coefficients) and expert frequencies of the micro batch, in fp32 so they share
+    # the all-reduce of their shape
+    extra_metrics = {
+        key: value.detach().float() for key, value in output.extra_metrics.get_metrics_for_logging().items()
+    }
+
+    return {"loss": loss.detach(), "lm_loss": lm_loss.detach()}, extra_metrics
 
 
 def train_step(
@@ -86,9 +92,9 @@ def train_step(
     sync_every_gradient_accumulation_step: bool,
     gradient_accumulation_steps: int,
     track_model_statistics: bool,
-    forward_backward_function: Callable[..., torch.Tensor],
+    forward_backward_function: Callable[..., tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]],
     graph_capture: bool,
-) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
+) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
     assert len(model_container) == 1
     model = model_container[0]
 
@@ -97,6 +103,7 @@ def train_step(
         model.set_requires_gradient_sync(False)
 
     train_metrics_tracker = MetricsTrackingDict({})
+    extra_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
 
@@ -114,12 +121,13 @@ def train_step(
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        # with graph capture, the loss is the graph's output (overwritten by the next replay), it is added to the
-        # tracker right away
-        loss = forward_backward_function(input_ids, labels, lm_loss_multiplier)
+        # with graph capture, the metrics are the graph's outputs (overwritten by the next replay), they are added to
+        # the trackers right away
+        losses, extra_metrics = forward_backward_function(input_ids, labels, lm_loss_multiplier)
 
         with torch.inference_mode():
-            train_metrics_tracker = train_metrics_tracker + {"loss": loss}
+            train_metrics_tracker = train_metrics_tracker + losses
+            extra_metrics_tracker = extra_metrics_tracker + extra_metrics
 
     if track_model_statistics:
         param_norm_tracker = param_norm_tracker + get_statistics_from_tensors(
@@ -143,7 +151,10 @@ def train_step(
         train_metrics_tracker = train_metrics_tracker.all_reduce(average=False)
         train_metrics_tracker["grad_norm"] = grad_norm
 
-    return train_metrics_tracker, param_norm_tracker, grad_norm_tracker, data_loading_time
+        # the MoE metrics are of a micro batch, they are averaged across the micro batches and the ranks
+        extra_metrics_tracker = (extra_metrics_tracker / gradient_accumulation_steps).all_reduce(average=True)
+
+    return train_metrics_tracker, extra_metrics_tracker, param_norm_tracker, grad_norm_tracker, data_loading_time
 
 
 def train(
@@ -269,6 +280,7 @@ def train(
     data_loading_time = 0
 
     train_metrics_tracker = MetricsTrackingDict({})
+    extra_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
     stopped_by_killswitch = False
@@ -280,20 +292,23 @@ def train(
         global_step_in_tokens += tokens_per_batch
         garbage_collection.step(global_step)
 
-        _train_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = train_step(
-            model_container=model_container,
-            optimizer_container=optimizer_container,
-            lr_scheduler_container=lr_scheduler_container,
-            train_dataloader=train_dataloader,
-            gradient_clipping=gradient_clipping,
-            sync_every_gradient_accumulation_step=sync_every_gradient_accumulation_step,
-            gradient_accumulation_steps=gradient_accumulation_steps,
-            track_model_statistics=track_model_statistics,
-            forward_backward_function=forward_backward_function,
-            graph_capture=graph_capture,
+        _train_metrics_tracker, _extra_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = (
+            train_step(
+                model_container=model_container,
+                optimizer_container=optimizer_container,
+                lr_scheduler_container=lr_scheduler_container,
+                train_dataloader=train_dataloader,
+                gradient_clipping=gradient_clipping,
+                sync_every_gradient_accumulation_step=sync_every_gradient_accumulation_step,
+                gradient_accumulation_steps=gradient_accumulation_steps,
+                track_model_statistics=track_model_statistics,
+                forward_backward_function=forward_backward_function,
+                graph_capture=graph_capture,
+            )
         )
 
         train_metrics_tracker = train_metrics_tracker + _train_metrics_tracker
+        extra_metrics_tracker = extra_metrics_tracker + _extra_metrics_tracker
         param_norm_tracker = param_norm_tracker + _param_norm_tracker
         grad_norm_tracker = grad_norm_tracker + _grad_norm_tracker
         data_loading_time += _data_loading_time
@@ -306,6 +321,7 @@ def train(
             step_time = time_elapsed / steps_since_start_time
 
             train_metrics_tracker = train_metrics_tracker / log_interval
+            extra_metrics_tracker = extra_metrics_tracker / log_interval
             param_norm_tracker = param_norm_tracker / log_interval
             grad_norm_tracker = grad_norm_tracker / log_interval
 
@@ -344,6 +360,7 @@ def train(
                 experiments_tracker=experiments_tracker,
                 metrics_trackers=[
                     (train_metrics_tracker, TRAIN),
+                    (extra_metrics_tracker, AUX_LOSS),
                     (param_norm_tracker, PARAM_NORM),
                     (grad_norm_tracker, GRAD_NORM),
                     (throughput_tracker, THROUGHPUT),
@@ -358,6 +375,7 @@ def train(
 
             # reset stats
             train_metrics_tracker = MetricsTrackingDict({})
+            extra_metrics_tracker = MetricsTrackingDict({})
             param_norm_tracker = MetricsTrackingDict({})
             grad_norm_tracker = MetricsTrackingDict({})
 

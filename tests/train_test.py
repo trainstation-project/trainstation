@@ -14,7 +14,10 @@ from torch.utils.cpp_extension import is_ninja_available
 from transformers import PreTrainedTokenizerFast
 
 from tests.helpers import get_toy_transformer_config
+from tests.modeling_utils.transformer_test import _block_config, _get_transformer, _moe_config
+from trainstation.constants import MOE_EXPERT_FREQUENCY, MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS
 from trainstation.data.megatron import MMapIndexedDatasetBuilder, get_bin_path, get_idx_path
+from trainstation.train import forward_backward
 from trainstation.utils import load_yaml
 
 
@@ -235,3 +238,33 @@ def test_pretraining_tracks_the_perplexity(tmp_path) -> None:
 
     for loss, perplexity in zip(val_losses, val_perplexities):
         assert perplexity == pytest.approx(math.exp(loss), rel=0.02, abs=1e-3)
+
+
+def test_forward_backward_returns_the_losses_and_the_moe_metrics() -> None:
+    model = _get_transformer(block=_block_config(mlp_block=_moe_config()))
+    input_ids = torch.randint(0, 32, (2, 6))
+    labels = torch.randint(0, 32, (2, 6))
+
+    losses, extra_metrics = forward_backward(
+        input_ids, labels, lm_loss_multiplier=1 / 12, model=model, aux_loss_multiplier=0.5, torch_compile=False
+    )
+
+    # the unweighted MoE losses of every layer and their totals, the expert frequency of every layer
+    num_layers = len(model.blocks)
+    for prefix in [MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS]:
+        assert torch.allclose(extra_metrics[prefix], sum(extra_metrics[f"{prefix}/{i}"] for i in range(num_layers)))
+
+    for i in range(num_layers):
+        # every token is routed to 2 experts
+        assert extra_metrics[f"{MOE_EXPERT_FREQUENCY}/{i}"].sum() == 2 * input_ids.numel()
+
+    assert all(value.dtype == torch.float32 and not value.requires_grad for value in extra_metrics.values())
+
+    # the loss is the LM loss and the weighted MoE losses
+    moe = model.blocks[0].mlp_block
+    aux_loss = (
+        moe.load_balancer.config.coefficient * extra_metrics[MOE_ROUTER_AUX_LOSS]
+        + moe.config.z_loss_coefficient * extra_metrics[MOE_Z_LOSS]
+    )
+    assert torch.allclose(losses["loss"].float(), losses["lm_loss"].float() + 0.5 * aux_loss)
+    assert all(param.grad is not None for param in model.parameters())
