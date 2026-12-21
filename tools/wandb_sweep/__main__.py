@@ -5,14 +5,13 @@ run a W&B sweep, one training job per trial:
 --cluster names a cluster of tools/wandb_sweep/clusters.yml, its type picks how the trials train:
     local       one after another on this node
     slurm       one sbatch of the cluster's job_script per trial, over ssh in the cluster's checkout
-    kubernetes  one copy of the cluster's job per trial, which clones this commit and runs tools.wandb_sweep.trial
+    kubernetes  one copy of the cluster's job per trial, which clones this commit and trains
                 (with a `logdir`, the output of every trial is also appended to <logdir>/<run id>.log)
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
-optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. A kubernetes job asks for its trial
-only once it starts (see tools/wandb_sweep/trial.py), so W&B numbers the runs in the order they start and a job deleted
-before it starts takes no trial. Pass --sweep_id to add trials to an existing sweep. A grid sweep runs all of its
-remaining trials, --count is needed for a random or bayes sweep.
+optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Every trial is named by its params
+(lr=0.002). Pass --sweep_id to add trials to an existing sweep. A grid sweep runs all of its remaining trials, --count
+is needed for a random or bayes sweep.
 """
 
 import argparse
@@ -23,7 +22,6 @@ import shlex
 import socket
 import subprocess
 import time
-import uuid
 
 import yaml
 
@@ -62,10 +60,10 @@ git init -q /opt/workdir/trainstation
 cd /opt/workdir/trainstation
 git fetch -q --depth 1 {repo_url} {commit}
 git checkout -q FETCH_HEAD
-printf '%s' "${{SWEEP_BASE_CONFIG}}" > sweep-base.yml
+printf '%s' "${{SWEEP_TRIAL_CONFIG}}" > sweep-trial.yml
 export TOKENIZERS_PARALLELISM=false
 export TRITON_PRINT_AUTOTUNING=1
-exec python -m tools.wandb_sweep.trial --config sweep-base.yml --nproc_per_node {num_gpus}{logdir}
+torchrun --nproc_per_node={num_gpus} -m trainstation.train --config sweep-trial.yml
 """
 
 # with a `logdir` in the cluster, the output of a trial is also appended to its log (named by the W&B run id, like
@@ -141,10 +139,13 @@ def _get_grid_size(parameters: dict) -> int:
     return size
 
 
-def _next_trial(api_key: str, entity: str | None, project: str, sweep_id: str) -> tuple[str | None, dict]:
+def _next_trial(
+    api_key: str, entity: str | None, project: str, sweep_id: str, timeout: float = 60
+) -> tuple[str | None, dict]:
     """registers an agent with the sweep and asks it for a trial, returns (run_id, params) or (None, {}) once
-    the sweep is done. We talk to the server directly instead of using wandb.agent, which would start the
-    run in this process and not in the training ranks."""
+    the sweep is done, and raises TimeoutError if the sweep sends neither within timeout seconds (many agents
+    asking at once can wait minutes). We talk to the server directly instead of using wandb.agent, which would
+    start the run in this process and not in the training ranks."""
 
     agent = _graphql(
         api_key,
@@ -153,7 +154,8 @@ def _next_trial(api_key: str, entity: str | None, project: str, sweep_id: str) -
     )
     agent_id = agent["createAgent"]["agent"]["id"]
 
-    for _ in range(30):
+    waited = 0
+    while True:
         data = _graphql(api_key, _AGENT_HEARTBEAT, {"id": agent_id, "metrics": "{}", "runState": "{}"})
         for command in json.loads(data["agentHeartbeat"]["commands"] or "[]"):
             if command.get("type") == "run":
@@ -162,9 +164,13 @@ def _next_trial(api_key: str, entity: str | None, project: str, sweep_id: str) -
                 return command["run_id"], params
             if command.get("type") in ("stop", "exit"):
                 return None, {}
-        time.sleep(2)
 
-    return None, {}
+        if waited >= timeout:
+            raise TimeoutError(f"sweep {sweep_id} sent no trial in {timeout:g} seconds")
+        # ask every 2 seconds for the first minute, then every 10
+        interval = 2 if waited < 60 else 10
+        time.sleep(interval)
+        waited += interval
 
 
 class _AnchorKeepingLoader(yaml.SafeLoader):
@@ -216,6 +222,14 @@ def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
         mapping.value[index] = (mapping.value[index][0], value_node)
 
 
+def _get_trial_name(run_id: str, params: dict) -> str:
+    """the W&B name of a trial, its swept params by their last key (lr=0.002), or the run id without params"""
+
+    if not params:
+        return run_id
+    return ",".join(f"{key.rsplit('.', 1)[-1]}={value}" for key, value in sorted(params.items()))
+
+
 def _get_trial_config(base_config: str, run_id: str, params: dict) -> str:
     """the YAML of the base config with the params of the trial filled in, it keeps the anchors and aliases of
     the base config with their names (comments are dropped)"""
@@ -230,12 +244,9 @@ def _get_trial_config(base_config: str, run_id: str, params: dict) -> str:
     for dotted_key, value in params.items():
         _set(config, dotted_key, value)
 
-    # let wandb name every trial and keep their checkpoints apart
-    wandb_args = config.value[_get_value_index(config, "logging_args")][1]
-    wandb_args = wandb_args.value[_get_value_index(wandb_args, "wandb_args")][1]
-    name_index = _get_value_index(wandb_args, "name")
-    if name_index is not None:
-        wandb_args.value.pop(name_index)
+    # name every trial by its params and keep their checkpoints apart: W&B numbers the runs of a sweep by how many
+    # it had when it handed the trial out, so trials that start together get the same number and the same colour
+    _set(config, "logging_args.wandb_args.name", _get_trial_name(run_id, params))
 
     save_path = yaml.safe_load(base_config).get("save_args", {}).get("save_path")
     save_path = params.get("save_args.save_path", save_path)
@@ -306,27 +317,25 @@ def _get_logged_command(command: str, log: str) -> str:
     return _LOGGED_COMMAND.format(command=command, log=shlex.quote(log))
 
 
-def _submit_kubernetes(base_config: str, env: dict, commit: str, cluster: dict) -> None:
-    """submits a job without a trial, it asks the sweep server for one once it starts"""
-
+def _submit_kubernetes(config: str, env: dict, run_id: str, commit: str, cluster: dict) -> None:
     with open(os.path.join(_REPO_ROOT, cluster["job"])) as f:
         job = yaml.safe_load(f)
 
-    # the run id isn't known before the job starts
-    job["metadata"]["name"] = f"{job['metadata']['name']}-sweep-{env['WANDB_SWEEP_ID']}-{uuid.uuid4().hex[:6]}"
+    job["metadata"]["name"] = f"{job['metadata']['name']}-sweep-{run_id}"
 
     container = job["spec"]["template"]["spec"]["containers"][0]
     # every GPU of the job, like amd.com/gpu or nvidia.com/gpu
     (num_gpus,) = [value for key, value in container["resources"]["limits"].items() if key.endswith("/gpu")]
 
-    logdir = f" --logdir {shlex.quote(cluster['logdir'])}" if "logdir" in cluster else ""
-    command = _KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus, logdir=logdir)
+    command = _KUBERNETES_COMMAND.format(repo_url=_REPO_URL, commit=commit, num_gpus=num_gpus)
+    if "logdir" in cluster:
+        command = _get_logged_command(command, os.path.join(cluster["logdir"], f"{run_id}.log"))
 
     container["args"] = [command]
     container.pop("stdin", None)
     container.pop("tty", None)
     container["env"] = [{"name": key, "value": value} for key, value in env.items()] + [
-        {"name": "SWEEP_BASE_CONFIG", "value": base_config},
+        {"name": "SWEEP_TRIAL_CONFIG", "value": config},
         # the API key stays in a secret: kubectl create secret generic wandb --from-literal=WANDB_API_KEY=...
         {
             "name": "WANDB_API_KEY",
@@ -405,16 +414,14 @@ def main() -> None:
         count = _get_grid_size(sweep_config["parameters"]) - num_runs
         print(f"{count} trials left in the grid")
 
-    if cluster["type"] == "kubernetes":
-        for _ in range(count):
-            _submit_kubernetes(base_config, _get_sweep_env(sweep_id, project, entity), commit, cluster)
-        print(f"submitted {count} jobs to sweep {sweep_id}, each asks for its trial once it starts")
-        return
-
     os.makedirs(args.output_dir, exist_ok=True)
 
     for _ in range(count):
-        run_id, params = _next_trial(api_key, entity, project, sweep_id)
+        try:
+            run_id, params = _next_trial(api_key, entity, project, sweep_id)
+        except TimeoutError as error:
+            print(error)
+            break
         if run_id is None:
             print("the sweep has no more trials")
             break
@@ -429,8 +436,10 @@ def main() -> None:
         env = _get_trial_env(run_id, sweep_id, project, entity)
         if cluster["type"] == "local":
             _run_local(config_path, env, args)
-        else:
+        elif cluster["type"] == "slurm":
             _submit_slurm(config, env, run_id, args, cluster, api_key)
+        else:
+            _submit_kubernetes(config, env, run_id, commit, cluster)
 
 
 if __name__ == "__main__":
