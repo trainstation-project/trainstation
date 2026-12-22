@@ -67,6 +67,7 @@ evaluate(
     model_container=model_container,
     global_step=1,
     global_step_in_tokens=12,
+    global_step_in_flops=1e6,
     experiments_tracker=ExperimentsTracker(None, None),
     context="val",
     torch_compile=False,
