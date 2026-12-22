@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from typing import TYPE_CHECKING, Iterable
 
 import torch
@@ -21,6 +22,40 @@ if is_wandb_available():
 
 # track the Slurm job in W&B per run
 _JOB_ID = os.getenv("SLURM_JOB_ID")
+
+
+def get_git_info() -> dict:
+    """the commit and branch of the code that runs and whether it has uncommitted changes, empty without git or
+    outside a checkout"""
+
+    # one git call: the commit and branch are headers (# branch.oid, # branch.head) and every changed file is a line,
+    # untracked files (like the config a sweep trial writes into its checkout) aren't changes of the code
+    try:
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain=v2", "--branch", "--untracked-files=no"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return {}
+
+    headers = {}
+    changes = []
+    for line in status.splitlines():
+        if line.startswith("# "):
+            key, _, value = line[2:].partition(" ")
+            headers[key] = value
+        else:
+            changes.append(line)
+
+    return {
+        "trainstation_commit": headers["branch.oid"],
+        # (detached) for a checkout of a commit
+        "trainstation_branch": headers["branch.head"],
+        "trainstation_modified": len(changes) > 0,
+    }
 
 
 class ExperimentsTracker:
@@ -63,6 +98,9 @@ class ExperimentsTracker:
 
         if self.tracking_enabled:
             args: dict = args.to_dict()
+
+            for k, v in get_git_info().items():
+                args.setdefault(k, v)
 
             for k, v in extra_metadata.items():
                 if k in args:
