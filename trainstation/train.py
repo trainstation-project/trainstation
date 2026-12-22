@@ -225,6 +225,9 @@ def train(
     sequence_length = args.dataset.sequence_length
     tokens_per_batch = global_batch_size * sequence_length
     global_step_in_tokens = global_step * tokens_per_batch
+    # the model FLOPs of the training so far (the x-axis of loss against compute), the backward counted as twice the
+    # forward and without the recomputation of activation checkpointing (like the MFU)
+    global_step_in_flops = global_step * num_model_flops_per_step
 
     eval_kwargs = dict(
         model_container=model_container,
@@ -241,6 +244,7 @@ def train(
             groups=val_groups,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
+            global_step_in_flops=global_step_in_flops,
             context="val",
             **eval_kwargs,
         )
@@ -305,6 +309,7 @@ def train(
         global_step += 1
         steps_since_start_time += 1
         global_step_in_tokens += tokens_per_batch
+        global_step_in_flops += num_model_flops_per_step
         garbage_collection.step(global_step)
 
         _train_metrics_tracker, _extra_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = (
@@ -338,9 +343,7 @@ def train(
             train_metrics_tracker = train_metrics_tracker / log_interval
             train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
             train_metrics_tracker[TOKENS] = global_step_in_tokens
-            # the compute of the training so far (the x-axis of loss against compute), the backward counted as twice
-            # the forward and without the recomputation of activation checkpointing (like the MFU)
-            train_metrics_tracker[FLOPS] = global_step * num_model_flops_per_step
+            train_metrics_tracker[FLOPS] = global_step_in_flops
 
             param_norm_tracker = param_norm_tracker / log_interval
             grad_norm_tracker = grad_norm_tracker / log_interval
@@ -408,6 +411,7 @@ def train(
                 groups=val_groups,
                 global_step=global_step,
                 global_step_in_tokens=global_step_in_tokens,
+                global_step_in_flops=global_step_in_flops,
                 context="val",
                 **eval_kwargs,
             )
@@ -445,6 +449,7 @@ def train(
             groups=test_groups,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
+            global_step_in_flops=global_step_in_flops,
             context="test",
             **eval_kwargs,
         )

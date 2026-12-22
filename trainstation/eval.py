@@ -6,6 +6,7 @@ import torch
 from torch.distributed.fsdp import FSDPModule
 
 from trainstation.accelerator import Accelerator
+from trainstation.constants import FLOPS, TOKENS
 from trainstation.containers import ModelContainer
 from trainstation.data import MegatronDataLoader
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_rank_0
@@ -44,9 +45,6 @@ def track_val_metrics(
     message += f", group_name = {'all' if group_name is None else group_name}"
 
     for key in metrics_tracker:
-        if key == "tokens":
-            continue
-
         message += f", {color.green if key == 'loss' else color.reset}{context}-{key} = {metrics_tracker[key]:.4f}"
 
     log_rank_0(logging.INFO, message + color.reset)
@@ -55,16 +53,12 @@ def track_val_metrics(
     experiments_tracker.track(message, step=global_step, context=context)
 
 
-def _get_val_metrics(
-    totals: torch.Tensor, global_step_in_tokens: int, track_bits_per_byte: bool
-) -> MetricsTrackingDict:
+def _get_val_metrics(totals: torch.Tensor, track_bits_per_byte: bool) -> MetricsTrackingDict:
     """the metrics of the summed loss, number of tokens and number of bytes of an evaluation"""
 
     # normalized by the number of tokens, like the training loss
     loss = totals[0] / totals[1]
-    metrics_tracker = MetricsTrackingDict(
-        {"loss": loss, "perplexity": torch.exp(loss), "tokens": global_step_in_tokens}
-    )
+    metrics_tracker = MetricsTrackingDict({"loss": loss, "perplexity": torch.exp(loss)})
 
     if track_bits_per_byte:
         metrics_tracker["bits-per-byte"] = get_bits_per_byte(totals[0], totals[2])
@@ -79,6 +73,7 @@ def evaluate(
     model_container: ModelContainer,
     global_step: int,
     global_step_in_tokens: int,
+    global_step_in_flops: float,
     experiments_tracker: ExperimentsTracker,
     context: str,
     torch_compile: bool,
@@ -94,6 +89,7 @@ def evaluate(
         model_container (ModelContainer): container of models
         global_step (int): global step during training
         global_step_in_tokens (int): global step during training in number of tokens
+        global_step_in_flops (float): model FLOPs of the training so far
         experiments_tracker (ExperimentsTracker): metrics tracker
         context (str): context
         torch_compile (bool): compile the loss
@@ -113,11 +109,7 @@ def evaluate(
         context=context,
     )
 
-    get_metrics = partial(
-        _get_val_metrics,
-        global_step_in_tokens=global_step_in_tokens,
-        track_bits_per_byte=token_byte_lengths is not None,
-    )
+    get_metrics = partial(_get_val_metrics, track_bits_per_byte=token_byte_lengths is not None)
 
     # the totals of all the dataloaders
     all_totals = torch.zeros(3, dtype=torch.float64)
@@ -178,6 +170,12 @@ def evaluate(
 
     if num_evaluated > 1:
         track_val_metrics(metrics_tracker=get_metrics(all_totals), group_name=None, **track_kwargs)
+
+    # the progress of the training at the evaluation (like train/tokens and train/flops), once for all the groups
+    if num_evaluated > 0:
+        experiments_tracker.track(
+            {TOKENS: global_step_in_tokens, FLOPS: global_step_in_flops}, step=global_step, context=context
+        )
 
     # the forward of an FSDP unit that isn't resharded after forward (the root) leaves its parameters gathered, which
     # only a backward reshards. A captured training step replays without FSDP's bookkeeping, so the unit would stay
