@@ -1,4 +1,4 @@
-# maturin builds the Rust extension (Cargo.toml) into the package, an editable install puts it next to its source
+# maturin builds the Rust of the package (Cargo.toml) into it, an editable install puts it next to its source
 [build-system]
 requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
@@ -64,9 +64,13 @@ torch = [{ index = "pytorch-rocm", extra = "rocm" }]
 # only on the PyTorch ROCm index, the packages of the same names on PyPI are unrelated
 triton-rocm = { index = "pytorch-rocm" }
 
+# the crate (Cargo.toml) is the native module trainstation.data.megatron.dataset.utils._C next to its source, the
+# __init__.py of the folder wraps it. The Rust source stays out of the wheel.
 [tool.maturin]
-module-name = "trainstation.data.megatron.dataset.utils.helpers"
+module-name = "trainstation.data.megatron.dataset.utils._C"
+python-source = "."
 features = ["pyo3/extension-module"]
+exclude = ["trainstation/**/*.rs"]
 
 [tool.isort]
 ensure_newline_before_comments = true
