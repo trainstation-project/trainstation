@@ -136,11 +136,11 @@ def test_constant_scheduler_rejects_decay_steps() -> None:
         _scheduler(ConstantScheduler, num_decay_steps=4)
 
 
-_POWER_ARGS = {"num_constant_steps": 0, "a": 1e-3, "b": -0.5, "c": 1}
+_POWER_ARGS = {"num_constant_steps": 0, "a": 1e-3, "b": -0.5}
 
 
-def _power_factor(step: int, a: float = 1e-3, b: float = -0.5, c: float = 1) -> float:
-    return min(1, a / _LR * (step * c) ** b)
+def _power_factor(step: int, a: float = 1e-3, b: float = -0.5) -> float:
+    return min(1, a / _LR * step**b)
 
 
 def test_power_scheduler_warms_up_to_the_power_curve() -> None:
@@ -163,6 +163,35 @@ def test_power_scheduler_is_capped_at_optimizer_lr() -> None:
 
     for step in range(_WARMUP, _TRAINING_STEPS + 1):
         assert _factor(scheduler, step) == 1
+
+
+def test_power_scheduler_decays_linearly_at_the_end() -> None:
+    num_decay_steps = 4
+    decay_start = _TRAINING_STEPS - num_decay_steps
+    scheduler = _scheduler(PowerScheduler, **_POWER_ARGS, num_decay_steps=num_decay_steps)
+
+    # the power law until the decay, then a line from it to the decay factor at the end of the training
+    for step in range(_WARMUP, decay_start + 1):
+        assert _factor(scheduler, step) == pytest.approx(_power_factor(step))
+
+    start = _power_factor(decay_start)
+    for x in range(num_decay_steps + 1):
+        expected = start + (_DECAY_FACTOR - start) * x / num_decay_steps
+        assert _factor(scheduler, decay_start + x) == pytest.approx(expected)
+
+    assert _factor(scheduler, _TRAINING_STEPS + 3) == pytest.approx(_DECAY_FACTOR)
+
+
+def test_power_scheduler_without_decay_steps_doesnt_decay() -> None:
+    scheduler = _scheduler(PowerScheduler, **_POWER_ARGS)
+
+    assert _factor(scheduler, _TRAINING_STEPS) == pytest.approx(_power_factor(_TRAINING_STEPS))
+
+
+@pytest.mark.parametrize("num_decay_steps", [0, _TRAINING_STEPS + 1])
+def test_power_scheduler_rejects_bad_decay_steps(num_decay_steps: int) -> None:
+    with pytest.raises(AssertionError, match="invalid num_decay_steps"):
+        _scheduler(PowerScheduler, **_POWER_ARGS, num_decay_steps=num_decay_steps)
 
 
 def test_power_scheduler_rejects_constant_steps() -> None:
