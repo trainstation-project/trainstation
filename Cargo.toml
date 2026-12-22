@@ -1,5 +1,5 @@
-# the Rust extension of the package (the index builders of the megatron datasets), built by maturin when the package
-# is installed (pyproject.toml)
+# the Rust of the package (the index builders of the megatron datasets), built by maturin into
+# trainstation.data.megatron.dataset.utils._C when the package is installed (pyproject.toml)
 [package]
 name = "trainstation"
 version = "0.1.0"
@@ -8,9 +8,7 @@ rust-version = "1.85"
 publish = false
 
 [lib]
-name = "helpers"
-path = "trainstation/data/megatron/dataset/utils/helpers.rs"
-crate-type = ["cdylib"]
+path = "trainstation/data/megatron/dataset/utils/mod.rs"
 
 [dependencies]
 numpy = "0.30.0"

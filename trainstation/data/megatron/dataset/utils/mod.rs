@@ -112,7 +112,8 @@ fn build_sample_idx<'py>(
 }
 
 #[pymodule]
-fn helpers(module: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pyo3(name = "_C")]
+fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(build_blending_indices, module)?)?;
     module.add_function(wrap_pyfunction!(build_sample_idx, module)?)?;
     Ok(())
