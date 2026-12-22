@@ -6,6 +6,8 @@ THROUGHPUT = "throughput"
 MEMORY = "memory"
 TRAIN = "train"
 TOKENS = "tokens"
+# the model FLOPs of the training so far
+FLOPS = "flops"
 LEARNING_RATE = "learning_rate"
 MOE_ROUTER_AUX_LOSS = "moe_router_aux_loss"
 MOE_Z_LOSS = "moe_z_loss"

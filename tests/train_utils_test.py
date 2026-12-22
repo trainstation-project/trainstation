@@ -9,7 +9,17 @@ from tests.arguments_test import _training_config
 from tests.helpers import get_toy_transformer_config
 from trainstation import train_utils
 from trainstation.arguments import TrainingArgs
-from trainstation.constants import EXTRA_METRICS, GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TRAIN
+from trainstation.constants import (
+    EXTRA_METRICS,
+    FLOPS,
+    GRAD_NORM,
+    LEARNING_RATE,
+    MEMORY,
+    PARAM_NORM,
+    THROUGHPUT,
+    TOKENS,
+    TRAIN,
+)
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import MetricsTrackingDict
 from trainstation.modeling_utils import Transformer
@@ -55,7 +65,10 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
         global_step_in_tokens=1000,
         experiments_tracker=experiments_tracker,
         metrics_trackers=[
-            (MetricsTrackingDict({"loss": 7.5, "lm_loss": 7.25, LEARNING_RATE: 3e-4}), TRAIN),
+            (
+                MetricsTrackingDict({"loss": 7.5, "lm_loss": 7.25, LEARNING_RATE: 3e-4, TOKENS: 1000, FLOPS: 6.4e18}),
+                TRAIN,
+            ),
             (
                 MetricsTrackingDict(
                     {
@@ -78,6 +91,7 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     assert experiments_tracker.tracked["throughput/data_loading (%)"] == 0.44
     assert experiments_tracker.tracked["memory/num_ooms"] == 0
     assert experiments_tracker.tracked["extra_metrics/moe_z_loss"] == 3.0
+    assert experiments_tracker.tracked["train/flops"] == 6.4e18
 
     # only the headline metrics are printed
     message = re.sub(r"\x1b\[[0-9;]*m", "", messages[0])
@@ -95,6 +109,8 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     assert "hfu (%) = 55.12" in message
     assert "step_time (sec) = 2.2758" in message
     assert "billion_tokens_per_day" not in message and "max_active" not in message
+    # the step and its tokens head the message, the FLOPs so far are only tracked
+    assert "train-flops" not in message and "train-tokens" not in message
 
 
 def _models_with_grads(grads: list[list[float]]) -> ModelContainer:

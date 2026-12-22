@@ -16,6 +16,7 @@ from trainstation.checkpointing import (
 )
 from trainstation.constants import (
     EXTRA_METRICS,
+    FLOPS,
     GRAD_NORM,
     LEARNING_RATE,
     MEMORY,
@@ -337,6 +338,9 @@ def train(
             train_metrics_tracker = train_metrics_tracker / log_interval
             train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
             train_metrics_tracker[TOKENS] = global_step_in_tokens
+            # the compute of the training so far (the x-axis of loss against compute), the backward counted as twice
+            # the forward and without the recomputation of activation checkpointing (like the MFU)
+            train_metrics_tracker[FLOPS] = global_step * num_model_flops_per_step
 
             param_norm_tracker = param_norm_tracker / log_interval
             grad_norm_tracker = grad_norm_tracker / log_interval
@@ -517,7 +521,14 @@ def main() -> None:
     experiments_tracker = ExperimentsTracker(
         wandb_args=args.logging_args.wandb_args, checkpoint_metadata=experiments_tracker_state_dict
     )
-    experiments_tracker.log_args(args, num_parameters=num_parameters, active_parameters=active_parameters)
+
+    experiments_tracker.log_args(
+        args,
+        num_parameters=num_parameters,
+        active_parameters=active_parameters,
+        num_model_flops_per_step=num_model_flops_per_step,
+        num_hardware_flops_per_step=num_hardware_flops_per_step,
+    )
 
     log_rank_0(logging.INFO, process_group_manager)
     log_rank_0(logging.INFO, f"total accelerators = {process_group_manager.get_world_size()}")
