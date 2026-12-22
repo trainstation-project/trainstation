@@ -37,6 +37,7 @@ from trainstation.logging_utils import (
     TorchProfiler,
     get_peak_flops,
     get_statistics_from_tensors,
+    log_environment,
     log_rank_0,
 )
 from trainstation.metrics import get_moe_load_metrics, split_expert_frequencies
@@ -518,6 +519,7 @@ def main() -> None:
     log_rank_0(logging.INFO, f"data parallel size = {process_group_manager.get_data_parallel_world_size()}")
 
     args.log_args()
+    log_environment()
 
     log_rank_0(logging.INFO, "------------------------ model & optimizer list ------------------------")
     for model in model_container:
