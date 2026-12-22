@@ -77,6 +77,8 @@ git init -q /opt/workdir/trainstation
 cd /opt/workdir/trainstation
 git fetch -q --depth 1 {repo_url} {commit}
 git checkout -q FETCH_HEAD
+# builds the Rust extension of the package into the checkout, the dependencies are in the image
+uv pip install -q --no-deps -e .
 printf '%s' "${{SWEEP_TRIAL_CONFIG}}" > sweep-trial.yml
 export TOKENIZERS_PARALLELISM=false
 export TRITON_PRINT_AUTOTUNING=1

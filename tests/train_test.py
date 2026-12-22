@@ -10,7 +10,6 @@ import torch
 import yaml
 from tokenizers import Tokenizer as RawTokenizer
 from tokenizers.models import WordLevel
-from torch.utils.cpp_extension import is_ninja_available
 from transformers import PreTrainedTokenizerFast
 
 from tests.helpers import get_toy_transformer_config
@@ -107,7 +106,6 @@ def _get_losses(output: str, split: str) -> list[float]:
     return [float(loss) for loss in re.findall(rf"{split}-loss = ([\d.]+)", output)]
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 @pytest.mark.parametrize("nproc", [1, 2])
 def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
     output = _run_pretraining(tmp_path, nproc)
@@ -129,7 +127,6 @@ def test_pretraining_reduces_loss(tmp_path, nproc: int) -> None:
     assert len(re.findall(r"step_time \(sec\) = [\d.]+", output)) == 4
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_pretraining_validates_before_training_only_when_asked(tmp_path) -> None:
     config = _training_config(tmp_path)
     config["training_parameters"].pop("eval_at_start")
@@ -139,7 +136,6 @@ def test_pretraining_validates_before_training_only_when_asked(tmp_path) -> None
     assert len(_get_losses(output, "val")) == 2
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_pretraining_tracks_the_eval_loss_per_dataloader_and_for_all(tmp_path) -> None:
     _build_dataset(f"{tmp_path}/other", num_documents=101)
 
@@ -179,7 +175,6 @@ _DISTRIBUTED_VARIANTS = {
 }
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 @pytest.mark.parametrize("variant", _DISTRIBUTED_VARIANTS.keys())
 def test_pretraining_with_distributed_args(tmp_path, variant: str) -> None:
     config = _training_config(tmp_path)
@@ -195,7 +190,6 @@ def test_pretraining_with_distributed_args(tmp_path, variant: str) -> None:
     assert val_losses[-1] < val_losses[0] / 2
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_example_config_trains(tmp_path) -> None:
     # the example config as is, only shrunk to a toy dataset and model so it runs quickly
     config = load_yaml(os.path.join(REPO_ROOT, "configs", "test.yml"))
@@ -223,7 +217,6 @@ def _save_tokenizer(path: str) -> None:
     PreTrainedTokenizerFast(tokenizer_object=tokenizer).save_pretrained(path)
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_pretraining_tracks_the_bits_per_byte_with_a_tokenizer(tmp_path) -> None:
     _save_tokenizer(f"{tmp_path}/tokenizer")
     config = _training_config(tmp_path)
@@ -240,7 +233,6 @@ def test_pretraining_tracks_the_bits_per_byte_with_a_tokenizer(tmp_path) -> None
         assert bpb == pytest.approx(loss / (math.log(2) * 38 / 16), rel=0.02, abs=1e-3)
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_pretraining_tracks_the_perplexity(tmp_path) -> None:
     output = _run_pretraining(tmp_path, nproc=1)
 

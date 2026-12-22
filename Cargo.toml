@@ -1,0 +1,18 @@
+# the Rust extension of the package (the index builders of the megatron datasets), built by maturin when the package
+# is installed (pyproject.toml)
+[package]
+name = "trainstation"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "helpers"
+path = "trainstation/data/megatron/dataset/utils/helpers.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+numpy = "0.30.0"
+# the stable ABI of python 3.12, one build for every newer python
+pyo3 = { version = "0.30.1", features = ["abi3-py312"] }

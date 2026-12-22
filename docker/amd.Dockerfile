@@ -2,9 +2,17 @@ FROM ubuntu:24.04
 
 COPY --from=ghcr.io/astral-sh/uv:0.9.13 /uv /uvx /bin/
 
+# the Rust toolchain that builds the extension of the package (Cargo.toml) when the checkout is installed, newer than
+# the rustc of Ubuntu 24.04 (1.75) for the rust-version of pyo3
+COPY --from=rust:1.97.1-slim /usr/local/rustup /usr/local/rustup
+COPY --from=rust:1.97.1-slim /usr/local/cargo /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git python3.12 \
-        # triton's kernel launchers and torch's C++ extensions (the dataset helpers) compile with them
+        # triton's kernel launchers compile with them, the Rust extension links with them
         g++ libc6-dev python3.12-dev \
         # for the interactive shells
         curl rsync openssh-client tmux vim \

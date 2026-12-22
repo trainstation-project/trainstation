@@ -4,14 +4,12 @@ import tempfile
 import numpy as np
 import pytest
 import torch
-from torch.utils.cpp_extension import is_ninja_available
 
 from trainstation.data.megatron import (
     BlendedDataset,
     GPTDataset,
     MMapIndexedDatasetBuilder,
     Split,
-    compile_helpers,
     get_bin_path,
     get_idx_path,
     normalize,
@@ -26,12 +24,8 @@ from trainstation.data.megatron.dataset.blended_megatron_dataset_builder import 
 from trainstation.parallel import ProcessGroupManager
 
 
-# compiling helpers.cpp needs ninja and a C++ compiler
-_requires_helpers = pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
-
-
 def _force_single_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    # build() and compile_helpers() normally run under torchrun, force the code paths a single process
+    # build() normally runs under torchrun, force the code paths a single process
     # (rank 0, world size 1) would take instead of setting up a process group
     monkeypatch.setattr(ProcessGroupManager, "is_initialized", staticmethod(lambda: False))
     monkeypatch.setattr(ProcessGroupManager, "get_global_rank", staticmethod(lambda: 0))
@@ -97,10 +91,8 @@ def _expected_sizes(num_samples_per_prefix: list[int], target_num_samples: int) 
     return _get_sizes_for_blend(normalize(num_samples_per_prefix), target_num_samples)
 
 
-@_requires_helpers
 def test_build_with_unweighted_blend_is_weighted_by_num_samples(monkeypatch: pytest.MonkeyPatch) -> None:
     _force_single_process(monkeypatch)
-    compile_helpers()
 
     with tempfile.TemporaryDirectory() as tmpdir:
         prefix1 = os.path.join(tmpdir, "dataset1")
@@ -126,10 +118,8 @@ def test_build_with_unweighted_blend_is_weighted_by_num_samples(monkeypatch: pyt
         assert len(train_dataset) == sum(_expected_sizes([200, 400], 50))
 
 
-@_requires_helpers
 def test_build_reads_all_of_its_own_blend(monkeypatch: pytest.MonkeyPatch) -> None:
     _force_single_process(monkeypatch)
-    compile_helpers()
 
     with tempfile.TemporaryDirectory() as tmpdir:
         prefix1 = os.path.join(tmpdir, "dataset1")
@@ -162,10 +152,8 @@ def test_build_reads_all_of_its_own_blend(monkeypatch: pytest.MonkeyPatch) -> No
         assert len(val_dataset) >= 10
 
 
-@_requires_helpers
 def test_build_with_explicitly_weighted_blend_uses_blended_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
     _force_single_process(monkeypatch)
-    compile_helpers()
 
     with tempfile.TemporaryDirectory() as tmpdir:
         prefix1 = os.path.join(tmpdir, "dataset1")

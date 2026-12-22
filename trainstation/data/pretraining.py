@@ -13,7 +13,6 @@ from trainstation.data.megatron import (
     Split,
     build,
     build_gpt_dataset,
-    compile_helpers,
 )
 from trainstation.logging_utils import log_rank_0
 from trainstation.parallel import ProcessGroupManager
@@ -122,8 +121,6 @@ class MegatronDatasetBuilder(Buildable):
         assert config.fim_rate == 0 or tokenizer is not None, "FIM needs a tokenizer, set tokenizer_args"
 
         self.config = config
-
-        compile_helpers()
 
         log_rank_0(logging.INFO, "> building train, validation, and test datasets for GPT ...")
 

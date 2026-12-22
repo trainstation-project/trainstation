@@ -1,0 +1,2 @@
+# the line length of black (pyproject.toml)
+max_width = 119

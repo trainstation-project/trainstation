@@ -1,6 +1,7 @@
+# maturin builds the Rust extension (Cargo.toml) into the package, an editable install puts it next to its source
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
 name = "trainstation"
@@ -49,6 +50,8 @@ wandb = [
 ]
 
 [tool.uv]
+# rebuild the Rust extension when its source changes
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "**/*.rs" }]
 conflicts = [[{ extra = "cuda" }, { extra = "rocm" }]]
 
 [[tool.uv.index]]
@@ -61,8 +64,9 @@ torch = [{ index = "pytorch-rocm", extra = "rocm" }]
 # only on the PyTorch ROCm index, the packages of the same names on PyPI are unrelated
 triton-rocm = { index = "pytorch-rocm" }
 
-[tool.hatch.build.targets.wheel]
-packages = ["trainstation"]
+[tool.maturin]
+module-name = "trainstation.data.megatron.dataset.utils.helpers"
+features = ["pyo3/extension-module"]
 
 [tool.isort]
 ensure_newline_before_comments = true

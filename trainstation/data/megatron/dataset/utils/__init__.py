@@ -1,11 +1,8 @@
-import logging
-import os
 from enum import Enum
 
 import numpy as np
 
-from trainstation.logging_utils import log_rank_0
-from trainstation.utils import compile_cpp_extension
+from trainstation.data.megatron.dataset.utils.helpers import build_blending_indices, build_sample_idx
 
 
 MSC_PREFIX = "msc://"
@@ -17,41 +14,19 @@ class Split(Enum):
     test = 2
 
 
-_HELPERS = None
-
-
-def compile_helpers() -> None:
-    global _HELPERS
-    log_rank_0(logging.INFO, "compiling helpers.cpp")
-
-    _HELPERS = compile_cpp_extension(
-        "helpers",
-        sources=os.path.join(os.path.dirname(__file__), "helpers.cpp"),
-        build_directory=os.path.join(os.path.dirname(__file__), "build"),
-        verbose=True,
-        distributed=True,
-    )
-
-
 def build_blending_indices(
     dataset_index: np.ndarray, dataset_sample_index: np.ndarray, weights: list[float], num_datasets: int, size: int
 ) -> None:
-    _HELPERS.build_blending_indices(dataset_index, dataset_sample_index, weights, num_datasets, size)
+    helpers.build_blending_indices(dataset_index, dataset_sample_index, weights, num_datasets, size)
 
 
 def build_sample_idx(
     sizes: np.ndarray, doc_idx: np.ndarray, sequence_length: int, num_epochs: int, tokens_per_epoch: int
 ) -> np.ndarray:
-    if doc_idx.dtype == np.int32:
-        log_rank_0(logging.INFO, f"using int32 for sample idx")
-        sample_idx = _HELPERS.build_sample_idx_int32(sizes, doc_idx, sequence_length, num_epochs, tokens_per_epoch)
-    elif doc_idx.dtype == np.int64:
-        log_rank_0(logging.INFO, f"using int64 for sample idx")
-        sample_idx = _HELPERS.build_sample_idx_int64(sizes, doc_idx, sequence_length, num_epochs, tokens_per_epoch)
-    else:
-        raise ValueError("unexpected dtype for doc_idx")
-
-    return sample_idx
+    # the sizes of a memory mapped index can be misaligned, the helpers read aligned contiguous arrays (copied if not)
+    sizes = np.require(sizes, dtype=np.int32, requirements=["C", "A"])
+    doc_idx = np.require(doc_idx, dtype=np.int64, requirements=["C", "A"])
+    return helpers.build_sample_idx(sizes, doc_idx, sequence_length, num_epochs, tokens_per_epoch)
 
 
 def normalize(weights: list[float]) -> list[float]:
