@@ -35,6 +35,7 @@ from trainstation.logging_utils import (
     ExperimentsTracker,
     MetricsTrackingDict,
     TorchProfiler,
+    get_git_info,
     get_peak_flops,
     get_statistics_from_tensors,
     log_environment,
@@ -259,6 +260,8 @@ def train(
         else args.logging_args.cost_per_accelerator_per_hour / 3600
     )
     cumulative_cost_usd = starting_cumulative_cost_usd
+    # the code that runs, read once: a later commit or edit of the checkout doesn't change it
+    git_info = get_git_info()
 
     graph_capture = args.kernel_args.graph_capture
     model = model_container[0]
@@ -414,7 +417,7 @@ def train(
                 train_dataloader=train_dataloader,
                 experiments_tracker=experiments_tracker,
                 iteration=global_step,
-                metadata={"cumulative_cost_usd": cumulative_cost_usd},
+                metadata={"cumulative_cost_usd": cumulative_cost_usd, **git_info},
             )
 
             # the time to save isn't counted in the throughput (but is in the cost)
@@ -473,8 +476,10 @@ def main() -> None:
 
     # counted before the model is distributed
     model = model_container[0]
-    log_rank_0(logging.INFO, f"parameters = {model.config.get_num_parameters(active=False):,}")
-    log_rank_0(logging.INFO, f"active parameters = {model.config.get_num_parameters(active=True):,}")
+    num_parameters = model.config.get_num_parameters(active=False)
+    active_parameters = model.config.get_num_parameters(active=True)
+    log_rank_0(logging.INFO, f"parameters = {num_parameters:,}")
+    log_rank_0(logging.INFO, f"active parameters = {active_parameters:,}")
 
     num_model_flops_per_step, num_hardware_flops_per_step = get_num_flops_per_step(args, model.config)
 
@@ -512,7 +517,7 @@ def main() -> None:
     experiments_tracker = ExperimentsTracker(
         wandb_args=args.logging_args.wandb_args, checkpoint_metadata=experiments_tracker_state_dict
     )
-    experiments_tracker.log_args(args)
+    experiments_tracker.log_args(args, num_parameters=num_parameters, active_parameters=active_parameters)
 
     log_rank_0(logging.INFO, process_group_manager)
     log_rank_0(logging.INFO, f"total accelerators = {process_group_manager.get_world_size()}")

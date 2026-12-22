@@ -3,7 +3,7 @@ import subprocess
 import pytest
 
 from trainstation.logging_utils import tracking
-from trainstation.logging_utils.tracking import get_git_info
+from trainstation.logging_utils.tracking import ExperimentsTracker, get_git_info
 
 
 def _git(cwd: str, *command: str) -> str:
@@ -55,3 +55,26 @@ def test_git_info_of_a_detached_checkout(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(tracking, "__file__", str(tmp_path / "code.py"))
 
     assert get_git_info()["trainstation_branch"] == "(detached)"
+
+
+class _Args:
+    def to_dict(self) -> dict:
+        return {"lr": 0.01}
+
+
+def test_log_args_adds_the_git_info_and_the_extra_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = {}
+
+    class _Config:
+        def update(self, values: dict, allow_val_change: bool) -> None:
+            config.update(values)
+
+    monkeypatch.setattr(tracking, "wandb", type("wandb", (), {"config": _Config()}), raising=False)
+    # a tracker of the tracking rank with W&B, without starting a run
+    tracker = ExperimentsTracker.__new__(ExperimentsTracker)
+    tracker.is_tracking_rank = True
+    tracker.tracking_enabled = True
+
+    tracker.log_args(_Args(), num_parameters=10, active_parameters=4)
+
+    assert config == {"lr": 0.01, **get_git_info(), "num_parameters": 10, "active_parameters": 4}

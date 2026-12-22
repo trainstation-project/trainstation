@@ -13,4 +13,4 @@ from trainstation.logging_utils.logger import (
 from trainstation.logging_utils.metrics_tracking import MetricsTrackingDict
 from trainstation.logging_utils.profiler import TorchProfiler
 from trainstation.logging_utils.system_metrics import DeviceMemoryMonitor, get_peak_flops
-from trainstation.logging_utils.tracking import ExperimentsTracker, get_statistics_from_tensors
+from trainstation.logging_utils.tracking import ExperimentsTracker, get_git_info, get_statistics_from_tensors

@@ -8,6 +8,7 @@ from tests.train_test import _get_losses, _run_pretraining, _training_config
 from tools.unshard import unshard
 from trainstation.arguments import UnshardingArgs
 from trainstation.checkpointing import load_checkpoint_and_unshard
+from trainstation.logging_utils import get_git_info
 from trainstation.model_conversion import export_to_huggingface, load_pretrained
 from trainstation.packages import is_transformers_available
 
@@ -45,6 +46,8 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
         assert "consumed_samples" not in metadata
         assert metadata["accelerator"] == "cpu"
         assert metadata["world_size"] == nproc
+        # the code of the checkpoint
+        assert metadata["trainstation_commit"] == get_git_info()["trainstation_commit"]
 
     with open(os.path.join(save_path, "latest_checkpointed_iteration.json")) as f:
         assert json.load(f)["latest_checkpointed_iteration"] == 40
