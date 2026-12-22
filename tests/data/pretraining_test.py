@@ -2,7 +2,6 @@ import numpy as np
 import pytest
 import torch
 from pydantic import ValidationError
-from torch.utils.cpp_extension import is_ninja_available
 
 from trainstation.arguments import TrainingArgs
 from trainstation.data import MegatronDatasetBuilder, get_eval_groups, get_pretraining_dataloaders
@@ -68,7 +67,6 @@ def test_pretraining_dataloaders_need_a_tokenizer_for_fim(tmp_path) -> None:
         get_pretraining_dataloaders(args)
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_pretraining_dataloaders(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
@@ -87,7 +85,6 @@ def test_pretraining_dataloaders(tmp_path, monkeypatch: pytest.MonkeyPatch) -> N
         assert (np.diff(sample) % 8 == 1).all()
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_pretraining_dataloaders_resume_from_state_dict(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
@@ -104,7 +101,6 @@ def test_pretraining_dataloaders_resume_from_state_dict(tmp_path, monkeypatch: p
     assert torch.equal(next(resumed)["text"], batches[2])
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its_samples(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,7 +138,6 @@ def test_pretraining_dataloaders_have_a_dataloader_per_eval_dataset_with_all_its
         assert sum(1 for _ in dataloader) == len(batches)
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_megatron_dataset_is_built_by_its_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _single_process(monkeypatch)
     config = _training_args(tmp_path).dataset
@@ -193,7 +188,6 @@ def test_eval_data_path_checks(val_data_path: list, match: str) -> None:
         MegatronDatasetBuilder.Config(train_data_path=["x"], val_data_path=val_data_path, sequence_length=4)
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_a_dataloader_of_several_datasets_reads_all_their_samples(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
@@ -219,7 +213,6 @@ def test_a_dataloader_of_several_datasets_reads_all_their_samples(tmp_path, monk
     assert samples_per_dataset == num_samples
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_a_dataset_shorter_than_a_sequence_is_an_error(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     _single_process(monkeypatch)
     args = _training_args(tmp_path)
