@@ -8,6 +8,7 @@ from trainstation.arguments import TrainingArgs
 from trainstation.config_utils import BuildableArgs
 from trainstation.constants import (
     EXTRA_METRICS,
+    FLOPS,
     GRAD_NORM,
     LEARNING_RATE,
     MEMORY,
@@ -156,7 +157,7 @@ def track_metrics(
         else:
             for key in metrics_tracker:
                 # the statistics of every parameter are only tracked
-                if context in [PARAM_NORM, GRAD_NORM] or key == TOKENS:
+                if context in [PARAM_NORM, GRAD_NORM] or key in [TOKENS, FLOPS]:
                     continue
 
                 # the MoE losses summed across the layers are printed, the metrics of every layer are only tracked
