@@ -15,7 +15,6 @@ from trainstation.optimization.state_dict import (
 )
 
 
-# only annotations, the arguments import the optimization (for LRDecaySchedule)
 if TYPE_CHECKING:
     from trainstation.arguments import OptimizerArgs
 

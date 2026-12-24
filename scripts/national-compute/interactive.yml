@@ -15,7 +15,7 @@ spec:
       containers:
         - name: shell
           # built from Dockerfile
-          image: ghcr.io/trainstation-project/trainstation:rocm7.2-20261218-3
+          image: ghcr.io/trainstation-project/trainstation:rocm7.2-20261221-1
           command: ["/bin/bash", "-lc"]
           args:
             - |

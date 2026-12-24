@@ -127,6 +127,11 @@ class BuildableArgs(BaseArgs):
 
         return self._owner(config=self, **kwargs)
 
+    def to_dict(self) -> dict:
+        # the `type` key picks the component again when the dict is loaded (like `model_dump`)
+        data = super().to_dict()
+        return data if self._owner is None else {"type": self._owner.__name__, **data}
+
     def with_inferred(self, **values) -> BaseArgs:
         """copy of the config with the values the parent infers (like the index of a layer), they are
         private attributes (`_layer_idx: int | None = PrivateAttr(None)`) so they can't be set from the data and aren't

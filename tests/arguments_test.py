@@ -9,7 +9,6 @@ from trainstation.arguments import (
     DistributedArgs,
     KernelArgs,
     LoadArgs,
-    LRSchedulerArgs,
     MixedPrecisionArgs,
     ModelArgs,
     OptimizerArgs,
@@ -24,7 +23,7 @@ from trainstation.arguments import (
 )
 from trainstation.data import MegatronDatasetBuilder
 from trainstation.kernels import Kernel
-from trainstation.optimization import LRDecaySchedule
+from trainstation.optimization import CosineScheduler, LinearScheduler
 
 
 _PARAM_GROUPS = [{"name": "no_weight_decay", "patterns": ["*.bias"], "params_group_kwargs": {"weight_decay": 0}}]
@@ -57,7 +56,9 @@ def test_minimal_training_config() -> None:
     args = TrainingArgs(**_training_config())
 
     assert args.random_args.seed == 42
-    assert args.lr_scheduler_args.lr_decay_style == LRDecaySchedule.cosine
+    # a linear warmup, then a cosine decay
+    assert type(args.lr_scheduler_args) is CosineScheduler.Config
+    assert args.lr_scheduler_args.num_warmup_steps == 200
     assert args.mixed_precision_args.dtype == "fp32"
     assert args.distributed_args.stage == 3
     assert args.optimizer_args[0].param_groups[0].patterns == ["*.bias"]
@@ -67,8 +68,8 @@ def test_to_dict_roundtrip() -> None:
     args = TrainingArgs(**_training_config(kernel_args={"kernels": ["rmsnorm"]}))
     config = args.to_dict()
 
-    # enums are serialized to their values
-    assert config["lr_scheduler_args"]["lr_decay_style"] == "cosine"
+    # the configs of components are serialized with the type that picks them
+    assert config["lr_scheduler_args"]["type"] == "CosineScheduler"
     assert config["kernel_args"]["kernels"] == ["rmsnorm"]
     assert TrainingArgs(**config) == args
 
@@ -367,11 +368,19 @@ def test_distributed_args_valid_combinations() -> None:
     DistributedArgs(pipeline_parallel_world_size=2, num_pipeline_stages=4, pipeline_parallel_schedule="1F1B")
 
 
-def test_lr_decay_style_parses_from_string() -> None:
-    assert LRSchedulerArgs(lr_decay_style="linear").lr_decay_style == LRDecaySchedule.linear
+def test_lr_scheduler_args_pick_the_scheduler_by_type() -> None:
+    linear = {"type": "LinearScheduler", "num_warmup_steps": 2, "lr_decay_factor": 0}
+    args = TrainingArgs(**_training_config(lr_scheduler_args=linear))
+    assert type(args.lr_scheduler_args) is LinearScheduler.Config
+    assert args.lr_scheduler_args.lr_decay_factor == 0
+    assert TrainingArgs(**args.to_dict()) == args
 
-    with _raises("lr_decay_style"):
-        LRSchedulerArgs(lr_decay_style="step")
+    with _raises("unexpected type"):
+        TrainingArgs(**_training_config(lr_scheduler_args={"type": "StepScheduler"}))
+
+    # the settings of another schedule are rejected
+    with _raises("a\n"):
+        TrainingArgs(**_training_config(lr_scheduler_args={**linear, "a": 1e-3}))
 
 
 def test_wandb_args_need_project() -> None:

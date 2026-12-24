@@ -3,21 +3,20 @@ import math
 import pytest
 import torch
 import torch.nn as nn
+from pydantic import ValidationError
 
 from trainstation.arguments import OptimizerArgs
 from trainstation.containers import ModelContainer
 from trainstation.optimization import (
-    LRDecaySchedule,
-    get_learning_rate,
-    get_optimizer_container,
-    get_scheduler_container,
-)
-from trainstation.optimization.lr_scheduler import (
     ConstantScheduler,
     CosineScheduler,
     ExponentialScheduler,
     LinearScheduler,
+    LRScheduler,
     PowerScheduler,
+    get_learning_rate,
+    get_optimizer_container,
+    get_scheduler_container,
 )
 
 
@@ -37,12 +36,12 @@ def _scheduler(scheduler_class: type, optimizer: torch.optim.Optimizer | None = 
         "num_warmup_steps": _WARMUP,
         "num_constant_steps": _CONSTANT,
         "num_decay_steps": 0 if scheduler_class is ConstantScheduler else None,
-        "num_training_steps": _TRAINING_STEPS,
         "lr_decay_factor": _DECAY_FACTOR,
     }
     args.update(kwargs)
 
-    return scheduler_class(_optimizer() if optimizer is None else optimizer, **args)
+    config = scheduler_class.Config(**args).with_inferred(num_training_steps=_TRAINING_STEPS)
+    return config(optimizer=_optimizer() if optimizer is None else optimizer)
 
 
 def _factor(scheduler, step: int) -> float:
@@ -132,7 +131,7 @@ def test_constant_scheduler_holds_after_warmup() -> None:
 
 
 def test_constant_scheduler_rejects_decay_steps() -> None:
-    with pytest.raises(AssertionError, match="num_decay_steps should be 0 for constant schedule"):
+    with pytest.raises((AssertionError, ValidationError), match="num_decay_steps should be 0 for constant schedule"):
         _scheduler(ConstantScheduler, num_decay_steps=4)
 
 
@@ -195,7 +194,7 @@ def test_power_scheduler_rejects_bad_decay_steps(num_decay_steps: int) -> None:
 
 
 def test_power_scheduler_rejects_constant_steps() -> None:
-    with pytest.raises(AssertionError, match="num_constant_steps should be 0 for power law scheduler"):
+    with pytest.raises((AssertionError, ValidationError), match="num_constant_steps should be 0 for power law"):
         _scheduler(PowerScheduler, **{**_POWER_ARGS, "num_constant_steps": 2})
 
 
@@ -243,26 +242,14 @@ def _optimizers(num_models: int = 2):
     )
 
 
-def _scheduler_kwargs(**overrides) -> dict:
-    kwargs = dict(
-        num_warmup_steps=2,
-        num_constant_steps=0,
-        num_decay_steps=None,
-        num_training_steps=10,
-        lr_decay_style=LRDecaySchedule.cosine,
-        lr_decay_factor=0.1,
-        extra_lr_scheduler_args={},
-    )
-    kwargs.update(overrides)
-    return kwargs
-
-
 def test_get_scheduler_container_creates_one_scheduler_per_optimizer() -> None:
     optimizers = _optimizers()
-    schedulers = get_scheduler_container(optimizer_container=optimizers, **_scheduler_kwargs())
+    schedulers = get_scheduler_container(
+        optimizer_container=optimizers, config=CosineScheduler.Config(num_warmup_steps=2), num_training_steps=10
+    )
 
     assert len(schedulers) == len(optimizers)
-    assert all(isinstance(scheduler, CosineScheduler) for scheduler in schedulers)
+    assert all(type(scheduler) is CosineScheduler for scheduler in schedulers)
     assert [scheduler.optimizer for scheduler in schedulers] == list(optimizers)
 
     assert get_learning_rate(schedulers) == 0
@@ -271,6 +258,46 @@ def test_get_scheduler_container_creates_one_scheduler_per_optimizer() -> None:
     assert get_learning_rate(schedulers) == pytest.approx(0.5)
 
 
-def test_get_scheduler_container_rejects_unknown_schedule() -> None:
-    with pytest.raises(ValueError, match="invalid lr_decay_style"):
-        get_scheduler_container(optimizer_container=_optimizers(), **_scheduler_kwargs(lr_decay_style="step"))
+def test_get_scheduler_container_decays_until_the_end_of_the_training() -> None:
+    schedulers = get_scheduler_container(
+        optimizer_container=_optimizers(), config=CosineScheduler.Config(), num_training_steps=10
+    )
+
+    assert [scheduler.lr_decay_boundary for scheduler in schedulers] == [10, 10]
+
+
+@pytest.mark.parametrize(
+    "data, config_class",
+    [
+        ({"type": "ConstantScheduler"}, ConstantScheduler.Config),
+        ({"type": "LinearScheduler", "lr_decay_factor": 0}, LinearScheduler.Config),
+        ({"type": "CosineScheduler", "num_decay_steps": 100}, CosineScheduler.Config),
+        ({"type": "ExponentialScheduler"}, ExponentialScheduler.Config),
+        ({"type": "PowerScheduler", "num_constant_steps": 0, "a": 1e-3, "b": -0.5}, PowerScheduler.Config),
+    ],
+)
+def test_the_type_picks_the_scheduler(data: dict, config_class: type) -> None:
+    config = LRScheduler.Config.model_validate(data)
+
+    assert type(config) is config_class
+    assert config.to_dict()["type"] == data["type"]
+
+
+def test_an_unknown_scheduler_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="unexpected type"):
+        LRScheduler.Config.model_validate({"type": "StepScheduler"})
+
+    with pytest.raises(ValidationError, match="`type` is needed"):
+        LRScheduler.Config.model_validate({"num_warmup_steps": 2})
+
+
+def test_power_scheduler_needs_its_coefficients() -> None:
+    with pytest.raises(ValidationError, match="a\\n"):
+        PowerScheduler.Config(b=-0.5, num_constant_steps=0)
+
+
+def test_the_config_isnt_saved_with_the_step() -> None:
+    scheduler = _scheduler(CosineScheduler)
+
+    assert "config" not in scheduler.state_dict()
+    assert scheduler.state_dict()["last_epoch"] == 0

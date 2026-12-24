@@ -561,7 +561,7 @@ optimizer_args:
     eps: 1e-10
 
 lr_scheduler_args:
-  lr_decay_style: linear
+  type: LinearScheduler
   num_constant_steps: 0
   num_warmup_steps: 1500
   num_decay_steps: 13500
