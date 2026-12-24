@@ -131,12 +131,19 @@ def _get_trial_env(run_id: str, sweep_id: str, project: str, entity: str | None)
 
 
 def _graphql(api_key: str, query: str, variables: dict) -> dict:
+    """runs a query on the W&B API, a failed request raises a RuntimeError like an error of the API"""
+
     base_url = _get_base_url()
-    response = requests.post(
-        f"{base_url}/graphql", auth=("api", api_key), json={"query": query, "variables": variables}, timeout=30
-    )
-    response.raise_for_status()
-    payload = response.json()
+
+    try:
+        response = requests.post(
+            f"{base_url}/graphql", auth=("api", api_key), json={"query": query, "variables": variables}, timeout=30
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except requests.RequestException as error:
+        raise RuntimeError(f"W&B API request failed: {error}") from error
+
     if errors := payload.get("errors"):
         raise RuntimeError(f"W&B API error: {errors}")
     return payload["data"]
@@ -217,7 +224,7 @@ def _register_run(
                 return
             time.sleep(1)
             waited += 1
-    except (RuntimeError, requests.RequestException) as error:
+    except RuntimeError as error:
         print(f"couldn't create the run {run_id} on W&B: {error}")
 
 
