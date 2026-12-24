@@ -33,7 +33,7 @@ def _training_config(tmp_path, **training_parameters) -> dict:
             "config": {"type": "AdamW", "lr": 1e-2},
             "param_groups": [{"name": "normal", "patterns": ["*"]}],
         },
-        "lr_scheduler_args": {"num_warmup_steps": 2, "lr_decay_style": "cosine"},
+        "lr_scheduler_args": {"type": "CosineScheduler", "num_warmup_steps": 2},
         "dataset": {
             "train_data_path": [f"{tmp_path}/dataset"],
             "val_data_path": [{"dataset": [f"{tmp_path}/dataset"]}],

@@ -9,7 +9,7 @@ from trainstation.data import MegatronDatasetBuilder
 from trainstation.kernels import Kernel
 from trainstation.logging_utils import set_logger
 from trainstation.math import divide_if_divisible
-from trainstation.optimization import LRDecaySchedule
+from trainstation.optimization import CosineScheduler, LRScheduler
 from trainstation.parallel import ContextParallelLoadBalancerMethod
 from trainstation.tokenizer import Tokenizer
 from trainstation.utils import load_yaml, normalize_dtype_string
@@ -201,22 +201,6 @@ class OptimizerArgs(BaseArgs):
     }
 
 
-class LRSchedulerArgs(BaseArgs):
-    # warmup steps
-    num_warmup_steps: int = 200
-    # constant steps after warmup and before decay
-    num_constant_steps: int = 0
-    # decays steps after constant steps, if None then all remaining steps are for decay
-    num_decay_steps: int | None = None
-    # lr scheduler for decay
-    lr_decay_style: LRDecaySchedule = LRDecaySchedule.cosine
-    # decay factor * max_lr = min_lr (ratio of min_lr and max_lr)
-    lr_decay_factor: float = 0.1
-    # coefficients to use in advanced LR schedules, including power
-    # {"a": ..., "b": -0.51} for power, whose learning rate is a * step ^ b
-    extra_lr_scheduler_args: dict = {}
-
-
 class MixedPrecisionArgs(BaseArgs):
     # dtype to use for training / inference
     dtype: str = "fp32"
@@ -368,8 +352,11 @@ class TrainingArgs(BaseArgs):
     model_args: ModelArgs = None
     # optimizer related arguments, multiple optimizers claim parameters (in order) through their param_groups
     optimizer_args: list[OptimizerArgs] = None
-    # lr_scheduler related arguments
-    lr_scheduler_args: LRSchedulerArgs = LRSchedulerArgs()
+    # the lr scheduler, the `type` key picks it (LinearScheduler, CosineScheduler, ExponentialScheduler,
+    # PowerScheduler) like the optimizer (by default a linear warmup for 200 steps, then a cosine decay until the end
+    # of the training)
+    lr_scheduler_args: LRScheduler.Config = CosineScheduler.Config(num_warmup_steps=200)
+
     # the pretraining data
     dataset: MegatronDatasetBuilder.Config | None = None
     # save related arguments

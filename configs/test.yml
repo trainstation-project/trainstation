@@ -178,8 +178,7 @@ optimizer_args:
     eps: 1e-10
 
 lr_scheduler_args:
-  lr_decay_style: cosine
-  num_constant_steps: 0
+  type: CosineScheduler
   num_warmup_steps: 2500
   num_decay_steps: 22500
 

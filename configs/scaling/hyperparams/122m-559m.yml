@@ -561,11 +561,13 @@ optimizer_args:
     eps: 1e-10
 
 lr_scheduler_args:
-  lr_decay_style: linear
-  num_constant_steps: 0
+  # a linear warmup to the learning rate at step 1500, then a linear decay to 0 at step 15000
+  type: LinearScheduler
   num_warmup_steps: 1500
-  num_decay_steps: 13500
-  lr_decay_factor: 0
+  x1: 1500
+  y1: 1
+  x2: 15000
+  y2: 0
 
 mixed_precision_args:
   dtype: bf16
