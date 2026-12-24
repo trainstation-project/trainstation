@@ -19,7 +19,7 @@ from trainstation.modeling_utils.attention_mask_info import (
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import InitContext
-from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.linear import Linear
 from trainstation.modeling_utils.position_embedding import PositionInfo, apply_rotary_pos_emb
 
 
@@ -31,13 +31,13 @@ class SoftmaxAttention(BaseModule):
     class Config(BuildableArgs):
         # query, key and value projection (and the attention gate's if `attention_gate`), the query heads of a group
         # are stored next to the key and value heads of the group (see `interleave_query_key_value_tensor_for_attention`)
-        input_projection: ParameterizedLinear.Config
+        input_projection: Linear.Config
         # output projection, back to the input size
-        output_projection: ParameterizedLinear.Config
+        output_projection: Linear.Config
         num_attention_heads: int
         num_key_value_heads: int
-        # None is the input size divided by the number of heads
-        head_dim: int | None = None
+        # size of every query, key and value head
+        head_dim: int
         softmax_dropout: float = 0
         dropout: Dropout.Config = Dropout.Config()
         attention_multiplier: float | None = None
@@ -78,7 +78,7 @@ class SoftmaxAttention(BaseModule):
             )
 
             hidden_size = self.input_projection.in_features
-            head_dim = self.get_head_dim()
+            head_dim = self.head_dim
 
             input_projection_size = (self.num_attention_heads + 2 * self.num_key_value_heads) * head_dim
             if self.attention_gate:
@@ -100,15 +100,22 @@ class SoftmaxAttention(BaseModule):
                 )
             )
 
-        def get_head_dim(self) -> int:
-            if self.head_dim is not None:
-                return self.head_dim
+        def get_num_flops(self, sequence_length: int, backward: bool) -> float:
+            # (query, key) pairs of a sequence: every key without a causal mask, else the keys of the causal window
+            # (sum over the queries i of min(window, i + 1))
+            if self.causal:
+                window = sequence_length if self.sliding_window is None else min(self.sliding_window, sequence_length)
+                num_attended_pairs = sequence_length * window - window * (window - 1) // 2
+            else:
+                num_attended_pairs = sequence_length**2
 
-            return divide_if_divisible(
-                self.input_projection.in_features,
-                self.num_attention_heads,
-                "the input size should be divisible by `num_attention_heads` when `head_dim` is None",
-            )
+            # q @ k^T and the attention weights @ v are a multiply-add (2) per pair and head dimension each in forward
+            attention_flops = 2 * 2 * num_attended_pairs * self.num_attention_heads * self.head_dim
+            # flash attention's backward does 5 matmuls to the forward's 2
+            if backward:
+                attention_flops = 5 * attention_flops / 2
+
+            return super().get_num_flops(sequence_length, backward=backward) + attention_flops
 
     def __init__(self, config: Config) -> SoftmaxAttention:
         super().__init__()
@@ -120,7 +127,7 @@ class SoftmaxAttention(BaseModule):
         self.num_heads = config.num_attention_heads
         self.num_key_value_heads = config.num_key_value_heads
         self.num_groups = self.num_heads // self.num_key_value_heads
-        self.head_dim = config.get_head_dim()
+        self.head_dim = config.head_dim
         self.attention_gate = config.attention_gate
         self.exclusive_self_attention = config.exclusive_self_attention
         self.use_rope = config.use_rope

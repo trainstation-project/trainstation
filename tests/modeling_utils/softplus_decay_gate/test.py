@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from pydantic import ValidationError
 
-from trainstation.modeling_utils import ParameterizedLinear, SoftplusDecayGate
+from trainstation.modeling_utils import Linear, SoftplusDecayGate
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -53,16 +53,14 @@ def test_decay_gate_forward(final_exponential: bool) -> None:
 
 
 def test_decay_gate_projection() -> None:
-    gate = SoftplusDecayGate.Config(
-        output_size=4, projection=ParameterizedLinear.Config(in_features=8, out_features=4)
-    )()
+    gate = SoftplusDecayGate.Config(output_size=4, projection=Linear.Config(in_features=8, out_features=4))()
     x = torch.randn(2, 3, 8)
 
-    assert isinstance(gate.proj, ParameterizedLinear)
+    assert isinstance(gate.proj, Linear)
     assert torch.allclose(gate.get_dt(x), F.softplus(gate.proj(x) + gate.dt_bias))
 
     with pytest.raises(ValidationError, match="output_size"):
-        SoftplusDecayGate.Config(output_size=4, projection=ParameterizedLinear.Config(in_features=8, out_features=5))
+        SoftplusDecayGate.Config(output_size=4, projection=Linear.Config(in_features=8, out_features=5))
 
 
 def test_decay_gate_requires_output_size() -> None:

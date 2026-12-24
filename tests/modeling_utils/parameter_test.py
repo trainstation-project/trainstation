@@ -4,9 +4,10 @@ import torch.nn as nn
 
 from tests.helpers import get_toy_transformer_config
 from trainstation.modeling_utils import (
+    Embedding,
+    LearnedPositionEmbedding,
     LMHead,
     MoE,
-    ParameterizedEmbedding,
     PReLU,
     RMSNorm,
     RoPE,
@@ -25,9 +26,14 @@ from trainstation.modeling_utils.parameter import (
 )
 
 
-def _toy_transformer(mlp_type: str = "MLP", **kwargs) -> Transformer:
+def _toy_transformer(mlp_type: str = "MLP", use_rope: bool = True, **kwargs) -> Transformer:
     config = get_toy_transformer_config(vocab_size=16)
     config.pop("model_type")
+
+    if not use_rope:
+        block = dict(config["blocks"][0])
+        block["sequence_mixer"] = {**block["sequence_mixer"], "use_rope": False}
+        config["blocks"] = [block, block]
 
     if mlp_type == "MoE":
         block = dict(config["blocks"][0])
@@ -39,6 +45,7 @@ def _toy_transformer(mlp_type: str = "MLP", **kwargs) -> Transformer:
             "shared_expert": block["mlp_block"],
             "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
             "num_experts_per_tok": 2,
+            "load_balancer": {"type": "SwitchLossLoadBalancer"},
         }
         config["blocks"] = [block, block]
 
@@ -48,7 +55,7 @@ def _toy_transformer(mlp_type: str = "MLP", **kwargs) -> Transformer:
 @pytest.mark.parametrize(
     "module",
     [
-        lambda: ParameterizedEmbedding.Config(num_embeddings=8, embedding_dim=4)(),
+        lambda: Embedding.Config(num_embeddings=8, embedding_dim=4)(),
         lambda: LMHead.Config(num_embeddings=8, embedding_dim=4)(),
         lambda: LayerNorm.Config(normalized_shape=4)(),
         lambda: RMSNorm.Config(normalized_shape=4)(),
@@ -56,9 +63,21 @@ def _toy_transformer(mlp_type: str = "MLP", **kwargs) -> Transformer:
         lambda: PReLU.Config(num_parameters=4)(),
         lambda: SoftplusDecayGate.Config(output_size=4)(),
         lambda: DepthwiseCausalConvolution.Config(hidden_size=4, kernel_size=3)(),
-        lambda: RoPE.Config(head_dim=4, max_position_embeddings=8, base=10000)(),
+        lambda: RoPE.Config(max_position_embeddings=8, base=10000).with_inferred(head_dim=4)(),
+        lambda: LearnedPositionEmbedding.Config(max_position_embeddings=8, embedding_dim=4)(),
     ],
-    ids=["embedding", "lm-head", "layernorm", "rmsnorm", "p-norm", "prelu", "decay-gate", "convolution", "rope"],
+    ids=[
+        "embedding",
+        "lm-head",
+        "layernorm",
+        "rmsnorm",
+        "p-norm",
+        "prelu",
+        "decay-gate",
+        "convolution",
+        "rope",
+        "learned-position-embedding",
+    ],
 )
 def test_components_mark_their_parameters(module) -> None:
     assert_parameters_initialized(module())
@@ -71,7 +90,13 @@ def test_components_mark_their_parameters(module) -> None:
         {"mlp_type": "MoE"},
         {
             "lm_head": {"num_embeddings": 16, "embedding_dim": 16},
-            "position_embedding": {"num_embeddings": 64, "embedding_dim": 16},
+            # learned absolute positions instead of RoPE
+            "use_rope": False,
+            "position_embedding": {
+                "type": "LearnedPositionEmbedding",
+                "max_position_embeddings": 64,
+                "embedding_dim": 16,
+            },
         },
     ],
     ids=["dense", "moe", "untied-lm-head-and-position-embedding"],
@@ -84,7 +109,7 @@ def test_transformer_is_initialized(kwargs: dict) -> None:
 
 
 def test_rope_marks_a_grown_cache() -> None:
-    rope = RoPE.Config(head_dim=4, max_position_embeddings=8, base=10000)()
+    rope = RoPE.Config(max_position_embeddings=8, base=10000).with_inferred(head_dim=4)()
     rope(16)
 
     assert rope.max_seq_len_cached == 16

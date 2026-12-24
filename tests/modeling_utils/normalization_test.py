@@ -8,8 +8,8 @@ from trainstation.config_utils import BaseArgs
 from trainstation.modeling_utils import (
     ConstantInit,
     LayerNorm,
+    Linear,
     Normalization,
-    ParameterizedLinear,
     PNorm,
     RMSNorm,
 )
@@ -113,7 +113,7 @@ def test_normalization_config_object() -> None:
 
 @pytest.mark.parametrize(
     "type_name,match",
-    [("BatchNorm", "unexpected type"), (ParameterizedLinear.__name__, "is not a Normalization.Config")],
+    [("BatchNorm", "unexpected type"), (Linear.__name__, "is not a Normalization.Config")],
 )
 def test_normalization_config_rejects_other_types(type_name: str, match: str) -> None:
     with pytest.raises(ValidationError, match=match):

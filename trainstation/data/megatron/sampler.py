@@ -10,11 +10,28 @@ class MegatronBatchSampler:
         num_replicas: int,
         rank: int,
         drop_last: bool = True,
+        pad_last: bool = False,
     ) -> MegatronBatchSampler:
+        """yields the indices of this rank's micro batches, every rank reads `micro_batch_size` samples of each global
+        batch of `micro_batch_size * num_replicas` samples
+
+        Args:
+            total_samples (int): number of samples of the dataset
+            consumed_samples (int): samples already read by all the ranks, the first index yielded
+            micro_batch_size (int): samples in a batch of this rank
+            num_replicas (int): data parallel world size
+            rank (int): data parallel rank
+            drop_last (bool, optional): drop the last partial global batch. Defaults to True.
+            pad_last (bool, optional): pad the last partial global batch to a full one by repeating its first
+                index, so every rank reads every sample and runs the same number of batches (the
+                `MegatronDataLoader` marks the padded samples). Defaults to False.
+        """
+
         self.total_samples = total_samples
         self.consumed_samples = consumed_samples
         self.micro_batch_size = micro_batch_size
         self.drop_last = drop_last
+        self.pad_last = pad_last
         self.num_replicas = num_replicas
         self.rank = rank
         self.micro_batch_times_num_replicas = self.micro_batch_size * self.num_replicas
@@ -25,6 +42,7 @@ class MegatronBatchSampler:
             self.consumed_samples, self.total_samples
         )
         assert self.micro_batch_size > 0
+        assert not pad_last or drop_last, "pad_last pads the last partial batch, drop_last must be True"
 
     def __len__(self) -> int:
         return self.total_samples
@@ -44,7 +62,12 @@ class MegatronBatchSampler:
                 yield batch[start_idx:end_idx]
                 batch = []
 
-        # Check the last partial batch and see drop_last is set
-        if len(batch) > 0 and not self.drop_last:
+        if len(batch) == 0:
+            return
+
+        if self.pad_last:
+            batch += [batch[0]] * (self.micro_batch_times_num_replicas - len(batch))
+
+        if self.pad_last or not self.drop_last:
             start_idx, end_idx = self._get_start_end_idx()
             yield batch[start_idx:end_idx]

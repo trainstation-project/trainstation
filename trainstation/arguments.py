@@ -5,11 +5,13 @@ from pydantic import field_validator
 
 from trainstation.activation_checkpointing import ActivationCheckpointingMethod
 from trainstation.config_utils import BaseArgs
+from trainstation.data import MegatronDatasetBuilder
 from trainstation.kernels import Kernel
 from trainstation.logging_utils import set_logger
 from trainstation.math import divide_if_divisible
-from trainstation.optimization import LRDecaySchedule
+from trainstation.optimization import CosineScheduler, LRScheduler
 from trainstation.parallel import ContextParallelLoadBalancerMethod
+from trainstation.tokenizer import Tokenizer
 from trainstation.utils import load_yaml, normalize_dtype_string
 
 
@@ -21,13 +23,6 @@ def _check_not_None(object_name_list: list[tuple[Any, str]]) -> None:
 class RandomArgs(BaseArgs):
     # random seed
     seed: int = 42
-
-
-class TokenizerArgs(BaseArgs):
-    # override model's tokenizer with this
-    tokenizer_name: str | None = None
-    # add special tokens to the tokenizer
-    additional_special_tokens: list[str] | None = None
 
 
 class ModelArgs(BaseArgs):
@@ -70,6 +65,8 @@ class TrainingParameters(BaseArgs):
     eval_interval: int | None = None
     # whether to use val dataset for validation during training
     eval_during_training: bool = True
+    # whether to also validate before the first training step (with eval_during_training)
+    eval_at_start: bool = False
     # gradient clip value
     gradient_clipping: float | None = 1
 
@@ -164,26 +161,6 @@ class LoadArgs(BaseArgs):
             assert self.resume_learning_rate, "resume learning rate needs to be True when reloading LR scheduler"
 
 
-class DatasetArgs(BaseArgs):
-    # dataset class
-    class_name: str = None
-    # class args for dataset
-    class_args: dict = {}
-    # data sampling proportions
-    data_sampling_ratio: int | None = None
-    # max tokens for input text
-    max_input_tokens: int | None = None
-    # max tokens for output text
-    max_output_tokens: int | None = None
-
-    def model_post_init(self, __context: Any) -> None:
-        _check_not_None([(self.class_name, "dataset class_name")])
-
-        # data_sampling_ratios
-        if self.data_sampling_ratio is not None:
-            assert self.data_sampling_ratio > 0, "data_sampling_ratio should be a positive integer"
-
-
 class ModuleParameterMatch(BaseArgs):
     # nn.Module subclass name, e.g. "MLP", "SoftmaxAttention" etc
     class_name: str
@@ -222,22 +199,6 @@ class OptimizerArgs(BaseArgs):
         "betas": [0.9, 0.95],
         "eps": 1e-10,
     }
-
-
-class LRSchedulerArgs(BaseArgs):
-    # warmup steps
-    num_warmup_steps: int = 200
-    # constant steps after warmup and before decay
-    num_constant_steps: int = 0
-    # decays steps after constant steps, if None then all remaining steps are for decay
-    num_decay_steps: int | None = None
-    # lr scheduler for decay
-    lr_decay_style: LRDecaySchedule = LRDecaySchedule.cosine
-    # decay factor * max_lr = min_lr (ratio of min_lr and max_lr)
-    lr_decay_factor: float = 0.1
-    # coefficients to use in advanced LR schedules, including power
-    # {"a": batch_size, "b": -0.51, "c": batch_size * sequence_length}
-    extra_lr_scheduler_args: dict = {}
 
 
 class MixedPrecisionArgs(BaseArgs):
@@ -354,7 +315,7 @@ class LoggingArgs(BaseArgs):
     # this can cause some performance impact so use sparingly
     torch_profiler_trace_path: str | None = None
     # whether to log per-parameter and per-gradient norms, at the same cadence as log_interval
-    track_model_statistics: bool = False
+    track_model_statistics: bool = True
     # cost per accelerator per hour in USD; if set, training cost is tracked and logged
     cost_per_accelerator_per_hour: float | None = None
 
@@ -366,7 +327,7 @@ class KernelArgs(BaseArgs):
     torch_compile: bool = False
     # capture the forward and backward of a micro batch in a graph (after 2 eager optimizer steps) and replay it,
     # NVIDIA and AMD GPUs only (CUDA graphs on NVIDIA, HIP graphs on AMD), the gradients are reduced after every micro
-    # batch and MoEs aren't supported (they synchronize with the CPU)
+    # batch and MoEs need the scattermoe kernel (the others synchronize with the CPU)
     graph_capture: bool = False
 
     def model_post_init(self, __context: Any) -> None:
@@ -385,16 +346,18 @@ class GarbageCollectionArgs(BaseArgs):
 class TrainingArgs(BaseArgs):
     # randomization related arguments
     random_args: RandomArgs = RandomArgs()
-    # tokenizer related arguments
-    tokenizer_args: TokenizerArgs = TokenizerArgs()
+    # tokenizer, only needed for FIM (the data is already tokenized)
+    tokenizer_args: Tokenizer.Config | None = None
     # model related arguments
     model_args: ModelArgs = None
     # optimizer related arguments, multiple optimizers claim parameters (in order) through their param_groups
     optimizer_args: list[OptimizerArgs] = None
-    # lr_scheduler related arguments
-    lr_scheduler_args: LRSchedulerArgs = LRSchedulerArgs()
-    # list of datasets to use
-    datasets: list[DatasetArgs] = []
+    # the lr scheduler, the `type` key picks it (ConstantScheduler, LinearScheduler, CosineScheduler,
+    # ExponentialScheduler, PowerScheduler) like the optimizer
+    lr_scheduler_args: LRScheduler.Config = CosineScheduler.Config()
+
+    # the pretraining data
+    dataset: MegatronDatasetBuilder.Config | None = None
     # save related arguments
     save_args: SaveArgs = None
     # load related arguments
@@ -423,12 +386,9 @@ class TrainingArgs(BaseArgs):
                 (self.model_args, "model_args"),
                 (self.optimizer_args, "optimizer_args"),
                 (self.save_args, "save_args"),
-                (self.datasets, "datasets"),
+                (self.dataset, "dataset"),
             ]
         )
-
-        # datasets
-        assert len(self.datasets) != 0, "datasets cannot be an empty list"
 
         # optimizers
         assert len(self.optimizer_args) != 0, "optimizer_args cannot be an empty list"

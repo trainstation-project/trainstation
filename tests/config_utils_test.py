@@ -2,12 +2,30 @@ import pytest
 from pydantic import ValidationError
 
 from tests.arguments_test import _training_config
+from tests.helpers import get_toy_transformer_config
+from tests.modeling_utils.mlp_blocks.moe_test import _moe_config
 from trainstation.arguments import (
     SaveArgs,
     TrainingArgs,
 )
 from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.logging_utils import set_logger
+from trainstation.modeling_utils import (
+    GLU,
+    MLP,
+    DepthwiseCausalConvolution,
+    Embedding,
+    LayerNorm,
+    Linear,
+    MoE,
+    PNorm,
+    PReLU,
+    RMSNorm,
+    SiLU,
+    SoftplusDecayGate,
+    Transformer,
+)
+from trainstation.modeling_utils.lm_head import LMHead
 
 
 def test_temporary_argument_value_restores_on_exception() -> None:
@@ -81,3 +99,56 @@ def test_buildable_names_are_unique() -> None:
         class SameName(Buildable):
             class Config(BuildableArgs):
                 pass
+
+
+def _transformer_config(**kwargs) -> Transformer.Config:
+    config = get_toy_transformer_config(vocab_size=32)
+    config.pop("model_type")
+    return Transformer.Config(**{**config, **kwargs})
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        Linear.Config(in_features=8, out_features=4),
+        Linear.Config(in_features=8, out_features=4, bias=False),
+        Embedding.Config(num_embeddings=10, embedding_dim=4),
+        LMHead.Config(num_embeddings=10, embedding_dim=4),
+        RMSNorm.Config(normalized_shape=8),
+        RMSNorm.Config(normalized_shape=8, elementwise_affine=False),
+        PNorm.Config(normalized_shape=8, p=2),
+        LayerNorm.Config(normalized_shape=8),
+        LayerNorm.Config(normalized_shape=8, bias=False),
+        PReLU.Config(num_parameters=8),
+        DepthwiseCausalConvolution.Config(hidden_size=8, kernel_size=4, activation=PReLU.Config(num_parameters=8)),
+        DepthwiseCausalConvolution.Config(hidden_size=8, kernel_size=4, bias=False),
+        SoftplusDecayGate.Config(output_size=4, projection=Linear.Config(in_features=8, out_features=4)),
+        MLP.Config(
+            up_projection=Linear.Config(in_features=8, out_features=32),
+            down_projection=Linear.Config(in_features=16, out_features=8),
+            activation=GLU.Config(activation=SiLU.Config()),
+        ),
+        MoE.Config(**_moe_config(bias=True)).with_inferred(layer_idx=0),
+        _transformer_config(),
+        _transformer_config(lm_head=LMHead.Config(num_embeddings=32, embedding_dim=16)),
+    ],
+    ids=lambda config: type(config).__qualname__,
+)
+def test_config_counts_the_parameters_of_its_component(config: BuildableArgs) -> None:
+    assert config.get_num_parameters(active=False) == sum(parameter.numel() for parameter in config().parameters())
+
+
+@pytest.mark.parametrize("backward", [False, True])
+def test_config_counts_the_flops_of_its_children(backward: bool) -> None:
+    up_projection = Linear.Config(in_features=8, out_features=32)
+    down_projection = Linear.Config(in_features=16, out_features=8)
+    mlp = MLP.Config(
+        up_projection=up_projection, down_projection=down_projection, activation=GLU.Config(activation=SiLU.Config())
+    )
+
+    # the activation does no matmul
+    assert mlp.get_num_flops(16, backward=backward) == (
+        up_projection.get_num_flops(16, backward=backward) + down_projection.get_num_flops(16, backward=backward)
+    )
+    # nor does a config without children
+    assert RMSNorm.Config(normalized_shape=8).get_num_flops(16, backward=backward) == 0

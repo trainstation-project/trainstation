@@ -5,8 +5,8 @@ from pydantic import ValidationError
 from trainstation.generation_cache import GenerationCache
 from trainstation.modeling_utils import (
     AttentionMaskInfo,
+    Linear,
     NormalInit,
-    ParameterizedLinear,
     PositionInfo,
     RoPE,
     SoftmaxAttention,
@@ -27,14 +27,13 @@ def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) 
 
     return SoftmaxAttention.Config(
         **{
-            "input_projection": ParameterizedLinear.Config(
+            "input_projection": Linear.Config(
                 in_features=_HIDDEN_SIZE, out_features=input_size, weight_initializer=NormalInit.Config(std=0.3)
             ),
-            "output_projection": ParameterizedLinear.Config(
-                in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE
-            ),
+            "output_projection": Linear.Config(in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE),
             "num_attention_heads": _NUM_HEADS,
             "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
+            "head_dim": _HEAD_DIM,
             "causal": causal,
             **kwargs,
         }
@@ -42,7 +41,9 @@ def _attention_config(layer_idx: int | None = 0, causal: bool = True, **kwargs) 
 
 
 def _get_position_info(sequence_length: int, offset: int = 0) -> PositionInfo:
-    cos, sin = RoPE.Config(head_dim=_HEAD_DIM, max_position_embeddings=32, base=10000)()(offset + sequence_length)
+    cos, sin = RoPE.Config(max_position_embeddings=32, base=10000).with_inferred(head_dim=_HEAD_DIM)()(
+        offset + sequence_length
+    )
     return PositionInfo(rope_cos_sin=(cos[offset:].double(), sin[offset:].double()))
 
 
@@ -177,6 +178,7 @@ def test_attention_from_yaml() -> None:
             "output_projection": {"in_features": 16, "out_features": _HIDDEN_SIZE, "bias": False},
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
+            "head_dim": 4,
         }
     )()
 
@@ -217,12 +219,13 @@ def test_query_key_value_weight_loading_and_saving() -> None:
     head_dim = _HIDDEN_SIZE // _NUM_HEADS
 
     attention = SoftmaxAttention.Config(
-        input_projection=ParameterizedLinear.Config(
+        input_projection=Linear.Config(
             in_features=_HIDDEN_SIZE, out_features=(_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS) * head_dim
         ),
-        output_projection=ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=_HIDDEN_SIZE),
+        output_projection=Linear.Config(in_features=_HIDDEN_SIZE, out_features=_HIDDEN_SIZE),
         num_attention_heads=_NUM_HEADS,
         num_key_value_heads=_NUM_KEY_VALUE_HEADS,
+        head_dim=head_dim,
         use_rope=False,
     )()
 
@@ -235,3 +238,28 @@ def test_query_key_value_weight_loading_and_saving() -> None:
     input_projection_bias = state_dict["input_projection.bias"]
     query_key_value_bias = _split_and_interleave(input_projection_bias, _NUM_HEADS, _NUM_KEY_VALUE_HEADS, head_dim)
     assert (input_projection_bias == query_key_value_bias).all()
+
+
+@pytest.mark.parametrize("causal,sliding_window", [(False, None), (True, None), (True, 3), (True, 100)])
+@pytest.mark.parametrize("backward", [False, True])
+def test_softmax_attention_flops(causal: bool, sliding_window: int | None, backward: bool) -> None:
+    sequence_length = 8
+    config = _attention_config(causal=causal)
+    # SDPA has no sliding window, the config is copied without validation
+    config = config.model_copy(update={"sliding_window": sliding_window})
+
+    # a multiply-add per weight and token in forward, twice that in backward
+    projection_flops = _HIDDEN_SIZE * (_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS) * _HEAD_DIM
+    projection_flops += _NUM_HEADS * _HEAD_DIM * _HIDDEN_SIZE
+    projection_flops *= (4 if backward else 2) * sequence_length
+
+    # the keys every query attends to
+    window = sequence_length if sliding_window is None else sliding_window
+    num_attended_pairs = sum(min(window, i + 1) if causal else sequence_length for i in range(sequence_length))
+
+    # q @ k^T and the attention weights @ v in forward, 5 / 2 of that in backward
+    attention_flops = 2 * 2 * num_attended_pairs * _NUM_HEADS * _HEAD_DIM
+    if backward:
+        attention_flops = attention_flops * 5 / 2
+
+    assert config.get_num_flops(sequence_length, backward=backward) == projection_flops + attention_flops

@@ -5,12 +5,26 @@ import pytest
 import torch
 import torch.nn as nn
 
+from tests.arguments_test import _training_config
+from tests.helpers import get_toy_transformer_config
 from trainstation import train_utils
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TRAIN
+from trainstation.arguments import TrainingArgs
+from trainstation.constants import (
+    EXTRA_METRICS,
+    FLOPS,
+    GRAD_NORM,
+    LEARNING_RATE,
+    MEMORY,
+    PARAM_NORM,
+    THROUGHPUT,
+    TOKENS,
+    TRAIN,
+)
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import MetricsTrackingDict
+from trainstation.modeling_utils import Transformer
 from trainstation.parallel import ProcessGroupManager
-from trainstation.train_utils import clip_grad_norm_
+from trainstation.train_utils import clip_grad_norm_, get_num_flops_per_step
 
 
 class _Tracker:
@@ -28,8 +42,10 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     experiments_tracker = _Tracker()
     throughput = {
         "tps": 57591.4,
-        "tflops": 1113.56,
+        "model_tflops": 1113.56,
+        "hardware_tflops": 1240.31,
         "mfu (%)": 49.49,
+        "hfu (%)": 55.12,
         "billion_tokens_per_day": 159.2,
         "step_time (sec)": 2.2758,
         "data_loading (sec)": 0.01,
@@ -49,7 +65,21 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
         global_step_in_tokens=1000,
         experiments_tracker=experiments_tracker,
         metrics_trackers=[
-            (MetricsTrackingDict({"loss": 7.5, LEARNING_RATE: 3e-4}), TRAIN),
+            (
+                MetricsTrackingDict({"loss": 7.5, "lm_loss": 7.25, LEARNING_RATE: 3e-4, TOKENS: 1000, FLOPS: 6.4e18}),
+                TRAIN,
+            ),
+            (
+                MetricsTrackingDict(
+                    {
+                        "moe_z_loss": 3.0,
+                        "moe_z_loss/layer-0": 1.0,
+                        "moe_router_aux_loss": 2.0,
+                        "moe_expert_frequency/layer-0": torch.tensor([3.0, 5.0]),
+                    }
+                ),
+                EXTRA_METRICS,
+            ),
             (MetricsTrackingDict({"norm": 1.0}), PARAM_NORM),
             (MetricsTrackingDict({"norm": 2.0}), GRAD_NORM),
             (MetricsTrackingDict(throughput), THROUGHPUT),
@@ -60,16 +90,27 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     # everything is tracked
     assert experiments_tracker.tracked["throughput/data_loading (%)"] == 0.44
     assert experiments_tracker.tracked["memory/num_ooms"] == 0
+    assert experiments_tracker.tracked["extra_metrics/moe_z_loss"] == 3.0
+    assert experiments_tracker.tracked["train/flops"] == 6.4e18
 
     # only the headline metrics are printed
     message = re.sub(r"\x1b\[[0-9;]*m", "", messages[0])
     assert "train-loss = 7.5000" in message
+    assert "train-lm_loss = 7.2500" in message
+    # the MoE losses summed across the layers, not the metrics of every layer
+    assert "extra_metrics-moe_z_loss = 3.0000" in message
+    assert "extra_metrics-moe_router_aux_loss = 2.0000" in message
+    assert "moe_z_loss/layer-0" not in message and "moe_expert_frequency" not in message
     assert "memory = 195.05GiB (72.87%)" in message
     assert "tps = 57,591" in message
-    assert "tflops = 1,113.56" in message
+    assert "model_tflops = 1,113.56" in message
+    assert "hardware_tflops = 1,240.31" in message
     assert "mfu (%) = 49.49" in message
+    assert "hfu (%) = 55.12" in message
     assert "step_time (sec) = 2.2758" in message
     assert "billion_tokens_per_day" not in message and "max_active" not in message
+    # the step and its tokens head the message, the FLOPs so far are only tracked
+    assert "train-flops" not in message and "train-tokens" not in message
 
 
 def _models_with_grads(grads: list[list[float]]) -> ModelContainer:
@@ -102,3 +143,43 @@ def test_clip_grad_norm_fails_on_non_finite_gradients(bad_value: float) -> None:
     with ProcessGroupManager.set_dummy_pipeline_parallel_world_size(1):
         with pytest.raises(RuntimeError, match="the gradient norm is not finite"):
             clip_grad_norm_(model_container, 1.0)
+
+
+@pytest.mark.parametrize(
+    "activation_checkpointing_method,activation_checkpointing_args,num_recomputed_blocks",
+    [(None, {}, 0), ("block", {}, 3), ("block", {"num_blocks": 2}, 2), ("selective", {}, 0)],
+)
+def test_num_flops_per_step(
+    activation_checkpointing_method: str | None, activation_checkpointing_args: dict, num_recomputed_blocks: int
+) -> None:
+    config = get_toy_transformer_config(vocab_size=16, num_layers=3)
+    config.pop("model_type")
+    model_config = Transformer.Config(**config)
+
+    args = TrainingArgs(
+        **_training_config(
+            dataset={"train_data_path": ["data_text"], "sequence_length": 8},
+            training_parameters={
+                "num_training_steps": 1000,
+                "eval_interval": 100,
+                "micro_batch_size": 4,
+                "global_batch_size": 8,
+            },
+            distributed_args={
+                "activation_checkpointing_method": activation_checkpointing_method,
+                "activation_checkpointing_args": activation_checkpointing_args,
+            },
+        )
+    )
+
+    num_model_flops, num_hardware_flops = get_num_flops_per_step(args, model_config)
+
+    num_forward_flops = model_config.get_num_flops(8, backward=False)
+    num_backward_flops = model_config.get_num_flops(8, backward=True)
+    # block checkpointing recomputes the forward of its blocks, selective checkpointing's recomputation isn't counted
+    num_recomputed_flops = num_recomputed_blocks * model_config.blocks[0].get_num_flops(8, backward=False)
+
+    # the model FLOPs count the backward as twice the forward, the flash attention's backward is 5 / 2 of its forward
+    assert num_model_flops == 8 * 3 * num_forward_flops
+    assert num_hardware_flops == 8 * (num_forward_flops + num_backward_flops + num_recomputed_flops)
+    assert num_hardware_flops > num_model_flops

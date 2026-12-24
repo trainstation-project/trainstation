@@ -8,13 +8,8 @@ from trainstation.optimization import get_learning_rate, get_optimizer_container
 def _scheduler(args: TrainingArgs, optimizers):
     return get_scheduler_container(
         optimizer_container=optimizers,
-        num_warmup_steps=args.lr_scheduler_args.num_warmup_steps,
-        num_constant_steps=args.lr_scheduler_args.num_constant_steps,
-        num_decay_steps=args.lr_scheduler_args.num_decay_steps,
+        config=args.lr_scheduler_args,
         num_training_steps=args.training_parameters.num_training_steps,
-        lr_decay_style=args.lr_scheduler_args.lr_decay_style,
-        lr_decay_factor=args.lr_scheduler_args.lr_decay_factor,
-        extra_lr_scheduler_args=args.lr_scheduler_args.extra_lr_scheduler_args,
     )
 
 

@@ -1,0 +1,44 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mayank-gpu
+  namespace: default
+  labels:
+    # the most we pay in USD per GPU-hour (the market charges the clearing price up to it), fixed when the job is created
+    nationalcompute.com/starting-limit-price: "7.00"
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: shell
+          # built from Dockerfile
+          image: ghcr.io/trainstation-project/trainstation:rocm7.2-20261221-1
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euxo pipefail
+              exec sleep infinity
+          stdin: true
+          tty: true
+          resources:
+            requests:
+              # National Compute admits GPU workloads only as full nodes.
+              amd.com/gpu: 8
+            limits:
+              amd.com/gpu: 8
+          volumeMounts:
+            - name: shm
+              mountPath: /dev/shm
+            - name: shared
+              mountPath: /mnt/shared
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+        - name: shared
+          hostPath:
+            path: /mnt/shared
+            type: Directory

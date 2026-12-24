@@ -1,0 +1,40 @@
+- name: no_weight_decay
+  module_matches:
+    - class_name: LayerNorm
+      parameter_names:
+        - weight
+    - class_name: RMSNorm
+      parameter_names:
+        - weight
+    - class_name: PNorm
+      parameter_names:
+        - weight
+  patterns:
+    - "*.bias"
+  params_group_kwargs:
+    weight_decay: 0
+    hyperball: false
+
+- name: normal
+  module_matches:
+    - class_name: Embedding
+      parameter_names:
+        - weight
+    - class_name: LMHead
+      parameter_names:
+        - weight
+    - class_name: LearnedPositionEmbedding
+      parameter_names:
+        - weight
+    - class_name: MoE
+      parameter_names:
+        - router.weight
+  params_group_kwargs:
+    hyperball: false
+
+- name: hyperball
+  patterns:
+    - "*"
+  params_group_kwargs:
+    weight_decay: 0
+    hyperball: true

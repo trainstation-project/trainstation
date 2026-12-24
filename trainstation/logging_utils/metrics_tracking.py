@@ -41,11 +41,11 @@ class MetricsTrackingDict:
 
         return self
 
-    def all_reduce(self, average: bool = True) -> MetricsTrackingDict:
+    def all_reduce(self, average: bool) -> MetricsTrackingDict:
         """averages (or sums) the metrics across the data parallel ranks, values need to be tensors
 
         Args:
-            average (bool, optional): average the metrics if True, sum them otherwise. Defaults to True.
+            average (bool): average the metrics if True, sum them otherwise.
 
         Returns:
             MetricsTrackingDict: the reduced metrics

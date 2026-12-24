@@ -11,7 +11,6 @@ from trainstation.containers import ModelContainer, _Container
 from trainstation.logging_utils import log_rank_0
 
 
-# only annotations, the arguments import the optimization (for LRDecaySchedule)
 if TYPE_CHECKING:
     from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 

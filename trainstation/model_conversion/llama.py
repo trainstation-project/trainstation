@@ -8,6 +8,7 @@ from trainstation.modeling_utils import (
     GLU,
     MLP,
     RMSNorm,
+    RoPE,
     SiLU,
     SoftmaxAttention,
     Transformer,
@@ -99,8 +100,11 @@ def _get_transformer_config(
         "norm": norm,
         "lm_head": None if original_config.tie_word_embeddings else embedding,
         "m_width": m_width,
-        "max_position_embeddings": original_config.max_position_embeddings,
-        "rope_theta": rope_parameters["rope_theta"],
+        "position_embedding": {
+            "type": RoPE.__name__,
+            "max_position_embeddings": original_config.max_position_embeddings,
+            "base": rope_parameters["rope_theta"],
+        },
     }
 
 
@@ -172,9 +176,8 @@ def _export_llama_config(config: Transformer.Config) -> LlamaConfig:
 def _get_llama_config_kwargs(config: Transformer.Config) -> dict:
     """kwargs of the HF config of a llama-like model, checks that the Transformer is one"""
 
-    assert config.position_embedding is None, "llama has no learned position embedding"
-    assert config.rope_theta is not None, "llama uses RoPE"
-    assert config.rope_scaling is None, "RoPE scaling isn't supported"
+    # a subclass of RoPE (YaRN scaling) isn't supported
+    assert type(config.position_embedding) is RoPE.Config, "llama uses RoPE"
 
     _check_norm(config.norm)
     eps = config.norm.eps
@@ -212,12 +215,12 @@ def _get_llama_config_kwargs(config: Transformer.Config) -> dict:
 
     return dict(
         vocab_size=config.embedding.num_embeddings,
-        max_position_embeddings=config.max_position_embeddings,
+        max_position_embeddings=config.position_embedding.max_position_embeddings,
         hidden_size=config.embedding.embedding_dim,
         num_hidden_layers=len(config.blocks),
         num_attention_heads=num_attention_heads,
         num_key_value_heads=_get_equal(config, lambda block: block.sequence_mixer.num_key_value_heads, "kv heads"),
-        head_dim=_get_equal(config, lambda block: block.sequence_mixer.get_head_dim(), "head_dim"),
+        head_dim=_get_equal(config, lambda block: block.sequence_mixer.head_dim, "head_dim"),
         intermediate_size=_get_equal(config, lambda block: block.mlp_block.down_projection.in_features, "MLP size"),
         hidden_act="silu",
         rms_norm_eps=eps,
@@ -225,7 +228,7 @@ def _get_llama_config_kwargs(config: Transformer.Config) -> dict:
         mlp_bias=_get_equal(config, lambda block: block.mlp_block.up_projection.bias, "bias"),
         attention_dropout=_get_equal(config, lambda block: block.sequence_mixer.softmax_dropout, "softmax_dropout"),
         tie_word_embeddings=config.lm_head is None,
-        rope_parameters={"rope_type": "default", "rope_theta": config.rope_theta},
+        rope_parameters={"rope_type": "default", "rope_theta": config.position_embedding.base},
     )
 
 

@@ -14,7 +14,17 @@ from trainstation.modeling_utils.init_utils import (
 )
 
 
-class ParameterizedLinear(nn.Linear, BaseModule):
+def get_linear_flops(num_tokens: int, in_features: int, out_features: int, backward: bool) -> int:
+    # a multiply-add (2) per token and weight in forward, the backward computes the gradients of the input and of the
+    # weight (twice the forward)
+    num_flops = 2 * num_tokens * in_features * out_features
+    if backward:
+        num_flops *= 2
+
+    return num_flops
+
+
+class Linear(nn.Linear, BaseModule):
     """linear that applies the initializers of its config, the model resolves them (`resolve`)"""
 
     class Config(BuildableArgs):
@@ -27,7 +37,7 @@ class ParameterizedLinear(nn.Linear, BaseModule):
             default_factory=lambda data: get_torch_linear_bias_initializer(data["in_features"])
         )
 
-        def resolve(self, context: InitContext) -> ParameterizedLinear.Config:
+        def resolve(self, context: InitContext) -> Linear.Config:
             return self.model_copy(
                 update=dict(
                     weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features),
@@ -35,7 +45,13 @@ class ParameterizedLinear(nn.Linear, BaseModule):
                 )
             )
 
-    def __init__(self, config: Config) -> ParameterizedLinear:
+        def get_num_parameters(self, active: bool) -> int:
+            return self.out_features * (self.in_features + int(self.bias))
+
+        def get_num_flops(self, sequence_length: int, backward: bool) -> float:
+            return get_linear_flops(sequence_length, self.in_features, self.out_features, backward=backward)
+
+    def __init__(self, config: Config) -> Linear:
         # nn.Linear's __init__ calls reset_parameters, which reads the config
         self.config = config
         super().__init__(config.in_features, config.out_features, config.bias)

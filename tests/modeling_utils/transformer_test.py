@@ -1,5 +1,6 @@
 import pytest
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 from pydantic import ValidationError
 
@@ -11,18 +12,22 @@ from trainstation.modeling_utils import (
     MLP,
     AttentionMaskInfo,
     Dropout,
+    Embedding,
+    Experts,
+    LearnedPositionEmbedding,
+    Linear,
     LMHead,
     MoE,
     NormalInit,
-    ParameterizedEmbedding,
-    ParameterizedExperts,
-    ParameterizedLinear,
     PositionInfo,
     RMSNorm,
+    RoPE,
     SiLU,
     SoftmaxAttention,
+    SwitchLossLoadBalancer,
     Transformer,
     TransformerBlock,
+    YaRNScaledRoPE,
     get_autoregressive_language_modeling_loss,
 )
 
@@ -39,16 +44,17 @@ _NORMAL = NormalInit.Config(std=0.1)
 
 def _attention_config(use_rope: bool = True, **kwargs) -> SoftmaxAttention.Config:
     return SoftmaxAttention.Config(
-        input_projection=ParameterizedLinear.Config(
+        input_projection=Linear.Config(
             in_features=_HIDDEN_SIZE,
             out_features=(_NUM_HEADS + 2 * _NUM_KEY_VALUE_HEADS) * _HEAD_DIM,
             weight_initializer=_NORMAL,
         ),
-        output_projection=ParameterizedLinear.Config(
+        output_projection=Linear.Config(
             in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE, weight_initializer=_NORMAL
         ),
         num_attention_heads=_NUM_HEADS,
         num_key_value_heads=_NUM_KEY_VALUE_HEADS,
+        head_dim=_HEAD_DIM,
         use_rope=use_rope,
         **kwargs,
     )
@@ -56,23 +62,20 @@ def _attention_config(use_rope: bool = True, **kwargs) -> SoftmaxAttention.Confi
 
 def _mlp_config() -> MLP.Config:
     return MLP.Config(
-        up_projection=ParameterizedLinear.Config(
-            in_features=_HIDDEN_SIZE, out_features=24, weight_initializer=_NORMAL
-        ),
-        down_projection=ParameterizedLinear.Config(
-            in_features=12, out_features=_HIDDEN_SIZE, weight_initializer=_NORMAL
-        ),
+        up_projection=Linear.Config(in_features=_HIDDEN_SIZE, out_features=24, weight_initializer=_NORMAL),
+        down_projection=Linear.Config(in_features=12, out_features=_HIDDEN_SIZE, weight_initializer=_NORMAL),
         activation=GLU.Config(activation=SiLU.Config()),
     )
 
 
 def _moe_config() -> MoE.Config:
     return MoE.Config(
-        router=ParameterizedLinear.Config(in_features=_HIDDEN_SIZE, out_features=4, bias=False),
-        up_projection=ParameterizedExperts.Config(num_experts=4, in_features=_HIDDEN_SIZE, out_features=16),
-        down_projection=ParameterizedExperts.Config(num_experts=4, in_features=8, out_features=_HIDDEN_SIZE),
+        router=Linear.Config(in_features=_HIDDEN_SIZE, out_features=4, bias=False),
+        up_projection=Experts.Config(num_experts=4, in_features=_HIDDEN_SIZE, out_features=16),
+        down_projection=Experts.Config(num_experts=4, in_features=8, out_features=_HIDDEN_SIZE),
         activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
+        load_balancer=SwitchLossLoadBalancer.Config(),
     )
 
 
@@ -90,11 +93,11 @@ def _transformer_config(block: TransformerBlock.Config | None = None, **kwargs) 
 
     return Transformer.Config(
         **{
-            "embedding": ParameterizedEmbedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE),
+            "embedding": Embedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE),
             # a single block config shared by every layer
             "blocks": [block] * _NUM_LAYERS,
             "norm": RMSNorm.Config(normalized_shape=_HIDDEN_SIZE),
-            "rope_theta": 10000,
+            "position_embedding": RoPE.Config(max_position_embeddings=64, base=10000),
             **kwargs,
         }
     )
@@ -190,8 +193,7 @@ def test_transformer_generation_matches_full_sequence(position_embedding: bool) 
         # learned absolute positions instead of RoPE
         kwargs = dict(
             block=_block_config(use_rope=False),
-            position_embedding=ParameterizedEmbedding.Config(num_embeddings=16, embedding_dim=_HIDDEN_SIZE),
-            rope_theta=None,
+            position_embedding=LearnedPositionEmbedding.Config(max_position_embeddings=16, embedding_dim=_HIDDEN_SIZE),
         )
 
     transformer = _get_transformer(**kwargs)
@@ -233,7 +235,7 @@ def test_transformer_blocks_get_their_layer_idx() -> None:
 
     # the MoE's losses are named by the layer
     extra_metrics = transformer(torch.randint(0, _VOCAB_SIZE, (2, 5))).extra_metrics
-    assert {f"{MOE_ROUTER_AUX_LOSS}/{i}" for i in range(_NUM_LAYERS)} <= set(extra_metrics)
+    assert {f"{MOE_ROUTER_AUX_LOSS}/layer-{i}" for i in range(_NUM_LAYERS)} <= set(extra_metrics)
 
 
 def test_layer_idx_cant_be_specified() -> None:
@@ -259,6 +261,7 @@ def test_transformer_from_yaml() -> None:
             "output_projection": {"in_features": 16, "out_features": _HIDDEN_SIZE, "bias": False},
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
+            "head_dim": 4,
         },
         "mlp_block_norm": norm,
         "mlp_block": {
@@ -280,13 +283,26 @@ def test_transformer_from_yaml() -> None:
         embedding={"num_embeddings": _VOCAB_SIZE, "embedding_dim": _HIDDEN_SIZE},
         blocks=[block, {**block, "mlp_block": gelu_mlp_block}],
         norm=norm,
-        rope_theta=10000,
-        rope_scaling={"factor": 2, "original_max_position_embeddings": 64},
+        position_embedding={
+            "type": "YaRNScaledRoPE",
+            "max_position_embeddings": 128,
+            "base": 10000,
+            "scale": 2,
+            "original_max_position_embeddings": 64,
+            "extrapolation_factor": 1,
+            "attn_factor": 1,
+            "beta_fast": 32,
+            "beta_slow": 1,
+        },
     )
 
     assert Transformer.Config(**config.model_dump()) == config
 
     transformer = config()
+    # the `type` key picked YaRN, its head_dim is inferred from the attentions (and not dumped)
+    assert type(transformer.rope) is YaRNScaledRoPE
+    assert transformer.rope.head_dim == 4
+    assert "head_dim" not in config.model_dump()["position_embedding"]
     assert type(transformer.blocks[0].mlp_block.activation) is GLU
     assert type(transformer.blocks[1].mlp_block.activation) is GELU
     assert transformer(torch.randint(0, _VOCAB_SIZE, (1, 5))).logits.size() == (1, 5, _VOCAB_SIZE)
@@ -296,14 +312,27 @@ def test_transformer_from_yaml() -> None:
     "kwargs,match",
     [
         ({"norm": RMSNorm.Config(normalized_shape=8)}, "norm should be of the embedding size"),
-        ({"embedding": ParameterizedEmbedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=8)}, "block 0"),
+        ({"embedding": Embedding.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=8)}, "block 0"),
         ({"lm_head": LMHead.Config(num_embeddings=8, embedding_dim=_HIDDEN_SIZE)}, "vocabulary"),
         (
-            {"position_embedding": ParameterizedEmbedding.Config(num_embeddings=16, embedding_dim=8)},
-            "position_embedding",
+            {
+                "block": _block_config(use_rope=False),
+                "position_embedding": LearnedPositionEmbedding.Config(max_position_embeddings=16, embedding_dim=8),
+            },
+            "position_embedding should be of the embedding size",
         ),
-        ({"rope_theta": None}, "rope_theta"),
-        ({"rope_scaling": {"factor": 2}}, "rope_scaling"),
+        ({"position_embedding": None}, "should be RoPE since an attention uses RoPE"),
+        (
+            {
+                "position_embedding": LearnedPositionEmbedding.Config(
+                    max_position_embeddings=16, embedding_dim=_HIDDEN_SIZE
+                )
+            },
+            "should be RoPE since an attention uses RoPE",
+        ),
+        ({"block": _block_config(use_rope=False)}, "no attention uses RoPE"),
+        # a base config builds nothing, the data names the position embedding
+        ({"position_embedding": {"max_position_embeddings": 16}}, "`type` is needed"),
         ({"blocks": []}, "needs a block"),
     ],
 )
@@ -351,42 +380,69 @@ def test_transformer_efficient_initialization() -> None:
     assert torch.isfinite(transformer(torch.randint(0, _VOCAB_SIZE, (1, 5))).logits).all()
 
 
-def _attention_flops_per_token(sequence_length: int) -> int:
-    # q @ k^T and the attention weights @ v for every head and layer, multiply-adds in forward and backward
-    return _NUM_LAYERS * 6 * _NUM_HEADS * 2 * _HEAD_DIM * sequence_length
+_SEQUENCE_LENGTH = 64
 
 
-def test_transformer_flops_per_token() -> None:
-    # with a tied LM head, the token embedding is a matmul (the LM head), so every parameter is counted
-    transformer = _transformer_config()()
-    num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
-
-    assert transformer.get_num_flops_per_token(64) == 6 * num_parameters + _attention_flops_per_token(64)
-
-    # the embedding lookup of an untied LM head isn't a matmul
-    transformer = _transformer_config(lm_head=LMHead.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE))()
-    num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
-
-    assert transformer.get_num_flops_per_token(64) == (
-        6 * (num_parameters - transformer.embedding.weight.numel()) + _attention_flops_per_token(64)
-    )
+def _attention_flops(backward: bool) -> float:
+    # q @ k^T and the attention weights @ v for every head and layer, multiply-adds over the causal (query, key) pairs
+    # in forward, 5 / 2 of that in backward
+    num_attended_pairs = _SEQUENCE_LENGTH * (_SEQUENCE_LENGTH + 1) // 2
+    num_flops = _NUM_LAYERS * 2 * 2 * _NUM_HEADS * _HEAD_DIM * num_attended_pairs
+    return num_flops * 5 / 2 if backward else num_flops
 
 
-def test_transformer_flops_per_token_with_moe() -> None:
+def _matmul_flops(matmuls: list[nn.Module], backward: bool) -> int:
+    """FLOPs of the weights of the matmuls (biases are additions), every token goes through every weight, a
+    multiply-add in forward and twice that in backward"""
+
+    return (4 if backward else 2) * _SEQUENCE_LENGTH * sum(matmul.weight.numel() for matmul in matmuls)
+
+
+def test_transformer_active_parameters_with_moe() -> None:
     transformer = _transformer_config(block=_block_config(mlp_block=_moe_config()))()
 
-    experts = [
-        parameter
-        for block in transformer.blocks
-        for parameter in [*block.mlp_block.up_projection.parameters(), *block.mlp_block.down_projection.parameters()]
-    ]
-    num_expert_parameters = sum(parameter.numel() for parameter in experts)
+    experts = [module for module in transformer.modules() if isinstance(module, Experts)]
+    num_expert_parameters = sum(parameter.numel() for module in experts for parameter in module.parameters())
     num_parameters = sum(parameter.numel() for parameter in transformer.parameters())
 
     # every token goes through 2 of the 4 experts
-    num_active_parameters = num_parameters - num_expert_parameters + num_expert_parameters * 2 / 4
+    assert transformer.config.get_num_parameters(active=False) == num_parameters
+    assert transformer.config.get_num_parameters(active=True) == (
+        num_parameters - num_expert_parameters + num_expert_parameters * 2 // 4
+    )
 
-    assert transformer.get_num_flops_per_token(64) == int(6 * num_active_parameters + _attention_flops_per_token(64))
+
+@pytest.mark.parametrize("backward", [False, True])
+def test_transformer_flops(backward: bool) -> None:
+    # with a tied LM head, the token embedding is a matmul (the LM head)
+    transformer = _transformer_config()()
+    linears = [module for module in transformer.modules() if isinstance(module, Linear)]
+
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH, backward=backward) == (
+        _matmul_flops([*linears, transformer.embedding], backward=backward) + _attention_flops(backward=backward)
+    )
+
+    # the embedding lookup of an untied LM head isn't a matmul
+    transformer = _transformer_config(lm_head=LMHead.Config(num_embeddings=_VOCAB_SIZE, embedding_dim=_HIDDEN_SIZE))()
+
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH, backward=backward) == (
+        _matmul_flops([*linears, transformer.lm_head], backward=backward) + _attention_flops(backward=backward)
+    )
+
+
+@pytest.mark.parametrize("backward", [False, True])
+def test_transformer_flops_with_moe(backward: bool) -> None:
+    transformer = _transformer_config(block=_block_config(mlp_block=_moe_config()))()
+    linears = [module for module in transformer.modules() if isinstance(module, Linear)]
+    experts = [module for module in transformer.modules() if isinstance(module, Experts)]
+
+    # every token goes through 2 of the 4 experts
+    num_flops = _matmul_flops([*linears, transformer.embedding], backward=backward)
+    num_flops += _matmul_flops(experts, backward=backward) * 2 // 4
+
+    assert transformer.config.get_num_flops(_SEQUENCE_LENGTH, backward=backward) == (
+        num_flops + _attention_flops(backward=backward)
+    )
 
 
 @pytest.mark.parametrize(

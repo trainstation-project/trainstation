@@ -1,6 +1,7 @@
+# maturin builds the Rust of the package (Cargo.toml) into it, an editable install puts it next to its source
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
 name = "trainstation"
@@ -16,13 +17,15 @@ dependencies = [
     "numpy==2.5.5",
     "pydantic==2.14.4",
     "pyyaml==6.0.4",
-    "torch==2.15.0",
+    # the extras pin the torch of their GPUs
+    "torch>=2.14.1",
 ]
 
 [project.optional-dependencies]
 cuda = [
     "apache-tvm-ffi==0.1.16",
     "nvidia-cutlass-dsl==4.9.0",
+    "torch==2.15.0",
 ]
 dev = [
     "pre-commit==4.7.0",
@@ -36,43 +39,38 @@ hf = [
 msc = [
     "multi-storage-client[google-cloud-storage]==0.51.0",
 ]
-# torch from the PyTorch ROCm index, it needs the ROCm runtime (the rocm and rocm-sdk packages) of that index too, only
-# MI300 (gfx942) and MI350 (gfx950) are installed
+# torch from the PyTorch ROCm index (its wheels bundle the ROCm runtime), of the ROCm release of the GPU driver of our
+# nodes (amdgpu 30.30, ROCm 7.2): the newest torch for it is 2.14.1, the collectives of torch 2.15 (ROCm 10) hang on it
 rocm = [
-    "torch==2.15.0; sys_platform == 'linux'",
-    "triton-rocm==3.9.0; sys_platform == 'linux'",
-    "rocm[libraries,device-gfx942,device-gfx950]==10.0.0; sys_platform == 'linux'",
-    "rocm-sdk-core==10.0.0; sys_platform == 'linux'",
-    "rocm-sdk-libraries==10.0.0; sys_platform == 'linux'",
-    "rocm-sdk-device-gfx942==10.0.0; sys_platform == 'linux'",
-    "rocm-sdk-device-gfx950==10.0.0; sys_platform == 'linux'",
+    "torch==2.14.1; sys_platform == 'linux'",
+    "triton-rocm==3.8.0; sys_platform == 'linux'",
 ]
 wandb = [
     "wandb==0.28.0",
 ]
 
 [tool.uv]
+# rebuild the Rust extension when its source changes
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "**/*.rs" }]
 conflicts = [[{ extra = "cuda" }, { extra = "rocm" }]]
-# torch requires the ROCm runtime of every AMD GPU (rocm[device-all])
-override-dependencies = ["rocm[libraries,device-gfx942,device-gfx950]==10.0.0; sys_platform == 'linux'"]
 
 [[tool.uv.index]]
 name = "pytorch-rocm"
-url = "https://download.pytorch.org/whl/rocm10.0"
+url = "https://download.pytorch.org/whl/rocm7.2"
 explicit = true
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-rocm", extra = "rocm" }]
 # only on the PyTorch ROCm index, the packages of the same names on PyPI are unrelated
 triton-rocm = { index = "pytorch-rocm" }
-rocm = { index = "pytorch-rocm" }
-rocm-sdk-core = { index = "pytorch-rocm" }
-rocm-sdk-libraries = { index = "pytorch-rocm" }
-rocm-sdk-device-gfx942 = { index = "pytorch-rocm" }
-rocm-sdk-device-gfx950 = { index = "pytorch-rocm" }
 
-[tool.hatch.build.targets.wheel]
-packages = ["trainstation"]
+# the crate (Cargo.toml) is the native module trainstation.data.megatron.dataset.utils._C next to its source, the
+# __init__.py of the folder wraps it. The Rust source stays out of the wheel.
+[tool.maturin]
+module-name = "trainstation.data.megatron.dataset.utils._C"
+python-source = "."
+features = ["pyo3/extension-module"]
+exclude = ["trainstation/**/*.rs"]
 
 [tool.isort]
 ensure_newline_before_comments = true

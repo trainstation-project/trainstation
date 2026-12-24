@@ -1,3 +1,5 @@
+import math
+
 import torch
 import torch.nn.functional as F
 
@@ -42,6 +44,37 @@ def get_global_num_tokens(labels_list: list[torch.Tensor]) -> torch.Tensor:
         torch.distributed.all_reduce(num_tokens, group=ProcessGroupManager.get_data_parallel_group())
 
     return num_tokens
+
+
+def get_num_bytes(labels: torch.Tensor, token_byte_lengths: torch.Tensor) -> torch.Tensor:
+    """number of UTF-8 bytes of the text of the trained (not ignored) tokens in the labels
+
+    Args:
+        labels (torch.Tensor): labels, IGNORE_INDEX labels are skipped
+        token_byte_lengths (torch.Tensor): number of bytes of every token of the vocabulary (`Tokenizer`), on the
+            device of the labels
+
+    Returns:
+        torch.Tensor: scalar number of bytes
+    """
+
+    is_trained = labels != IGNORE_INDEX
+    return (token_byte_lengths[torch.where(is_trained, labels, 0)] * is_trained).sum()
+
+
+def get_bits_per_byte(loss: torch.Tensor, num_bytes: torch.Tensor) -> torch.Tensor:
+    """bits per byte (bpb) of the text, the summed cross entropy (in nats) in bits divided by the number of bytes, unlike
+    the loss per token it doesn't depend on the tokenizer, so models with different tokenizers can be compared
+
+    Args:
+        loss (torch.Tensor): summed cross entropy of the tokens, in nats
+        num_bytes (torch.Tensor): number of UTF-8 bytes of the text of the tokens (`get_num_bytes`)
+
+    Returns:
+        torch.Tensor: bits per byte
+    """
+
+    return loss / (math.log(2) * num_bytes)
 
 
 def _cross_entropy_and_logits_gradient(

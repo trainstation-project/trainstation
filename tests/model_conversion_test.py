@@ -43,6 +43,7 @@ def _config(
         "output_projection": {"in_features": _NUM_HEADS * _HEAD_DIM, "out_features": _HIDDEN_SIZE, "bias": bias},
         "num_attention_heads": _NUM_HEADS,
         "num_key_value_heads": _NUM_KEY_VALUE_HEADS,
+        "head_dim": _HEAD_DIM,
     }
 
     if attention_multiplier is not None:
@@ -71,8 +72,7 @@ def _config(
         "norm": norm,
         "lm_head": None if tied else embedding,
         "m_width": m_width,
-        "max_position_embeddings": 64,
-        "rope_theta": 10000,
+        "position_embedding": {"type": "RoPE", "max_position_embeddings": 64, "base": 10000},
     }
 
 

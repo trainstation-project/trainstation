@@ -57,7 +57,7 @@ class Accelerator(Enum):
     def set_device(device: int) -> None:
         accelerator = Accelerator.get_accelerator()
 
-        if accelerator == Accelerator.cuda:
+        if accelerator in [Accelerator.cuda, Accelerator.rocm]:
             torch.cuda.set_device(device)
         elif accelerator == Accelerator.trainium:
             torch.neuron.set_device(device)

@@ -3,9 +3,24 @@ import logging
 import torch
 from torch.distributed.tensor import DTensor
 
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, STEP, THROUGHPUT, TOKENS
+from trainstation.activation_checkpointing import get_num_recomputed_flops
+from trainstation.arguments import TrainingArgs
+from trainstation.config_utils import BuildableArgs
+from trainstation.constants import (
+    EXTRA_METRICS,
+    FLOPS,
+    GRAD_NORM,
+    LEARNING_RATE,
+    MEMORY,
+    MOE_ROUTER_AUX_LOSS,
+    MOE_Z_LOSS,
+    PARAM_NORM,
+    STEP,
+    THROUGHPUT,
+    TOKENS,
+)
 from trainstation.containers import ModelContainer
-from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics
+from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics, log_rank_0
 from trainstation.parallel import ProcessGroupManager
 
 
@@ -47,6 +62,46 @@ def clip_grad_norm_(model_container: ModelContainer, max_norm: float | None) -> 
     return total_norm
 
 
+def get_num_flops_per_step(args: TrainingArgs, model_config: BuildableArgs) -> tuple[float, float]:
+    """model FLOPs (MFU) and hardware FLOPs (HFU) of a training step on the global batch: the model FLOPs count the
+    backward as twice the forward, the hardware FLOPs are the computed ones, the backward's (flash attention's is
+    5 / 2 of its forward) and the forward recomputed by activation checkpointing
+
+    Args:
+        args (TrainingArgs): training args
+        model_config (BuildableArgs): config of the model
+
+    Returns:
+        tuple[float, float]: model FLOPs and hardware FLOPs
+    """
+
+    sequence_length = args.dataset.sequence_length
+    num_forward_flops = model_config.get_num_flops(sequence_length, backward=False)
+    num_backward_flops = model_config.get_num_flops(sequence_length, backward=True)
+    log_rank_0(logging.INFO, f"forward FLOPs per sequence = {num_forward_flops:,.0f}")
+    log_rank_0(logging.INFO, f"backward FLOPs per sequence = {num_backward_flops:,.0f}")
+
+    num_hardware_flops = num_forward_flops + num_backward_flops
+    if args.distributed_args.activation_checkpointing_method is not None:
+        num_recomputed_flops = get_num_recomputed_flops(
+            model_config,
+            args.distributed_args.activation_checkpointing_method,
+            sequence_length,
+            **args.distributed_args.activation_checkpointing_args,
+        )
+
+        if num_recomputed_flops is None:
+            log_rank_0(
+                logging.WARN, "the recomputation of selective activation checkpointing isn't counted in the HFU"
+            )
+        else:
+            log_rank_0(logging.INFO, f"recomputed FLOPs per sequence = {num_recomputed_flops:,.0f}")
+            num_hardware_flops += num_recomputed_flops
+
+    global_batch_size = args.training_parameters.global_batch_size
+    return 3 * num_forward_flops * global_batch_size, num_hardware_flops * global_batch_size
+
+
 def track_metrics(
     global_step: int,
     global_step_in_tokens: int,
@@ -67,18 +122,23 @@ def track_metrics(
     key_colors = {
         LEARNING_RATE: color.magenta,
         "loss": color.green,
+        "lm_loss": color.green,
         "grad_norm": color.orange,
         "tps": color.blue,
-        "tflops": color.cyan,
+        "model_tflops": color.cyan,
+        "hardware_tflops": color.cyan,
         "mfu (%)": color.magenta,
+        "hfu (%)": color.magenta,
         "cost (USD)": color.turquoise,
     }
 
     # every metric is tracked, but only these throughput metrics are printed (like torchtitan)
     throughput_formats = {
         "tps": "{:,.0f}",
-        "tflops": "{:,.2f}",
+        "model_tflops": "{:,.2f}",
+        "hardware_tflops": "{:,.2f}",
         "mfu (%)": "{:.2f}",
+        "hfu (%)": "{:.2f}",
         "step_time (sec)": "{:.4f}",
         "cost (USD)": "{:.4f}",
     }
@@ -96,7 +156,12 @@ def track_metrics(
                 )
         else:
             for key in metrics_tracker:
-                if context in [PARAM_NORM, GRAD_NORM] or key == TOKENS:
+                # the statistics of every parameter are only tracked
+                if context in [PARAM_NORM, GRAD_NORM] or key in [TOKENS, FLOPS]:
+                    continue
+
+                # the MoE losses summed across the layers are printed, the metrics of every layer are only tracked
+                if context == EXTRA_METRICS and key not in [MOE_ROUTER_AUX_LOSS, MOE_Z_LOSS]:
                     continue
 
                 if context == THROUGHPUT and key not in throughput_formats:

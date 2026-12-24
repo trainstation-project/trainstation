@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.init_utils import InitContext
-from trainstation.modeling_utils.linear import ParameterizedLinear
+from trainstation.modeling_utils.linear import Linear
 from trainstation.modeling_utils.parameter import mark_parameter_as_initialized
 
 
@@ -19,7 +19,7 @@ class SoftplusDecayGate(BaseModule):
 
     class Config(BuildableArgs):
         output_size: int
-        projection: ParameterizedLinear.Config | None = None
+        projection: Linear.Config | None = None
         A_init_min: float = 0
         A_init_max: float = 16
         dt_init_min: float = 0.001
@@ -40,6 +40,10 @@ class SoftplusDecayGate(BaseModule):
                 return self
 
             return self.model_copy(update=dict(projection=self.projection.resolve(context)))
+
+        def get_num_parameters(self, active: bool) -> int:
+            # A_log and dt_bias, and the projection's
+            return 2 * self.output_size + super().get_num_parameters(active=active)
 
     def __init__(self, config: Config) -> SoftplusDecayGate:
         super().__init__()

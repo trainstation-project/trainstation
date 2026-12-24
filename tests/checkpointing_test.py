@@ -3,17 +3,16 @@ import os
 
 import pytest
 import torch
-from torch.utils.cpp_extension import is_ninja_available
 
 from tests.train_test import _get_losses, _run_pretraining, _training_config
+from tools.unshard import unshard
 from trainstation.arguments import UnshardingArgs
 from trainstation.checkpointing import load_checkpoint_and_unshard
+from trainstation.logging_utils import get_git_info
 from trainstation.model_conversion import export_to_huggingface, load_pretrained
 from trainstation.packages import is_transformers_available
-from trainstation.unshard import unshard
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 @pytest.mark.parametrize("nproc", [1, 2])
 def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -> None:
     config = _training_config(tmp_path)
@@ -47,6 +46,8 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
         assert "consumed_samples" not in metadata
         assert metadata["accelerator"] == "cpu"
         assert metadata["world_size"] == nproc
+        # the code of the checkpoint
+        assert metadata["trainstation_commit"] == get_git_info()["trainstation_commit"]
 
     with open(os.path.join(save_path, "latest_checkpointed_iteration.json")) as f:
         assert json.load(f)["latest_checkpointed_iteration"] == 40
@@ -87,7 +88,6 @@ def test_resumed_training_matches_uninterrupted_training(tmp_path, nproc: int) -
         export_to_huggingface(f"{tmp_path}/unsharded", "llama", f"{tmp_path}/hf")
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_checkpoint_resumes_on_a_different_number_of_ranks(tmp_path) -> None:
     # saved on 2 ranks with 2 gradient accumulation steps, resumed on 1 rank with 4 (the same global batch, so the
     # same samples at every step)
@@ -108,7 +108,6 @@ def test_checkpoint_resumes_on_a_different_number_of_ranks(tmp_path) -> None:
     assert resumed_train_losses == pytest.approx(train_losses[2:], abs=1e-3)
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_killswitch_stops_training_after_the_checkpoint(tmp_path) -> None:
     config = _training_config(tmp_path)
     config["save_args"]["save_interval"] = 20
@@ -130,7 +129,6 @@ def test_killswitch_stops_training_after_the_checkpoint(tmp_path) -> None:
         assert json.load(f)["latest_checkpointed_iteration"] == 20
 
 
-@pytest.mark.skipif(not is_ninja_available(), reason="ninja is needed to compile helpers.cpp")
 def test_resume_loads_only_the_model_from_a_checkpoint_with_the_optimizer(tmp_path) -> None:
     config = _training_config(tmp_path)
     config["save_args"]["save_interval"] = 20

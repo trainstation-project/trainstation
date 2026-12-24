@@ -1,13 +1,13 @@
 from trainstation.data.megatron.dataloader import MegatronDataLoader
 from trainstation.data.megatron.dataset import (
     BlendedDataset,
-    ConcatenatedDataset,
+    ConcatDataset,
     GPTDataset,
     MMapIndexedDataset,
     MMapIndexedDatasetBuilder,
     Split,
     build,
-    compile_helpers,
+    build_gpt_dataset,
     get_bin_path,
     get_idx_path,
     normalize,

@@ -77,7 +77,8 @@ class ProcessGroupManager:
         _WORLD_SIZE = int(os.getenv("WORLD_SIZE", 1))
 
         backend = "cpu:gloo"
-        if accelerator == Accelerator.cuda:
+        # ROCm's GPUs are cuda devices too and torch's nccl backend is RCCL there
+        if accelerator in [Accelerator.cuda, Accelerator.rocm]:
             backend += ",cuda:nccl"
         elif accelerator == Accelerator.trainium:
             backend += ",neuron:neuron"

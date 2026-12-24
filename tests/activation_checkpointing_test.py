@@ -4,7 +4,11 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import Checkpoi
 from torch.utils.checkpoint import CheckpointPolicy
 
 from tests.helpers import get_toy_transformer, get_toy_transformer_config
-from trainstation.activation_checkpointing import ActivationCheckpointingMethod, apply_activation_checkpointing
+from trainstation.activation_checkpointing import (
+    ActivationCheckpointingMethod,
+    apply_activation_checkpointing,
+    get_num_recomputed_flops,
+)
 from trainstation.activation_checkpointing.selective import _get_policy, _get_save_ops
 from trainstation.modeling_utils import Transformer
 
@@ -35,6 +39,7 @@ def _toy_moe_transformer(num_layers: int) -> Transformer:
         "down_projection": {"num_experts": 4, "in_features": 16, "out_features": 16},
         "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
         "num_experts_per_tok": 2,
+        "load_balancer": {"type": "SwitchLossLoadBalancer"},
     }
     config["blocks"] = [block] * num_layers
 
@@ -99,3 +104,18 @@ def test_selective_activation_checkpointing_policy() -> None:
     assert policy(forward, aten._scaled_dot_product_cudnn_attention.default) == CheckpointPolicy.MUST_SAVE
     assert policy(forward, torch.ops._c10d_functional.reduce_scatter_tensor.default) == CheckpointPolicy.MUST_SAVE
     assert policy(forward, aten.mul.Tensor, x, x) == CheckpointPolicy.PREFER_RECOMPUTE
+
+
+@pytest.mark.parametrize("num_blocks,expected", [(None, 3), (2, 2), (5, 3)])
+def test_block_activation_checkpointing_recomputed_flops(num_blocks: int | None, expected: int) -> None:
+    config = get_toy_transformer(vocab_size=16, num_layers=3).config
+    block_flops = config.blocks[0].get_num_flops(8, backward=False)
+
+    # the forward of the checkpointed blocks is recomputed in backward
+    num_recomputed_flops = get_num_recomputed_flops(
+        config, ActivationCheckpointingMethod.block, 8, num_blocks=num_blocks, use_reentrant=False
+    )
+    assert block_flops > 0 and num_recomputed_flops == expected * block_flops
+
+    # selective checkpointing recomputes some of the ops of every block
+    assert get_num_recomputed_flops(config, ActivationCheckpointingMethod.selective, 8) is None

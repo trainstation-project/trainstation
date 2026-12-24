@@ -9,3 +9,6 @@ build/
 uv.lock
 .venv
 .DS_Store
+/data*/
+target/
+Cargo.lock

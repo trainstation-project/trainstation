@@ -132,6 +132,17 @@ def wrap_model_container_for_distributed_training(
     )
 
     for i, model in enumerate(model_container):
+        if torch_compile:
+            # every block is compiled on its own (like torchtitan), before its markers are taken and it is sharded,
+            # so FSDP's hooks run around the compiled blocks: compiling the whole model breaks its graph at the hooks
+            # (dynamo skips them) in the loop over the blocks, which makes dynamo run the model's forward eagerly
+            # the blocks share their forward's code, which dynamo compiles again for every block whose guards differ
+            # (the MoEs write their metrics under their layer index), past the recompile limit it runs them eagerly
+            torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, len(model.blocks))
+
+            for j, block in enumerate(model.blocks):
+                model.blocks[j] = torch.compile(block, backend=Accelerator.get_torch_compile_backend())
+
         if efficient_initialization:
             # the model is on the meta device (its initializations did nothing), it is materialized and initialized
             # after sharding, which marks the parameters it initializes
@@ -185,9 +196,6 @@ def wrap_model_container_for_distributed_training(
 
         # every component marks the parameters it initializes
         assert_parameters_initialized(model)
-
-        if torch_compile:
-            model = torch.compile(model, backend=Accelerator.get_torch_compile_backend())
 
         model_container[i] = model
 

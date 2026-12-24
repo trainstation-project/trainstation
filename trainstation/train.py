@@ -14,28 +14,42 @@ from trainstation.checkpointing import (
     load_checkpoint_for_training,
     save_checkpoint,
 )
-from trainstation.constants import GRAD_NORM, LEARNING_RATE, MEMORY, PARAM_NORM, THROUGHPUT, TOKENS, TRAIN
+from trainstation.constants import (
+    EXTRA_METRICS,
+    FLOPS,
+    GRAD_NORM,
+    LEARNING_RATE,
+    MEMORY,
+    PARAM_NORM,
+    THROUGHPUT,
+    TOKENS,
+    TRAIN,
+)
 from trainstation.containers import ModelContainer
-from trainstation.data import MegatronDataLoader, get_next_batch, get_pretraining_dataloaders
+from trainstation.data import MegatronDataLoader, get_eval_groups, get_next_batch, get_pretraining_dataloaders
 from trainstation.distributed import wrap_model_container_for_distributed_training
+from trainstation.eval import evaluate
 from trainstation.graph_capture import graph_capture_teardown, wrap_with_graph_capture
-from trainstation.kernels import enable_kernels
+from trainstation.kernels import Kernel, enable_kernels, is_kernel_allowed
 from trainstation.logging_utils import (
     DeviceMemoryMonitor,
     ExperimentsTracker,
     MetricsTrackingDict,
     TorchProfiler,
-    get_color,
+    get_git_info,
     get_peak_flops,
     get_statistics_from_tensors,
+    log_environment,
     log_rank_0,
 )
+from trainstation.metrics import get_moe_load_metrics, split_expert_frequencies
 from trainstation.modeling_utils import (
     MoE,
     get_autoregressive_language_modeling_loss,
     get_global_num_tokens,
     get_input_ids_and_labels,
     get_model_container,
+    update_load_balancers,
 )
 from trainstation.optimization import (
     OptimizerContainer,
@@ -45,7 +59,8 @@ from trainstation.optimization import (
 )
 from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import ProcessGroupManager
-from trainstation.train_utils import clip_grad_norm_, track_metrics
+from trainstation.tokenizer import Tokenizer
+from trainstation.train_utils import clip_grad_norm_, get_num_flops_per_step, track_metrics
 from trainstation.utils import GarbageCollection
 
 
@@ -56,10 +71,10 @@ def forward_backward(
     model: nn.Module,
     aux_loss_multiplier: float,
     torch_compile: bool,
-) -> torch.Tensor:
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     # the loss applies the LM head to chunks of tokens, the logits of all the tokens never exist
     output = model(input_ids, compute_logits=False)
-    loss = get_autoregressive_language_modeling_loss(
+    lm_loss = get_autoregressive_language_modeling_loss(
         output.last_hidden_state,
         model.get_lm_head_weight(),
         labels,
@@ -69,10 +84,16 @@ def forward_backward(
 
     # the MoE losses are means over the micro batch, averaged across the gradient accumulation steps and the data
     # parallel ranks (FSDP sums the gradients across the ranks)
-    aux_loss = output.extra_metrics.aggregate_loss() * aux_loss_multiplier
-    (loss + aux_loss).backward()
+    loss = lm_loss + output.extra_metrics.aggregate_loss() * aux_loss_multiplier
+    loss.backward()
 
-    return loss.detach()
+    # the MoE losses (without their coefficients) and expert frequencies of the micro batch, in fp32 so they share
+    # the all-reduce of their shape
+    extra_metrics = {
+        key: value.detach().float() for key, value in output.extra_metrics.get_metrics_for_logging().items()
+    }
+
+    return {"loss": loss.detach(), "lm_loss": lm_loss.detach()}, extra_metrics
 
 
 def train_step(
@@ -84,9 +105,9 @@ def train_step(
     sync_every_gradient_accumulation_step: bool,
     gradient_accumulation_steps: int,
     track_model_statistics: bool,
-    forward_backward_function: Callable[..., torch.Tensor],
+    forward_backward_function: Callable[..., tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]],
     graph_capture: bool,
-) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
+) -> tuple[MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, MetricsTrackingDict, float]:
     assert len(model_container) == 1
     model = model_container[0]
 
@@ -95,6 +116,7 @@ def train_step(
         model.set_requires_gradient_sync(False)
 
     train_metrics_tracker = MetricsTrackingDict({})
+    extra_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
 
@@ -112,12 +134,13 @@ def train_step(
         if step == gradient_accumulation_steps - 1:
             model.set_requires_gradient_sync(True)
 
-        # with graph capture, the loss is the graph's output (overwritten by the next replay), it is added to the
-        # tracker right away
-        loss = forward_backward_function(input_ids, labels, lm_loss_multiplier)
+        # with graph capture, the metrics are the graph's outputs (overwritten by the next replay), they are added to
+        # the trackers right away
+        losses, extra_metrics = forward_backward_function(input_ids, labels, lm_loss_multiplier)
 
         with torch.inference_mode():
-            train_metrics_tracker = train_metrics_tracker + {"loss": loss}
+            train_metrics_tracker = train_metrics_tracker + losses
+            extra_metrics_tracker = extra_metrics_tracker + extra_metrics
 
     if track_model_statistics:
         param_norm_tracker = param_norm_tracker + get_statistics_from_tensors(
@@ -132,6 +155,8 @@ def train_step(
 
     optimizer_container.step()
     lr_scheduler_container.step()
+    # the load balancers of the MoEs follow the loads of the step (the auxiliary-loss-free expert biases)
+    update_load_balancers(model)
 
     with torch.inference_mode():
         # every rank's loss is already normalized by the global number of tokens, so the step's loss is the sum
@@ -139,118 +164,10 @@ def train_step(
         train_metrics_tracker = train_metrics_tracker.all_reduce(average=False)
         train_metrics_tracker["grad_norm"] = grad_norm
 
-    return train_metrics_tracker, param_norm_tracker, grad_norm_tracker, data_loading_time
+        # the MoE metrics are of a micro batch, they are averaged across the micro batches and the ranks
+        extra_metrics_tracker = (extra_metrics_tracker / gradient_accumulation_steps).all_reduce(average=True)
 
-
-def track_val_metrics(
-    global_step: int,
-    global_step_in_tokens: int,
-    experiments_tracker: ExperimentsTracker,
-    metrics_tracker: MetricsTrackingDict,
-    group_name: str | None = None,
-    context: str = "val",
-) -> None:
-    """tracks metrics like validation loss
-
-    Args:
-        global_step (int): global step during training
-        global_step_in_tokens (int): global step during training in number of tokens
-        experiments_tracker (ExperimentsTracker): experiments tracker
-        metrics_tracker (MetricsTrackingDict): metrics tracker
-        group_name (str | None): group name for the validation / test set
-        context (str): context
-    """
-
-    # same colors as torchtitan's validation logs
-    color = get_color()
-
-    message = f"{color.yellow}step = {global_step:,}, tokens = {global_step_in_tokens:,}"
-    if group_name is not None:
-        message += f", group_name = {group_name}"
-
-    for key in metrics_tracker:
-        if key == "tokens":
-            continue
-
-        message += f", {color.green if key == 'loss' else color.reset}{context}-{key} = {metrics_tracker[key]:.4f}"
-
-    log_rank_0(logging.INFO, message + color.reset)
-
-    if group_name is None:
-        message = metrics_tracker.get_dict()
-    else:
-        message = {}
-        for key in metrics_tracker:
-            message[f"{group_name}-{key}"] = metrics_tracker[key]
-
-    experiments_tracker.track(message, step=global_step, context=context)
-
-
-@torch.no_grad()
-def evaluate(
-    val_dataloaders: list[MegatronDataLoader],
-    model_container: ModelContainer,
-    global_step: int,
-    global_step_in_tokens: int,
-    experiments_tracker: ExperimentsTracker,
-    eval_steps: int,
-    group_names: list[str | None],
-    context: str,
-    torch_compile: bool,
-) -> None:
-    """main validation loop for the program
-
-    Args:
-        val_dataloaders (list[MegatronDataLoader]): list of validation dataloaders
-        model_container (ModelContainer): container of models
-        global_step (int): global step during training
-        global_step_in_tokens (int): global step during training in number of tokens
-        experiments_tracker (ExperimentsTracker): metrics tracker
-        eval_steps (int): number of steps to run eval for
-        group_names (list[str | None]): names of the datasets in validation/test group
-        context (str): context
-        torch_compile (bool): compile the loss
-    """
-
-    model_container.eval()
-
-    assert len(model_container) == 1
-    model = model_container[0]
-
-    assert eval_steps is not None
-
-    for group_name, val_dataloader in zip(group_names, val_dataloaders):
-        if val_dataloader is None:
-            continue
-
-        # normalized by the global number of tokens, like the training loss
-        batches = [get_input_ids_and_labels(get_next_batch(val_dataloader)) for _ in range(eval_steps)]
-        lm_loss_multiplier = 1 / get_global_num_tokens([labels for _, labels in batches])
-
-        metrics_tracker = MetricsTrackingDict({})
-        for input_ids, labels in batches:
-            loss = get_autoregressive_language_modeling_loss(
-                model(input_ids, compute_logits=False).last_hidden_state,
-                model.get_lm_head_weight(),
-                labels,
-                lm_loss_multiplier,
-                torch_compile=torch_compile,
-            )
-            metrics_tracker = metrics_tracker + {"loss": loss}
-
-        metrics_tracker = metrics_tracker.all_reduce(average=False)
-        metrics_tracker["tokens"] = global_step_in_tokens
-
-        track_val_metrics(
-            global_step=global_step,
-            global_step_in_tokens=global_step_in_tokens,
-            experiments_tracker=experiments_tracker,
-            metrics_tracker=metrics_tracker,
-            group_name=group_name,
-            context=context,
-        )
-
-    model_container.train()
+    return train_metrics_tracker, extra_metrics_tracker, param_norm_tracker, grad_norm_tracker, data_loading_time
 
 
 def train(
@@ -262,9 +179,11 @@ def train(
     val_dataloaders: list[MegatronDataLoader],
     test_dataloaders: list[MegatronDataLoader],
     experiments_tracker: ExperimentsTracker,
-    num_flops_per_token: int,
+    num_model_flops_per_step: float,
+    num_hardware_flops_per_step: float,
     starting_iteration: int = 0,
     starting_cumulative_cost_usd: float = 0,
+    tokenizer: Tokenizer | None = None,
 ) -> None:
     """main training loop for the program
 
@@ -277,7 +196,8 @@ def train(
         val_dataloaders (list[MegatronDataLoader]): validation dataloaders
         test_dataloaders (list[MegatronDataLoader]): test dataloaders
         experiments_tracker (ExperimentsTracker): metrics tracker
-        num_flops_per_token (int): training FLOPs per token of the model (for the TFLOPS and MFU)
+        num_model_flops_per_step (float): model FLOPs of a global batch (for the model TFLOPS and MFU)
+        num_hardware_flops_per_step (float): FLOPs computed on a global batch (for the hardware TFLOPS and HFU)
         starting_iteration (int): starting iteration
         starting_cumulative_cost_usd (float): cost of the training before the starting iteration (from the
             checkpoint)
@@ -288,15 +208,13 @@ def train(
 
     eval_during_training = args.training_parameters.eval_during_training
     eval_interval = args.training_parameters.eval_interval
-    eval_steps = args.datasets[0].class_args.get("eval_steps")
     log_interval = args.logging_args.log_interval
     save_interval = args.save_args.save_interval
     track_model_statistics = args.logging_args.track_model_statistics
 
-    val_weighted_split_paths = args.datasets[0].class_args.get("val_weighted_split_paths")
-    group_names = [None]
-    if val_weighted_split_paths is not None:
-        group_names = list(val_weighted_split_paths.keys())
+    # the name and the datasets of every evaluation dataloader
+    val_groups = get_eval_groups(args.dataset.val_data_path)
+    test_groups = get_eval_groups(args.dataset.test_data_path)
 
     model_container.train()
 
@@ -304,23 +222,29 @@ def train(
     gradient_accumulation_steps = args.training_parameters.gradient_accumulation_steps
     global_batch_size = args.training_parameters.global_batch_size
 
-    sequence_length = args.datasets[0].class_args.get("sequence_length")
+    sequence_length = args.dataset.sequence_length
     tokens_per_batch = global_batch_size * sequence_length
     global_step_in_tokens = global_step * tokens_per_batch
+    # the model FLOPs of the training so far (the x-axis of loss against compute), the backward counted as twice the
+    # forward and without the recomputation of activation checkpointing (like the MFU)
+    global_step_in_flops = global_step * num_model_flops_per_step
 
     eval_kwargs = dict(
         model_container=model_container,
         experiments_tracker=experiments_tracker,
-        eval_steps=eval_steps,
-        group_names=group_names,
         torch_compile=args.kernel_args.torch_compile,
+        token_byte_lengths=(
+            None if tokenizer is None else tokenizer.token_byte_lengths.to(Accelerator.get_current_device())
+        ),
     )
 
-    if eval_during_training:
+    if eval_during_training and args.training_parameters.eval_at_start:
         evaluate(
             val_dataloaders=val_dataloaders,
+            groups=val_groups,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
+            global_step_in_flops=global_step_in_flops,
             context="val",
             **eval_kwargs,
         )
@@ -341,6 +265,8 @@ def train(
         else args.logging_args.cost_per_accelerator_per_hour / 3600
     )
     cumulative_cost_usd = starting_cumulative_cost_usd
+    # the code that runs, read once: a later commit or edit of the checkout doesn't change it
+    git_info = get_git_info()
 
     graph_capture = args.kernel_args.graph_capture
     model = model_container[0]
@@ -359,9 +285,9 @@ def train(
     )
 
     if graph_capture:
-        assert not any(
+        assert is_kernel_allowed(Kernel.scattermoe) or not any(
             isinstance(module, MoE) for module in model.modules()
-        ), "MoEs can't be captured in a graph, they synchronize with the CPU"
+        ), "MoEs can't be captured in a graph without ScatterMoE, they synchronize with the CPU"
 
         log_rank_0(logging.INFO, "using graph capture")
         forward_backward_function = wrap_with_graph_capture(
@@ -373,6 +299,7 @@ def train(
     data_loading_time = 0
 
     train_metrics_tracker = MetricsTrackingDict({})
+    extra_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
     stopped_by_killswitch = False
@@ -382,22 +309,26 @@ def train(
         global_step += 1
         steps_since_start_time += 1
         global_step_in_tokens += tokens_per_batch
+        global_step_in_flops += num_model_flops_per_step
         garbage_collection.step(global_step)
 
-        _train_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = train_step(
-            model_container=model_container,
-            optimizer_container=optimizer_container,
-            lr_scheduler_container=lr_scheduler_container,
-            train_dataloader=train_dataloader,
-            gradient_clipping=gradient_clipping,
-            sync_every_gradient_accumulation_step=sync_every_gradient_accumulation_step,
-            gradient_accumulation_steps=gradient_accumulation_steps,
-            track_model_statistics=track_model_statistics,
-            forward_backward_function=forward_backward_function,
-            graph_capture=graph_capture,
+        _train_metrics_tracker, _extra_metrics_tracker, _param_norm_tracker, _grad_norm_tracker, _data_loading_time = (
+            train_step(
+                model_container=model_container,
+                optimizer_container=optimizer_container,
+                lr_scheduler_container=lr_scheduler_container,
+                train_dataloader=train_dataloader,
+                gradient_clipping=gradient_clipping,
+                sync_every_gradient_accumulation_step=sync_every_gradient_accumulation_step,
+                gradient_accumulation_steps=gradient_accumulation_steps,
+                track_model_statistics=track_model_statistics,
+                forward_backward_function=forward_backward_function,
+                graph_capture=graph_capture,
+            )
         )
 
         train_metrics_tracker = train_metrics_tracker + _train_metrics_tracker
+        extra_metrics_tracker = extra_metrics_tracker + _extra_metrics_tracker
         param_norm_tracker = param_norm_tracker + _param_norm_tracker
         grad_norm_tracker = grad_norm_tracker + _grad_norm_tracker
         data_loading_time += _data_loading_time
@@ -410,18 +341,27 @@ def train(
             step_time = time_elapsed / steps_since_start_time
 
             train_metrics_tracker = train_metrics_tracker / log_interval
+            train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
+            train_metrics_tracker[TOKENS] = global_step_in_tokens
+            train_metrics_tracker[FLOPS] = global_step_in_flops
+
             param_norm_tracker = param_norm_tracker / log_interval
             grad_norm_tracker = grad_norm_tracker / log_interval
 
-            train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
-            train_metrics_tracker[TOKENS] = global_step_in_tokens
+            extra_metrics_tracker = extra_metrics_tracker / log_interval
+            # from the expert frequencies averaged across the steps and the ranks, the load of the whole interval
+            extra_metrics_tracker = extra_metrics_tracker + get_moe_load_metrics(extra_metrics_tracker)
+            extra_metrics_tracker = split_expert_frequencies(extra_metrics_tracker)
+
             tokens_per_second = tokens_per_batch / step_time / num_accelerators
-            flops_per_second = num_flops_per_token * tokens_per_second
+            model_flops_per_second = num_model_flops_per_step / step_time / num_accelerators
+            hardware_flops_per_second = num_hardware_flops_per_step / step_time / num_accelerators
 
             throughput_tracker = MetricsTrackingDict(
                 {
                     "tps": tokens_per_second,
-                    "tflops": flops_per_second / 1e12,
+                    "model_tflops": model_flops_per_second / 1e12,
+                    "hardware_tflops": hardware_flops_per_second / 1e12,
                     "billion_tokens_per_day": tokens_per_batch * 86400 / step_time / 1e9,
                     "step_time (sec)": step_time,
                     "data_loading (sec)": data_loading_time / steps_since_start_time,
@@ -430,7 +370,8 @@ def train(
             )
 
             if peak_flops is not None:
-                throughput_tracker["mfu (%)"] = 100 * flops_per_second / peak_flops
+                throughput_tracker["mfu (%)"] = 100 * model_flops_per_second / peak_flops
+                throughput_tracker["hfu (%)"] = 100 * hardware_flops_per_second / peak_flops
 
             memory_stats = device_memory_monitor.get_peak_stats()
             memory_tracker = MetricsTrackingDict({} if memory_stats is None else memory_stats)
@@ -445,6 +386,7 @@ def train(
                 experiments_tracker=experiments_tracker,
                 metrics_trackers=[
                     (train_metrics_tracker, TRAIN),
+                    (extra_metrics_tracker, EXTRA_METRICS),
                     (param_norm_tracker, PARAM_NORM),
                     (grad_norm_tracker, GRAD_NORM),
                     (throughput_tracker, THROUGHPUT),
@@ -459,14 +401,17 @@ def train(
 
             # reset stats
             train_metrics_tracker = MetricsTrackingDict({})
+            extra_metrics_tracker = MetricsTrackingDict({})
             param_norm_tracker = MetricsTrackingDict({})
             grad_norm_tracker = MetricsTrackingDict({})
 
         if eval_during_training and (global_step % eval_interval == 0 or global_step == num_training_steps):
             evaluate(
                 val_dataloaders=val_dataloaders,
+                groups=val_groups,
                 global_step=global_step,
                 global_step_in_tokens=global_step_in_tokens,
+                global_step_in_flops=global_step_in_flops,
                 context="val",
                 **eval_kwargs,
             )
@@ -480,7 +425,7 @@ def train(
                 train_dataloader=train_dataloader,
                 experiments_tracker=experiments_tracker,
                 iteration=global_step,
-                metadata={"cumulative_cost_usd": cumulative_cost_usd},
+                metadata={"cumulative_cost_usd": cumulative_cost_usd, **git_info},
             )
 
             # the time to save isn't counted in the throughput (but is in the cost)
@@ -501,8 +446,10 @@ def train(
     if eval_during_training and not stopped_by_killswitch:
         evaluate(
             val_dataloaders=test_dataloaders,
+            groups=test_groups,
             global_step=global_step,
             global_step_in_tokens=global_step_in_tokens,
+            global_step_in_flops=global_step_in_flops,
             context="test",
             **eval_kwargs,
         )
@@ -537,27 +484,26 @@ def main() -> None:
     model_container = get_model_container(args)
 
     # counted before the model is distributed
-    num_flops_per_token = model_container[0].get_num_flops_per_token(
-        args.datasets[0].class_args.get("sequence_length")
-    )
+    model = model_container[0]
+    num_parameters = model.config.get_num_parameters(active=False)
+    active_parameters = model.config.get_num_parameters(active=True)
+    log_rank_0(logging.INFO, f"parameters = {num_parameters:,}")
+    log_rank_0(logging.INFO, f"active parameters = {active_parameters:,}")
+
+    num_model_flops_per_step, num_hardware_flops_per_step = get_num_flops_per_step(args, model.config)
 
     model_container = wrap_model_container_for_distributed_training(args, model_container)
-
     optimizer_container = get_optimizer_container(args.optimizer_args, model_container)
 
     lr_scheduler_container = get_scheduler_container(
         optimizer_container=optimizer_container,
-        num_warmup_steps=args.lr_scheduler_args.num_warmup_steps,
-        num_constant_steps=args.lr_scheduler_args.num_constant_steps,
-        num_decay_steps=args.lr_scheduler_args.num_decay_steps,
+        config=args.lr_scheduler_args,
         num_training_steps=args.training_parameters.num_training_steps,
-        lr_decay_style=args.lr_scheduler_args.lr_decay_style,
-        lr_decay_factor=args.lr_scheduler_args.lr_decay_factor,
-        extra_lr_scheduler_args=args.lr_scheduler_args.extra_lr_scheduler_args,
     )
 
-    # the MLP doesn't need a tokenizer, it is only used for FIM
-    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer=None)
+    # the data is already tokenized, the tokenizer is used for FIM and the bits per byte of the evaluation
+    tokenizer = None if args.tokenizer_args is None else args.tokenizer_args()
+    train_dataloader, val_dataloaders, test_dataloaders = get_pretraining_dataloaders(args, tokenizer)
 
     starting_iteration = 0
     metadata = {}
@@ -575,13 +521,21 @@ def main() -> None:
     experiments_tracker = ExperimentsTracker(
         wandb_args=args.logging_args.wandb_args, checkpoint_metadata=experiments_tracker_state_dict
     )
-    experiments_tracker.log_args(args)
+
+    experiments_tracker.log_args(
+        args,
+        num_parameters=num_parameters,
+        active_parameters=active_parameters,
+        num_model_flops_per_step=num_model_flops_per_step,
+        num_hardware_flops_per_step=num_hardware_flops_per_step,
+    )
 
     log_rank_0(logging.INFO, process_group_manager)
     log_rank_0(logging.INFO, f"total accelerators = {process_group_manager.get_world_size()}")
     log_rank_0(logging.INFO, f"data parallel size = {process_group_manager.get_data_parallel_world_size()}")
 
     args.log_args()
+    log_environment()
 
     log_rank_0(logging.INFO, "------------------------ model & optimizer list ------------------------")
     for model in model_container:
@@ -601,9 +555,11 @@ def main() -> None:
             val_dataloaders=val_dataloaders,
             test_dataloaders=test_dataloaders,
             experiments_tracker=experiments_tracker,
-            num_flops_per_token=num_flops_per_token,
+            num_model_flops_per_step=num_model_flops_per_step,
+            num_hardware_flops_per_step=num_hardware_flops_per_step,
             starting_iteration=starting_iteration,
             starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
+            tokenizer=tokenizer,
         )
 
     experiments_tracker.finish()

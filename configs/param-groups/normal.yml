@@ -1,9 +1,12 @@
-# Point a training config at this file with:
-#   optimizer_args:
-#     param_groups: configs/param-groups/normal.yml
 - name: no_weight_decay
   module_matches:
     - class_name: LayerNorm
+      parameter_names:
+        - weight
+    - class_name: RMSNorm
+      parameter_names:
+        - weight
+    - class_name: PNorm
       parameter_names:
         - weight
   patterns:

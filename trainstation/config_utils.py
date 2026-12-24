@@ -127,6 +127,11 @@ class BuildableArgs(BaseArgs):
 
         return self._owner(config=self, **kwargs)
 
+    def to_dict(self) -> dict:
+        # the `type` key picks the component again when the dict is loaded (like `model_dump`)
+        data = super().to_dict()
+        return data if self._owner is None else {"type": self._owner.__name__, **data}
+
     def with_inferred(self, **values) -> BaseArgs:
         """copy of the config with the values the parent infers (like the index of a layer), they are
         private attributes (`_layer_idx: int | None = PrivateAttr(None)`) so they can't be set from the data and aren't
@@ -156,6 +161,48 @@ class BuildableArgs(BaseArgs):
         """
 
         return self
+
+    def get_num_parameters(self, active: bool) -> int:
+        """number of parameters of the component, or with `active` the parameters a token goes through, without
+        building it: the sum of its child configs' counts, a config owning parameters adds its own
+
+        Args:
+            active (bool): count only the parameters a token goes through (a MoE's token goes through some experts)
+
+        Returns:
+            int: number of parameters
+        """
+
+        num_parameters = 0
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            for child in value if isinstance(value, (list, tuple)) else [value]:
+                if isinstance(child, BuildableArgs):
+                    num_parameters += child.get_num_parameters(active=active)
+
+        return num_parameters
+
+    def get_num_flops(self, sequence_length: int, backward: bool) -> float:
+        """FLOPs of the matmuls of the component on a sequence in forward, or with `backward` in backward, without
+        building it: the sum of its child configs' counts, a config doing matmuls adds its own, the recomputation of
+        activation checkpointing isn't counted
+
+        Args:
+            sequence_length (int): number of tokens of a sequence
+            backward (bool): count the FLOPs of the backward instead of the forward
+
+        Returns:
+            float: FLOPs
+        """
+
+        num_flops = 0
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            for child in value if isinstance(value, (list, tuple)) else [value]:
+                if isinstance(child, BuildableArgs):
+                    num_flops += child.get_num_flops(sequence_length, backward=backward)
+
+        return num_flops
 
     @model_validator(mode="wrap")
     @classmethod

@@ -9,17 +9,17 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
 
 1. **Every module is a `BaseModule`.** `BaseModule` (`trainstation/modeling_utils/base.py`) is `nn.Module` plus
    `Buildable`. Every `nn.Module` in `trainstation/` subclasses it, directly or through another trainstation
-   module (`LMHead(ParameterizedEmbedding)`). Never subclass `nn.Module` or `Buildable` directly for a module;
+   module (`LMHead(Embedding)`). Never subclass `nn.Module` or `Buildable` directly for a module;
    `Buildable` alone is for components that aren't modules (the optimizers).
 2. **Torch class first.** A module that extends a torch module lists it before `BaseModule`
-   (`class ParameterizedLinear(nn.Linear, BaseModule)`), so the torch class's `__init__`, `forward` and
+   (`class Linear(nn.Linear, BaseModule)`), so the torch class's `__init__`, `forward` and
    `reset_parameters` come first in the MRO. A module that only needs `nn.Module` is `class MLP(BaseModule)`.
 3. **Import path.** Inside `trainstation/modeling_utils` import it from its submodule
    (`from trainstation.modeling_utils.base import BaseModule`) to avoid import cycles; elsewhere use
    `from trainstation.modeling_utils import BaseModule`.
 4. **Every module has a nested `Config`.** It defines `class Config(BuildableArgs)` (or a subclass of a shared
    base config like `Normalization.Config` or `Activation.Config`, so a `type` key can pick it), even a module
-   with few settings (`RoPE.Config(head_dim=..., max_position_embeddings=..., base=...)`).
+   with few settings (`RoPE.Config(max_position_embeddings=..., base=...)`).
 5. **`__init__` takes only the config.** The signature is `def __init__(self, config: Config)`, with no other
    arguments. It stores `self.config = config`; when the torch class's `__init__` calls `reset_parameters` (which
    reads the config, like `nn.Linear`), set it before `super().__init__(...)`.
@@ -40,8 +40,9 @@ description: Use whenever adding or changing an nn.Module in trainstation/. Ever
    applied.
 8. **Build by calling the config.** Construct modules as `Component.Config(...)()`, children included
    (`self.up_projection = config.up_projection()`), never `Component(config=...)` or `config(some_value=...)`.
-   A config the parent fills in entirely from its own settings (`RoPE.Config` from the transformer's
-   `rope_theta`) is built inside the parent and isn't a field of the parent's config.
+   A config the parent fills in entirely from its own settings is built inside the parent and isn't a field of
+   the parent's config; a config with settings of its own is a field, its inferred values set by the parent
+   (`RoPE.Config` is the transformer's `position_embedding`, its `head_dim` is inferred from the attentions).
 9. **Unique class names.** Configs are registered by the class name for the `type` key, so two modules can't
    share a name.
 
@@ -61,19 +62,19 @@ class ReLUSquared(BaseModule):
         self.config = config
 
 
-class ParameterizedLinear(nn.Linear, BaseModule):
+class Linear(nn.Linear, BaseModule):
     class Config(BuildableArgs):
         in_features: int
         out_features: int
         bias: bool = True
         weight_initializer: BaseInit.Config = Field(default_factory=get_torch_linear_weight_initializer)
 
-        def resolve(self, context: InitContext) -> ParameterizedLinear.Config:
+        def resolve(self, context: InitContext) -> Linear.Config:
             return self.model_copy(
                 update=dict(weight_initializer=self.weight_initializer.resolve(context, fan_in=self.in_features))
             )
 
-    def __init__(self, config: Config) -> ParameterizedLinear:
+    def __init__(self, config: Config) -> Linear:
         # nn.Linear's __init__ calls reset_parameters, which reads the config
         self.config = config
         super().__init__(config.in_features, config.out_features, config.bias)
