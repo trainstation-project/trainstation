@@ -179,6 +179,7 @@ optimizer_args:
 
 lr_scheduler_args:
   type: CosineScheduler
+  num_constant_steps: 0
   num_warmup_steps: 2500
   num_decay_steps: 22500
 

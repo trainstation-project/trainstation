@@ -369,18 +369,18 @@ def test_distributed_args_valid_combinations() -> None:
 
 
 def test_lr_scheduler_args_pick_the_scheduler_by_type() -> None:
-    linear = {"type": "LinearScheduler", "num_warmup_steps": 2, "x1": 2, "y1": 1, "x2": 10, "y2": 0}
+    linear = {"type": "LinearScheduler", "num_warmup_steps": 2, "lr_decay_factor": 0}
     args = TrainingArgs(**_training_config(lr_scheduler_args=linear))
     assert type(args.lr_scheduler_args) is LinearScheduler.Config
-    assert args.lr_scheduler_args.y2 == 0
+    assert args.lr_scheduler_args.lr_decay_factor == 0
     assert TrainingArgs(**args.to_dict()) == args
 
     with _raises("unexpected type"):
         TrainingArgs(**_training_config(lr_scheduler_args={"type": "StepScheduler"}))
 
     # the settings of another schedule are rejected
-    with _raises("lr_decay_factor"):
-        TrainingArgs(**_training_config(lr_scheduler_args={**linear, "lr_decay_factor": 0}))
+    with _raises("a\n"):
+        TrainingArgs(**_training_config(lr_scheduler_args={**linear, "a": 1e-3}))
 
 
 def test_wandb_args_need_project() -> None:

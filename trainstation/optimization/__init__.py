@@ -1,4 +1,5 @@
 from trainstation.optimization.lr_scheduler import (
+    ConstantScheduler,
     CosineScheduler,
     ExponentialScheduler,
     LinearScheduler,

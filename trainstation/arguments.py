@@ -352,10 +352,9 @@ class TrainingArgs(BaseArgs):
     model_args: ModelArgs = None
     # optimizer related arguments, multiple optimizers claim parameters (in order) through their param_groups
     optimizer_args: list[OptimizerArgs] = None
-    # the lr scheduler, the `type` key picks it (LinearScheduler, CosineScheduler, ExponentialScheduler,
-    # PowerScheduler) like the optimizer (by default a linear warmup for 200 steps, then a cosine decay until the end
-    # of the training)
-    lr_scheduler_args: LRScheduler.Config = CosineScheduler.Config(num_warmup_steps=200)
+    # the lr scheduler, the `type` key picks it (ConstantScheduler, LinearScheduler, CosineScheduler,
+    # ExponentialScheduler, PowerScheduler) like the optimizer
+    lr_scheduler_args: LRScheduler.Config = CosineScheduler.Config()
 
     # the pretraining data
     dataset: MegatronDatasetBuilder.Config | None = None

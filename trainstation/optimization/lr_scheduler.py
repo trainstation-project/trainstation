@@ -28,31 +28,35 @@ def _exponential(a: float, b: float, t: float, x: float) -> float:
 
 
 class LRScheduler(LambdaLR):
-    """the lr scheduler of an optimizer, a linear warmup over num_warmup_steps to the schedule (`get_factor`) at the
-    end of the warmup, then the schedule as a factor of the learning rate of the optimizer"""
+    """the lr scheduler of an optimizer: a linear warmup, constant steps, then the decay of the schedule"""
 
     class Config(BuildableArgs):
-        # steps of the linear warmup from 0
-        num_warmup_steps: int = 0
+        # warmup steps
+        num_warmup_steps: int = 200
+        # constant steps after warmup and before decay
+        num_constant_steps: int = 0
+        # decays steps after constant steps, if None then all remaining steps are for decay
+        num_decay_steps: int | None = None
+        # decay factor * max_lr = min_lr (ratio of min_lr and max_lr)
+        lr_decay_factor: float = 0.1
         # inferred from the training parameters (`with_inferred`)
         _num_training_steps: int | None = PrivateAttr(None)
 
-        def model_post_init(self, __context: Any) -> None:
-            assert self.num_warmup_steps >= 0, f"invalid num_warmup_steps ({self.num_warmup_steps})"
-
     def __init__(self, config: Config, optimizer: Optimizer, last_epoch: int = -1) -> LRScheduler:
         self.config = config
+
         self.lr_warmup_boundary = config.num_warmup_steps
+        self.lr_constant_boundary = self.lr_warmup_boundary + config.num_constant_steps
+
+        self.lr_decay_boundary = config._num_training_steps
+        if config.num_decay_steps is not None:
+            self.lr_decay_boundary = self.lr_constant_boundary + config.num_decay_steps
+
+        self.lr_decay_factor = config.lr_decay_factor
 
         super().__init__(optimizer, lr_lambda=self._lr_lambda, last_epoch=last_epoch)
 
     def _lr_lambda(self, num_steps: int) -> float:
-        if self.lr_warmup_boundary > 0 and num_steps <= self.lr_warmup_boundary:
-            return _linear(m=self.get_factor(self.lr_warmup_boundary) / self.lr_warmup_boundary, c=0, x=num_steps)
-
-        return self.get_factor(num_steps)
-
-    def get_factor(self, num_steps: int) -> float:
         raise NotImplementedError()
 
     def state_dict(self) -> dict:
@@ -62,63 +66,50 @@ class LRScheduler(LambdaLR):
         return state_dict
 
 
-class LinearScheduler(LRScheduler, Buildable):
-    """the line through (x1, y1) and (x2, y2), the steps are x and the factors of the learning rate of the optimizer
-    are y"""
-
+class ConstantScheduler(LRScheduler, Buildable):
     class Config(LRScheduler.Config):
-        x1: float
-        y1: float
-        x2: float
-        y2: float
+        num_decay_steps: int | None = 0
 
         def model_post_init(self, __context: Any) -> None:
             super().model_post_init(__context)
-            assert self.x1 < self.x2, f"x1 ({self.x1}) has to be before x2 ({self.x2})"
-            assert self.y1 >= 0 and self.y2 >= 0, f"the factors ({self.y1}, {self.y2}) can't be negative"
+            assert self.num_decay_steps == 0, "num_decay_steps should be 0 for constant schedule"
 
-    def __init__(self, config: Config, optimizer: Optimizer, last_epoch: int = -1) -> LinearScheduler:
-        self.slope = (config.y2 - config.y1) / (config.x2 - config.x1)
-        super().__init__(config, optimizer=optimizer, last_epoch=last_epoch)
+    def _lr_lambda(self, num_steps: int) -> float:
+        if self.lr_warmup_boundary > 0 and num_steps <= self.lr_warmup_boundary:
+            return _linear(m=1 / self.lr_warmup_boundary, c=0, x=num_steps)
 
-    def get_factor(self, num_steps: int) -> float:
-        return _linear(m=self.slope, c=self.config.y1, x=num_steps - self.config.x1)
+        return 1
+
+
+class LinearScheduler(LRScheduler, Buildable):
+    class Config(LRScheduler.Config):
+        pass
+
+    def _lr_lambda(self, num_steps: int) -> float:
+        if self.lr_warmup_boundary > 0 and num_steps <= self.lr_warmup_boundary:
+            factor = _linear(m=1 / self.lr_warmup_boundary, c=0, x=num_steps)
+        elif num_steps <= self.lr_constant_boundary:
+            factor = 1
+        elif num_steps <= self.lr_decay_boundary:
+            factor = _linear(
+                m=(self.lr_decay_factor - 1) / (self.lr_decay_boundary - self.lr_constant_boundary),
+                c=1,
+                x=num_steps - self.lr_constant_boundary,
+            )
+        else:
+            factor = self.lr_decay_factor
+
+        return factor
 
 
 class CosineScheduler(LRScheduler, Buildable):
-    """the learning rate after the warmup for num_constant_steps, then a cosine decay to lr_decay_factor of the learning
-    rate over num_decay_steps, held at it after"""
-
     class Config(LRScheduler.Config):
-        # steps at the learning rate after the warmup
-        num_constant_steps: int = 0
-        # steps of the decay after the constant steps, None decays until the end of the training
-        num_decay_steps: int | None = None
-        # learning rate at the end of the decay, as a factor of the learning rate
-        lr_decay_factor: float = 0.1
+        pass
 
-        def model_post_init(self, __context: Any) -> None:
-            super().model_post_init(__context)
-            assert self.num_constant_steps >= 0, f"invalid num_constant_steps ({self.num_constant_steps})"
-            assert (
-                self.num_decay_steps is None or self.num_decay_steps >= 0
-            ), f"invalid num_decay_steps ({self.num_decay_steps})"
-
-    def __init__(self, config: Config, optimizer: Optimizer, last_epoch: int = -1) -> CosineScheduler:
-        self.lr_constant_boundary = config.num_warmup_steps + config.num_constant_steps
-
-        if config.num_decay_steps is None:
-            assert config._num_training_steps is not None, "num_decay_steps or the number of training steps is needed"
-            self.lr_decay_boundary = config._num_training_steps
-        else:
-            self.lr_decay_boundary = self.lr_constant_boundary + config.num_decay_steps
-
-        self.lr_decay_factor = config.lr_decay_factor
-
-        super().__init__(config, optimizer=optimizer, last_epoch=last_epoch)
-
-    def get_factor(self, num_steps: int) -> float:
-        if num_steps <= self.lr_constant_boundary:
+    def _lr_lambda(self, num_steps: int) -> float:
+        if self.lr_warmup_boundary > 0 and num_steps <= self.lr_warmup_boundary:
+            factor = _linear(m=1 / self.lr_warmup_boundary, c=0, x=num_steps)
+        elif num_steps <= self.lr_constant_boundary:
             factor = 1
         elif num_steps <= self.lr_decay_boundary:
             factor = _cosine(
@@ -134,39 +125,13 @@ class CosineScheduler(LRScheduler, Buildable):
 
 
 class ExponentialScheduler(LRScheduler, Buildable):
-    """the learning rate after the warmup for num_constant_steps, then an exponential decay that reaches lr_decay_factor
-    of the learning rate after num_decay_steps and keeps decaying"""
-
     class Config(LRScheduler.Config):
-        # steps at the learning rate after the warmup
-        num_constant_steps: int = 0
-        # steps of the decay after the constant steps, None decays until the end of the training
-        num_decay_steps: int | None = None
-        # learning rate at the end of the decay, as a factor of the learning rate
-        lr_decay_factor: float = 0.1
+        pass
 
-        def model_post_init(self, __context: Any) -> None:
-            super().model_post_init(__context)
-            assert self.num_constant_steps >= 0, f"invalid num_constant_steps ({self.num_constant_steps})"
-            assert (
-                self.num_decay_steps is None or self.num_decay_steps >= 0
-            ), f"invalid num_decay_steps ({self.num_decay_steps})"
-
-    def __init__(self, config: Config, optimizer: Optimizer, last_epoch: int = -1) -> ExponentialScheduler:
-        self.lr_constant_boundary = config.num_warmup_steps + config.num_constant_steps
-
-        if config.num_decay_steps is None:
-            assert config._num_training_steps is not None, "num_decay_steps or the number of training steps is needed"
-            self.lr_decay_boundary = config._num_training_steps
-        else:
-            self.lr_decay_boundary = self.lr_constant_boundary + config.num_decay_steps
-
-        self.lr_decay_factor = config.lr_decay_factor
-
-        super().__init__(config, optimizer=optimizer, last_epoch=last_epoch)
-
-    def get_factor(self, num_steps: int) -> float:
-        if num_steps <= self.lr_constant_boundary:
+    def _lr_lambda(self, num_steps: int) -> float:
+        if self.lr_warmup_boundary > 0 and num_steps <= self.lr_warmup_boundary:
+            factor = _linear(m=1 / self.lr_warmup_boundary, c=0, x=num_steps)
+        elif num_steps <= self.lr_constant_boundary:
             factor = 1
         # we use full decay phase for exponential unlike linear or cosine which have a constant phase in the end
         else:
@@ -187,31 +152,29 @@ class PowerScheduler(LRScheduler, Buildable):
     class Config(LRScheduler.Config):
         a: float
         b: float
-        # the last steps of the training, None for no decay
-        num_decay_steps: int | None = None
-        # learning rate at the end of the decay, as a factor of the learning rate
-        lr_decay_factor: float = 0
 
         def model_post_init(self, __context: Any) -> None:
             super().model_post_init(__context)
-            assert (
-                self.num_decay_steps is None or self.num_decay_steps > 0
-            ), f"invalid num_decay_steps ({self.num_decay_steps})"
+            assert self.num_constant_steps == 0, "num_constant_steps should be 0 for power law scheduler"
 
     def __init__(self, config: Config, optimizer: Optimizer, last_epoch: int = -1) -> PowerScheduler:
         self.a = config.a
         self.b = config.b
+
         self._optimizer_lr = optimizer.param_groups[0]["lr"]
 
+        # cache max linear warmup y-axis value and avoid computing every time
+        self._max_lr_during_warmup = min(1, _power(a=self.a / self._optimizer_lr, b=self.b, x=config.num_warmup_steps))
+
+        # the last num_decay_steps of the training decay linearly from the power law to lr_decay_factor
         self.lr_power_decay_start = None
         if config.num_decay_steps is not None:
             num_training_steps = config._num_training_steps
-            assert num_training_steps is not None, "the decay needs the number of training steps"
-            assert config.num_decay_steps <= num_training_steps, f"invalid num_decay_steps ({config.num_decay_steps})"
-
+            assert (
+                0 < config.num_decay_steps <= num_training_steps
+            ), f"invalid num_decay_steps ({config.num_decay_steps})"
             self.lr_power_decay_start = num_training_steps - config.num_decay_steps
             self.lr_power_decay_end = num_training_steps
-            self.lr_decay_factor = config.lr_decay_factor
             self._lr_at_power_decay_start = self._power_factor(self.lr_power_decay_start)
 
         super().__init__(config, optimizer=optimizer, last_epoch=last_epoch)
@@ -223,7 +186,10 @@ class PowerScheduler(LRScheduler, Buildable):
 
         return min(1, _power(a=self.a / self._optimizer_lr, b=self.b, x=num_steps))
 
-    def get_factor(self, num_steps: int) -> float:
+    def _lr_lambda(self, num_steps: int) -> float:
+        if self.lr_warmup_boundary > 0 and num_steps <= self.lr_warmup_boundary:
+            return _linear(m=self._max_lr_during_warmup / self.lr_warmup_boundary, c=0, x=num_steps)
+
         if self.lr_power_decay_start is not None and num_steps > self.lr_power_decay_start:
             if num_steps >= self.lr_power_decay_end:
                 return self.lr_decay_factor
@@ -257,7 +223,7 @@ def get_scheduler_container(
     Args:
         optimizer_container (_Container): the optimizers
         config (LRScheduler.Config): the schedule, its type picks it
-        num_training_steps (int): steps of the training, a decay lasts until its end without num_decay_steps
+        num_training_steps (int): steps of the training, the decay lasts until its end without num_decay_steps
         last_epoch (int, optional): the last step (-1 to start the schedule). Defaults to -1.
 
     Returns:
