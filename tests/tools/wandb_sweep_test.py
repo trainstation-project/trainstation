@@ -38,7 +38,7 @@ class _Recorder:
 
 def _base_config() -> dict:
     return {
-        "logging_args": {"wandb_args": {"project": "sweep-project", "entity": "sweep-entity", "name": "base"}},
+        "logging_args": {"wandb_args": {"project": "sweep-project", "entity": "sweep-entity"}},
         "save_args": {"save_path": "checkpoints/base", "save_interval": 100},
         "optimizer_args": {"config": {"type": "AdamW", "lr": 0.01}},
     }
@@ -133,25 +133,9 @@ def test_trial_config_fills_the_params() -> None:
     expected = _base_config()
     expected["optimizer_args"]["config"]["lr"] = 0.002
     expected["training_parameters"] = {"micro_batch_size": 8}
-    # every trial is named by its params, the checkpoints of every trial are apart
-    expected["logging_args"]["wandb_args"]["name"] = "lr=0.002,micro_batch_size=8"
+    # the checkpoints of every trial are apart
     expected["save_args"]["save_path"] = os.path.join("checkpoints/base", "run1")
     assert config == expected
-
-
-def test_trial_names_differ_for_trials_that_start_together() -> None:
-    names = {
-        yaml.safe_load(
-            wandb_sweep._get_trial_config(_base_config_yaml(), f"run{lr}", {"optimizer_args.config.lr": lr})
-        )["logging_args"]["wandb_args"]["name"]
-        for lr in (0.001, 0.00115, 0.00133)
-    }
-    assert names == {"lr=0.001", "lr=0.00115", "lr=0.00133"}
-
-
-def test_trial_without_params_is_named_by_its_run_id() -> None:
-    config = yaml.safe_load(wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {}))
-    assert config["logging_args"]["wandb_args"]["name"] == "run1"
 
 
 def test_trial_config_without_save_args() -> None:
@@ -191,7 +175,6 @@ model_args:
         == """logging_args:
   wandb_args:
     project: sweep-project
-    name: hidden_size=512
 model_args:
   hidden_size: 512
   blocks:
@@ -215,7 +198,6 @@ def test_trial_config_of_a_real_config() -> None:
 
     expected = yaml.safe_load(base_config)
     expected["optimizer_args"]["config"]["lr"] = 0.002
-    expected["logging_args"]["wandb_args"]["name"] = "lr=0.002"
     expected["save_args"]["save_path"] = os.path.join(expected["save_args"]["save_path"], "run1")
     assert yaml.safe_load(config) == expected
 
@@ -532,7 +514,6 @@ torchrun --nproc_per_node=4 -m trainstation.train --config sweep-trial.yml
   wandb_args:
     project: sweep-project
     entity: sweep-entity
-    name: lr=0.002
 save_args:
   save_path: checkpoints/base/run1
   save_interval: 100
