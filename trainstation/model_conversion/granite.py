@@ -4,8 +4,8 @@ import math
 
 from trainstation.model_conversion.llama import (
     _get_attention_multiplier,
-    _get_equal,
     _get_llama_config_kwargs,
+    _get_residual_multiplier,
     _get_transformer_config,
 )
 from trainstation.modeling_utils import Transformer
@@ -41,7 +41,7 @@ def _export_granite_config(config: Transformer.Config) -> GraniteConfig:
     if attention_multiplier is None:
         attention_multiplier = 1 / math.sqrt(head_dim)
 
-    m_residual = _get_equal(config, lambda block: block.m_residual, "m_residual")
+    m_residual = _get_residual_multiplier(config)
 
     return GraniteConfig(
         **kwargs,

@@ -10,6 +10,7 @@ from trainstation.modeling_utils import (
     GELU,
     GLU,
     MLP,
+    AdditiveResidual,
     AttentionMaskInfo,
     Dropout,
     Embedding,
@@ -164,8 +165,14 @@ def test_transformer_multipliers() -> None:
 
     assert torch.allclose(scaled(input_ids).logits, transformer(input_ids).logits / 4)
 
-    # m_residual scales the sequence mixer and MLP block outputs
-    block = _block_config().model_copy(update={"m_residual": 0})
+    # the residual multiplier scales the sequence mixer and MLP block outputs
+    residual_connection = AdditiveResidual.Config(multiplier=0)
+    block = _block_config().model_copy(
+        update={
+            "sequence_mixer_residual_connection": residual_connection,
+            "mlp_residual_connection": residual_connection,
+        }
+    )
     transformer = _get_transformer(block=block)
 
     output = transformer(input_ids)

@@ -26,6 +26,7 @@ from trainstation.modeling_utils.position_embedding import (
     PositionInfo,
     RoPE,
 )
+from trainstation.modeling_utils.residual_connection import AdditiveResidual
 from trainstation.modeling_utils.sequence_mixer_blocks import SoftmaxAttention
 
 
@@ -40,15 +41,16 @@ class CausalLMOutputWithPast:
 
 class TransformerBlock(BaseModule):
     class Config(BuildableArgs):
-        # pre-norm of the sequence mixer and the sequence mixer
+        # pre-norm of the sequence mixer, the sequence mixer and the residual connection that adds its output to the
+        # residual
         sequence_mixer_norm: Normalization.Config
         sequence_mixer: SoftmaxAttention.Config
-        # pre-norm of the MLP block and the MLP block (an MLP or a MoE)
+        sequence_mixer_residual_connection: AdditiveResidual.Config = AdditiveResidual.Config()
+        # pre-norm of the MLP block, the MLP block (an MLP or a MoE, the `type` key picks it in the data) and the
+        # residual connection that adds its output to the residual
         mlp_block_norm: Normalization.Config
-        # the `type` key picks the block in the data
         mlp_block: MLP.Config | MoE.Config
-        # multiplier of the sequence mixer and MLP block outputs before they are added to the residual
-        m_residual: float | None = None
+        mlp_residual_connection: AdditiveResidual.Config = AdditiveResidual.Config()
         # index of the layer (inferred by the Transformer, the config can be shared by every block)
         _layer_idx: int | None = PrivateAttr(None)
 
@@ -87,11 +89,11 @@ class TransformerBlock(BaseModule):
 
         self.config = config
         self.layer_idx = config._layer_idx
-        self.m_residual = config.m_residual
 
         self.sequence_mixer_norm = config.sequence_mixer_norm()
         # the layer index picks the layer's state in the generation cache
         self.sequence_mixer = config.sequence_mixer.with_inferred(layer_idx=self.layer_idx)()
+        self.sequence_mixer_residual_connection = config.sequence_mixer_residual_connection()
         self.mlp_block_norm = config.mlp_block_norm()
         # the layer index names the router metrics of a MoE
         self.mlp_block = (
@@ -99,6 +101,7 @@ class TransformerBlock(BaseModule):
             if isinstance(config.mlp_block, MoE.Config)
             else config.mlp_block()
         )
+        self.mlp_residual_connection = config.mlp_residual_connection()
 
     def forward(
         self,
@@ -124,19 +127,12 @@ class TransformerBlock(BaseModule):
             x, cache_params=cache_params, attention_mask_info=attention_mask_info, position_info=position_info
         )
 
-        if self.m_residual is not None:
-            x = x * self.m_residual
-
-        x = x + r
+        x = self.sequence_mixer_residual_connection(x, residual=r)
 
         r = x
         x = self.mlp_block_norm(x)
         x = self.mlp_block(x)
-
-        if self.m_residual is not None:
-            x = x * self.m_residual
-
-        x = x + r
+        x = self.mlp_residual_connection(x, residual=r)
 
         return x
 
