@@ -9,8 +9,8 @@ run a W&B sweep, one training job per trial:
                 (with a `logdir`, the output of every trial is also appended to <logdir>/<run id>.log)
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
-optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Every trial is named by its params
-(lr=0.002). Pass --sweep_id to add trials to an existing sweep. A grid sweep runs all of its remaining trials, --count
+optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Every trial keeps the name W&B gives
+the runs of a sweep (<adjective>-sweep-<N>). Pass --sweep_id to add trials to an existing sweep. A grid sweep runs all of its remaining trials, --count
 is needed for a random or bayes sweep.
 """
 
@@ -277,14 +277,6 @@ def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
         mapping.value[index] = (mapping.value[index][0], value_node)
 
 
-def _get_trial_name(run_id: str, params: dict) -> str:
-    """the W&B name of a trial, its swept params by their last key (lr=0.002), or the run id without params"""
-
-    if not params:
-        return run_id
-    return ",".join(f"{key.rsplit('.', 1)[-1]}={value}" for key, value in sorted(params.items()))
-
-
 def _get_trial_config(base_config: str, run_id: str, params: dict) -> str:
     """the YAML of the base config with the params of the trial filled in, it keeps the anchors and aliases of
     the base config with their names (comments are dropped)"""
@@ -299,10 +291,7 @@ def _get_trial_config(base_config: str, run_id: str, params: dict) -> str:
     for dotted_key, value in params.items():
         _set(config, dotted_key, value)
 
-    # name every trial by its params and keep their checkpoints apart: W&B numbers the runs of a sweep by how many
-    # it had when it handed the trial out, so trials that start together get the same number and the same colour
-    _set(config, "logging_args.wandb_args.name", _get_trial_name(run_id, params))
-
+    # the checkpoints of every trial are kept apart
     save_path = yaml.safe_load(base_config).get("save_args", {}).get("save_path")
     save_path = params.get("save_args.save_path", save_path)
     if save_path is not None:
