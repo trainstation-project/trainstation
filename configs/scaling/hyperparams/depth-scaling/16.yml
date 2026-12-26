@@ -1,0 +1,562 @@
+dataset:
+  data_cache_path: data-cache
+  # a list of Megatron prefixes (the .bin and .idx files), or of weights and prefixes to blend several datasets
+  train_data_path:
+    - /mnt/shared/data/150b/00000
+    - /mnt/shared/data/150b/00001
+    - /mnt/shared/data/150b/00002
+    - /mnt/shared/data/150b/00003
+    - /mnt/shared/data/150b/00004
+    - /mnt/shared/data/150b/00005
+  val_data_path:
+    - 4chan_meta_sep:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/4chan_meta_sep
+    - c4_100_domains:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/c4_100_domains
+    - c4_en:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/c4_en
+    - dolma-v1_5:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma-v1_5/books
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma-v1_5/common-crawl
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma-v1_5/pes2o
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma-v1_5/reddit_uniform
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma-v1_5/stack_uniform
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma-v1_5/wiki
+    - dolma_100_programing_languages:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/00_text
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/01_markdown
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/02_c
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/03_php
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/04_java
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/05_c++
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/06_python
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/07_javascript
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/08_html
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/09_c#
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/10_yaml
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/11_go
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/12_typescript
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/13_xml
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/14_css
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/15_jupyter-notebook
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/16_rust
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/17_unity3d-asset
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/18_gettext-catalog
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/19_ruby
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/20_vue
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/21_sql
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/22_swift
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/23_kotlin
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/24_scala
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/25_scss
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/26_tex
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/27_dart
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/28_kicad
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/29_shell
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/30_smali
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/31_lua
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/32_restructuredtext
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/33_perl
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/34_diff
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/35_ini
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/36_jsx
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/37_haskell
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/38_gnuplot
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/39_postscript
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/40_groff
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/41_turtle
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/42_fortran
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/43_makefile
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/44_mathematica
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/45_pascal
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/46_common-lisp
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/47_gas
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/48_vhdl
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/49_julia
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/50_edn
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/51_visual-basic
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/52_powershell
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/53_g-code
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/54_ocaml
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/55_java-server-pages
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/56_solidity
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/57_graphviz-dot
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/58_less
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/59_twig
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/60_asciidoc
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/61_groovy
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/62_llvm
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/63_hcl
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/64_html+erb
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/65_erlang
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/66_elixir
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/67_eagle
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/68_arduino
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/69_coffeescript
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/70_toml
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/71_cuda
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/72_nix
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/73_smalltalk
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/74_cmake
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/75_actionscript
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/76_glsl
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/77_systemverilog
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/78_haxe
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/79_f#
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/80_max
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/81_objective-c++
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/82_standard-ml
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/83_dockerfile
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/84_emacs-lisp
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/85_scheme
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/86_clojure
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/87_handlebars
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/88_smarty
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/89_logos
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/90_stata
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/91_yacc
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/92_nimrod
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/93_tcl
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/94_viml
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/95_asp
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/96_protocol-buffer
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/97_r
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/98_cython
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_programing_languages/99_mediawiki
+    - dolma_100_subreddits:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/dolma_100_subreddits
+    - falcon-refinedweb:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/falcon-refinedweb
+    - gab:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/gab
+    - m2d2_s2orc_unsplit:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/Art
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/Philosophy
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph.CO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph.EP
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph.GA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph.HE
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph.IM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph.SR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/astro-ph_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/atom-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/chem-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.dis-nn
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.mes-hall
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.mtrl-sci
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.other
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.quant-gas
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.soft
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.stat-mech
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.str-el
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat.supr-con
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cond-mat_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.AI
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.AR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.CC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.CE
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.CG
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.CL
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.CR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.CV
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.CY
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.DB
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.DC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.DL
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.DM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.DS
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.ET
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.FL
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.GL
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.GR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.GT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.HC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.IR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.LG
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.LO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.MA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.MM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.MS
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.NA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.NE
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.NI
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.OH
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.OS
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.PF
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.PL
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.RO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.SC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.SD
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.SE
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.SI
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs.SY
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/cs_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/econ.EM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/econ.TH
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/econ_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/eess.AS
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/eess.IV
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/eess.SP
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/eess_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/gr-qc
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/hep-ex
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/hep-lat
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/hep-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/hep-th
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.AC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.AG
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.AP
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.AT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.CA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.CO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.CT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.CV
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.DG
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.DS
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.FA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.GM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.GN
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.GR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.GT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.HO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.KT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.LO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.MG
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.NA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.NT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.OA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.OC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.PR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.QA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.RA
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.RT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.SG
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math.SP
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/math_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nlin.AO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nlin.CD
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nlin.CG
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nlin.PS
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nlin.SI
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nlin_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nucl-ex
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/nucl-th
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.acc-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.ao-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.app-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.atm-clus
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.atom-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.bio-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.chem-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.class-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.comp-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.data-an
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.ed-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.flu-dyn
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.gen-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.geo-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.hist-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.ins-det
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.med-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.optics
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.plasm-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.pop-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.soc-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics.space-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/physics_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/plasm-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.BM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.CB
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.GN
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.MN
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.NC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.OT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.PE
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.QM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.SC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio.TO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-bio_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.CP
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.EC
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.GN
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.MF
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.PM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.PR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.RM
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.ST
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin.TR
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/q-fin_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/quant-ph
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/stat.AP
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/stat.CO
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/stat.ME
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/stat.ML
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/stat.OT
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/stat_l1
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_s2orc_unsplit/supr-con
+    - m2d2_wikipedia_unsplit:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts__Culture_and_Humanities
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts__Games_and_Toys
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts__Mass_media
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts__Performing_arts
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts__Sports_and_Recreation
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts__The_arts_and_Entertainment
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Culture_and_the_arts__Visual_arts
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/General_referece
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/General_referece__Further_research_tools_and_topics
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/General_referece__Reference_works
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Health_and_fitness
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Health_and_fitness__Exercise
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Health_and_fitness__Health_science
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Health_and_fitness__Human_medicine
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Health_and_fitness__Nutrition
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Health_and_fitness__Public_health
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Health_and_fitness__Self_care
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/History_and_events
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/History_and_events__By_continent
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/History_and_events__By_period
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/History_and_events__By_region
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Human_activites
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Human_activites__Human_activities
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Human_activites__Impact_of_human_activity
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Mathematics_and_logic
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Mathematics_and_logic__Fields_of_mathematics
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Mathematics_and_logic__Logic
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Mathematics_and_logic__Mathematics
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Natural_and_physical_sciences
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Natural_and_physical_sciences__Biology
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Natural_and_physical_sciences__Earth_sciences
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Natural_and_physical_sciences__Nature
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Natural_and_physical_sciences__Physical_sciences
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Philosophy_and_thinking
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Philosophy_and_thinking__Philosophy
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Philosophy_and_thinking__Thinking
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Religion_and_belief_systems
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Religion_and_belief_systems__Allah
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Religion_and_belief_systems__Belief_systems
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Religion_and_belief_systems__Major_beliefs_of_the_world
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Society_and_social_sciences
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Society_and_social_sciences__Social_sciences
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Society_and_social_sciences__Society
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Technology_and_applied_sciences
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Technology_and_applied_sciences__Agriculture
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Technology_and_applied_sciences__Computing
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Technology_and_applied_sciences__Engineering
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/m2d2_wikipedia_unsplit/Technology_and_applied_sciences__Transport
+    - manosphere_meta_sep:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/avfm
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/incels
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/mgtow
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/pua_forum
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/red_pill_talk
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/reddit
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/rooshv
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/manosphere_meta_sep/the_attraction
+    - mc4:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/mc4
+    - ptb:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/ptb
+    - redpajama:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/redpajama/arxiv
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/redpajama/books
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/redpajama/c4
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/redpajama/commoncrawl
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/redpajama/github
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/redpajama/stackexchange
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/redpajama/wikipedia
+    - twitterAAE_HELM_fixed:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/twitterAAE_HELM_fixed
+    - wikitext_103:
+      - /mnt/shared/data/kimi-k3-d1/test/paloma/wikitext_103
+  sequence_length: 4096
+
+model_args:
+  pretrained_config:
+    model_type: transformer
+    embedding:
+      num_embeddings: &vocab_size 162816
+      embedding_dim: &hidden_size 256
+      weight_initializer: &embedding_init
+        type: TruncatedNormalInit
+        std: 1
+        scale_by:
+          - fan_in
+    lm_head:
+      num_embeddings: *vocab_size
+      embedding_dim: *hidden_size
+      weight_initializer: *embedding_init
+    blocks:
+      - &dense_block
+        sequence_mixer_norm: &norm
+          type: RMSNorm
+          normalized_shape: *hidden_size
+          eps: 1e-5
+        sequence_mixer: &attention
+          input_projection:
+            in_features: *hidden_size
+            # (8 query + 2 * 8 key / value heads) * 128
+            out_features: 3072
+            bias: &add_bias false
+            weight_initializer: &hidden_init
+              type: TruncatedNormalInit
+              std: 1
+              scale_by:
+                - fan_in
+          output_projection:
+            # 8 query heads * 128
+            in_features: 1024
+            out_features: *hidden_size
+            bias: *add_bias
+            weight_initializer: &output_init
+              type: TruncatedNormalInit
+              std: 1
+              scale_by:
+                - fan_in
+          num_attention_heads: 8
+          num_key_value_heads: 8
+          head_dim: 128
+          attention_multiplier_method: 1 / head_dim
+          exclusive_self_attention: true
+          use_rope: true
+        mlp_block_norm: *norm
+        mlp_block:
+          type: MLP
+          up_projection:
+            in_features: *hidden_size
+            out_features: 1376
+            bias: *add_bias
+            weight_initializer: *hidden_init
+          down_projection:
+            in_features: 688
+            out_features: *hidden_size
+            bias: *add_bias
+            weight_initializer: *output_init
+          activation:
+            type: GLU
+            activation:
+              type: SiLU
+      - *dense_block
+      - *dense_block
+      - &moe_block
+        sequence_mixer_norm: *norm
+        sequence_mixer: *attention
+        mlp_block_norm: *norm
+        mlp_block:
+          type: MoE
+          router:
+            in_features: *hidden_size
+            out_features: &num_experts 128
+            bias: *add_bias
+            weight_initializer: *hidden_init
+          up_projection:
+            num_experts: *num_experts
+            in_features: *hidden_size
+            out_features: 192
+            bias: *add_bias
+            weight_initializer: *hidden_init
+          down_projection:
+            num_experts: *num_experts
+            in_features: 96
+            out_features: *hidden_size
+            bias: *add_bias
+            weight_initializer: *output_init
+          activation:
+            type: GLU
+            activation:
+              type: SiLU
+          shared_expert:
+            type: MLP
+            up_projection:
+              in_features: *hidden_size
+              out_features: 384
+              bias: *add_bias
+              weight_initializer: *hidden_init
+            down_projection:
+              in_features: 192
+              out_features: *hidden_size
+              bias: *add_bias
+              weight_initializer: *output_init
+            activation:
+              type: GLU
+              activation:
+                type: SiLU
+          num_experts_per_tok: 8
+          load_balancer:
+            type: SMEBULoadBalancer
+            update_rate: 5e-4
+            momentum: 0.5
+            tanh_scale: 2
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+    norm: *norm
+    position_embedding:
+      type: RoPE
+      max_position_embeddings: 4096
+      base: 1000000
+  efficient_initialization: true
+
+save_args:
+  save_path: /mnt/shared/mayank/checkpoints/moe
+  save_interval: 36000
+
+logging_args:
+  log_interval: 10
+  wandb_args:
+    entity: trainstation-team
+    project: scaling
+    tags:
+      - token-scaling
+
+training_parameters:
+  num_training_steps: 15000
+  eval_interval: 500
+  micro_batch_size: 48
+  gradient_accumulation_steps: 1
+  eval_during_training: true
+
+optimizer_args:
+  param_groups: configs/param-groups/hyperball.yml
+  config:
+    type: AdamHyperball
+    lr: 0.01
+    weight_decay: 0.1
+    betas:
+      - 0.9
+      - 0.95
+    eps: 1e-10
+
+lr_scheduler_args:
+  type: LinearScheduler
+  num_constant_steps: 0
+  num_warmup_steps: 1500
+  num_decay_steps: 13500
+  lr_decay_factor: 0
+
+mixed_precision_args:
+  dtype: bf16
+
+distributed_args:
+  stage: 3
+  zero_topology:
+    data_parallel_replication_world_size: 1
+    data_parallel_sharding_world_size: 8
+
+kernel_args:
+  torch_compile: true
+  graph_capture: true
+  kernels:
+    - scattermoe
