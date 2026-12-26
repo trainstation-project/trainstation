@@ -82,6 +82,7 @@ from trainstation.modeling_utils.position_embedding import (
     YaRNScaledRoPE,
     apply_rotary_pos_emb,
 )
+from trainstation.modeling_utils.residual_connection import ResidualConnection
 from trainstation.modeling_utils.sequence_mixer_blocks import (
     SoftmaxAttention,
     interleave_query_key_value_tensor_for_attention,
