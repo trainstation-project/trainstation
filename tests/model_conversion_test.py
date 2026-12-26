@@ -131,6 +131,21 @@ def test_granite_round_trip(tmp_path, attention_multiplier: float | None) -> Non
     _check_round_trip(tmp_path, config, "granite", transformers.GraniteForCausalLM)
 
 
+def test_granite_round_trip_of_the_depth_residual_multiplier(tmp_path) -> None:
+    # 1 / sqrt(2 * num_layers) is exported as granite's residual multiplier (0.5 for the 2 blocks)
+    config = _config()
+    residual = {"multiplier_method": "1 / sqrt(2 * num_layers)"}
+    block = {
+        **config["blocks"][0],
+        "sequence_mixer_residual_connection": residual,
+        "mlp_residual_connection": residual,
+    }
+    config["blocks"] = [block] * _NUM_LAYERS
+
+    _check_round_trip(tmp_path, config, "granite", transformers.GraniteForCausalLM)
+    assert transformers.GraniteConfig.from_pretrained(f"{tmp_path}/hf").residual_multiplier == pytest.approx(0.5)
+
+
 def test_llama_export_rejects_the_multipliers(tmp_path) -> None:
     config = _config(m_emb=2)
     save_pretrained(f"{tmp_path}/trainstation", config, _build(config).state_dict())

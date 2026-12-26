@@ -76,8 +76,10 @@ class TransformerBlock(BaseModule):
                 update=dict(
                     sequence_mixer_norm=self.sequence_mixer_norm.resolve(context),
                     sequence_mixer=self.sequence_mixer.resolve(context),
+                    sequence_mixer_residual_connection=self.sequence_mixer_residual_connection.resolve(context),
                     mlp_block_norm=self.mlp_block_norm.resolve(context),
                     mlp_block=self.mlp_block.resolve(context),
+                    mlp_residual_connection=self.mlp_residual_connection.resolve(context),
                 )
             )
 
