@@ -572,8 +572,8 @@ logging_args:
 training_parameters:
   num_training_steps: 15000
   eval_interval: 500
-  global_batch_size: 384
-  gradient_accumulation_steps: 1
+  global_batch_size: 512
+  gradient_accumulation_steps: 2
   eval_during_training: true
 
 optimizer_args:
