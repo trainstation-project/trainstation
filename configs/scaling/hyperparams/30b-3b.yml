@@ -427,11 +427,11 @@ model_args:
           type: MLP
           up_projection:
             in_features: *hidden_size
-            out_features: 10944
+            out_features: 11008
             bias: *add_bias
             weight_initializer: *hidden_init
           down_projection:
-            in_features: 5472
+            in_features: 5504
             out_features: *hidden_size
             bias: *add_bias
             weight_initializer: *output_init

@@ -378,14 +378,17 @@ model_args:
   pretrained_config:
     model_type: transformer
     embedding:
-      num_embeddings: 162816
+      num_embeddings: &vocab_size 162816
       embedding_dim: &hidden_size 256
-      weight_initializer:
+      weight_initializer: &embedding_init
         type: TruncatedNormalInit
         std: 1
         scale_by:
           - fan_in
-    lm_head: null
+    lm_head:
+      num_embeddings: *vocab_size
+      embedding_dim: *hidden_size
+      weight_initializer: *embedding_init
     blocks:
       - &dense_block
         sequence_mixer_norm: &norm
@@ -395,7 +398,7 @@ model_args:
         sequence_mixer: &attention
           input_projection:
             in_features: *hidden_size
-            # (16 query + 2 * 8 key / value heads) * 128
+            # (8 query + 2 * 8 key / value heads) * 128
             out_features: 3072
             bias: &add_bias false
             weight_initializer: &hidden_init
@@ -404,7 +407,7 @@ model_args:
               scale_by:
                 - fan_in
           output_projection:
-            # 16 query heads * 128
+            # 8 query heads * 128
             in_features: 1024
             out_features: *hidden_size
             bias: *add_bias
@@ -424,11 +427,11 @@ model_args:
           type: MLP
           up_projection:
             in_features: *hidden_size
-            out_features: 1408
+            out_features: 1376
             bias: *add_bias
             weight_initializer: *hidden_init
           down_projection:
-            in_features: 704
+            in_features: 688
             out_features: *hidden_size
             bias: *add_bias
             weight_initializer: *output_init
@@ -452,12 +455,12 @@ model_args:
           up_projection:
             num_experts: *num_experts
             in_features: *hidden_size
-            out_features: 256
+            out_features: 192
             bias: *add_bias
             weight_initializer: *hidden_init
           down_projection:
             num_experts: *num_experts
-            in_features: 128
+            in_features: 96
             out_features: *hidden_size
             bias: *add_bias
             weight_initializer: *output_init
@@ -469,11 +472,11 @@ model_args:
             type: MLP
             up_projection:
               in_features: *hidden_size
-              out_features: 512
+              out_features: 384
               bias: *add_bias
               weight_initializer: *hidden_init
             down_projection:
-              in_features: 256
+              in_features: 192
               out_features: *hidden_size
               bias: *add_bias
               weight_initializer: *output_init
@@ -487,38 +490,6 @@ model_args:
             update_rate: 5e-4
             momentum: 0.5
             tanh_scale: 2
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
-      - *moe_block
       - *moe_block
       - *moe_block
       - *moe_block
