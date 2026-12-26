@@ -17,6 +17,7 @@ from trainstation.modeling_utils import (
     split_query_key_value_tensor_for_attention,
     split_up_gate_tensor_for_mlp,
 )
+from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.sequence_mixer_blocks.softmax_attention import (
     ATTENTION_MULTIPLIER_INVERSE_SQRT_METHOD,
 )
@@ -301,10 +302,13 @@ def _get_attention_multiplier(config: Transformer.Config) -> float | None:
 def _get_residual_multiplier(config: Transformer.Config) -> float | None:
     """the multiplier of the residual connections of every block (llama and granite have one for both branches)"""
 
+    # a multiplier_method gives its multiplier for the number of blocks of the model
+    context = InitContext(num_layers=len(config.blocks))
+
     def _get(block) -> float | None:
-        multiplier = block.sequence_mixer_residual_connection.multiplier
+        multiplier = block.sequence_mixer_residual_connection.resolve(context).multiplier
         assert (
-            block.mlp_residual_connection.multiplier == multiplier
+            block.mlp_residual_connection.resolve(context).multiplier == multiplier
         ), "the sequence mixer and the MLP block should have the same residual multiplier"
         return multiplier
 
