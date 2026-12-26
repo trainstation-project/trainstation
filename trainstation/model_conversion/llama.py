@@ -87,7 +87,8 @@ def _get_transformer_config(
             "down_projection": {"in_features": intermediate_size, "out_features": hidden_size, "bias": bias},
             "activation": {"type": GLU.__name__, "activation": {"type": SiLU.__name__}},
         },
-        "m_residual": m_residual,
+        "sequence_mixer_residual_connection": {"multiplier": m_residual},
+        "mlp_residual_connection": {"multiplier": m_residual},
     }
 
     embedding = {"num_embeddings": original_config.vocab_size, "embedding_dim": hidden_size}
@@ -165,7 +166,7 @@ def _import_llama_state_dict(config: dict, original_state_dict: dict[str, torch.
 def _export_llama_config(config: Transformer.Config) -> LlamaConfig:
     assert config.m_emb is None, "llama has no embedding multiplier, export to granite"
     assert config.m_width is None, "llama has no logits scaling, export to granite"
-    assert _get_equal(config, lambda block: block.m_residual, "m_residual") is None, "export to granite"
+    assert _get_residual_multiplier(config) is None, "llama has no residual multiplier, export to granite"
     assert (
         _get_attention_multiplier(config) is None
     ), "llama's attention multiplier is 1 / sqrt(head_dim), export to granite"
@@ -295,6 +296,19 @@ def _get_attention_multiplier(config: Transformer.Config) -> float | None:
         return attention.attention_multiplier
 
     return _get_equal(config, _get, "attention multiplier")
+
+
+def _get_residual_multiplier(config: Transformer.Config) -> float | None:
+    """the multiplier of the residual connections of every block (llama and granite have one for both branches)"""
+
+    def _get(block) -> float | None:
+        multiplier = block.sequence_mixer_residual_connection.multiplier
+        assert (
+            block.mlp_residual_connection.multiplier == multiplier
+        ), "the sequence mixer and the MLP block should have the same residual multiplier"
+        return multiplier
+
+    return _get_equal(config, _get, "residual multiplier")
 
 
 def _get_equal(config: Transformer.Config, get: Callable[[Any], Any], name: str) -> Any:

@@ -60,7 +60,8 @@ def _config(
             "down_projection": {"in_features": _INTERMEDIATE_SIZE, "out_features": _HIDDEN_SIZE, "bias": bias},
             "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
         },
-        "m_residual": m_residual,
+        "sequence_mixer_residual_connection": {"multiplier": m_residual},
+        "mlp_residual_connection": {"multiplier": m_residual},
     }
     embedding = {"num_embeddings": _VOCAB_SIZE, "embedding_dim": _HIDDEN_SIZE}
 
