@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any, Iterable, Literal
 
 import torch
@@ -70,8 +71,57 @@ def _get_compute_layouts_and_buckets(
     return compute_sharding_by_fqn, bucket_configs
 
 
-class Muon(DistMuon, Buildable):
-    """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistMuon`): the momentum of the gradient
+def _get_lr_ratio(adjust_lr_fn: str | None, matrix_shape: torch.Size) -> float:
+    """scale of the lr with the shape (rows, columns) of the orthogonalized matrix (a head with split heads)"""
+
+    rows, columns = matrix_shape[-2:]
+
+    if adjust_lr_fn is None or adjust_lr_fn == "original":
+        return math.sqrt(max(1, rows / columns))
+    elif adjust_lr_fn == "match_rms_adamw":
+        return 0.2 * math.sqrt(max(rows, columns))
+    elif adjust_lr_fn == "spectral_unclamped":
+        return math.sqrt(rows / columns)
+
+    raise ValueError(f"unsupported adjust_lr_fn ({adjust_lr_fn})")
+
+
+def _orthogonalize(
+    update: torch.Tensor, ns_coefficients: tuple[float, float, float], ns_steps: int, eps: float
+) -> torch.Tensor:
+    """the orthogonal matrix closest to the update (its polar factor), approximated in bf16 by the quintic Newton-Schulz
+    iteration, a batch of matrices (the heads or the experts, ndim 3) is orthogonalized matrix by matrix"""
+
+    assert update.dim() in [2, 3], f"a matrix or a batch of matrices is orthogonalized, got {update.dim()} dimensions"
+
+    a, b, c = ns_coefficients
+    X = update.to(dtype=torch.bfloat16, copy=True)
+
+    # the iteration is cheaper on the wide orientation (XX^T is the smaller gram matrix)
+    is_tall = X.size(-2) > X.size(-1)
+    if is_tall:
+        X = X.transpose(-2, -1)
+
+    # the singular values have to be at most 1 for the iteration to converge
+    X.div_(X.norm(dim=(-2, -1), keepdim=True).clamp_min(eps))
+
+    # X <- aX + (bA + cA^2)X with A = XX^T, pushes every singular value towards 1, with the fused kernels of torch's
+    # Muon (addmm, bitwise like it for a single matrix, the batched kernel can round differently in bf16)
+    for _ in range(ns_steps):
+        A = X @ X.transpose(-2, -1)
+
+        if X.dim() == 2:
+            B = torch.addmm(A, A, A, beta=b, alpha=c)
+            X = torch.addmm(X, B, X, beta=a)
+        else:
+            B = torch.baddbmm(A, A, A, beta=b, alpha=c)
+            X = torch.baddbmm(X, B, X, beta=a)
+
+    return X.transpose(-2, -1) if is_tall else X
+
+
+class Muon(DistComputeHeavyOptimizer, Buildable):
+    """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
     (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer (like
     AdamW) through the param groups of `optimizer_args`
@@ -138,6 +188,119 @@ class Muon(DistMuon, Buildable):
         )
 
         self.reset_parameters()
+
+    def _validate_groups(self) -> None:
+        """the hyperparameters of every param group (overridden per group or restored by a checkpoint), checked when
+        the optimizer is built and after its state dict is loaded"""
+
+        super()._validate_groups()
+
+        for group_index, group in enumerate(self.param_groups):
+            ns_steps = group["ns_steps"]
+            coefficients = group["ns_coefficients"]
+
+            if (
+                any(not 0 <= group[name] for name in ("lr", "weight_decay", "momentum", "eps"))
+                or not isinstance(ns_steps, int)
+                or len(coefficients) != 3
+                or not all(isinstance(value, (int, float)) for value in coefficients)
+                or group["adjust_lr_fn"] not in (None, "original", "match_rms_adamw", "spectral_unclamped")
+            ):
+                raise ValueError(f"unsupported Muon group {group_index}")
+
+    def _group_signature(self, compute_layout: _ParameterComputeLayout) -> tuple[Any, ...]:
+        """the hyperparameters of the group of a parameter, the plans of every rank are checked to have the same"""
+
+        group = self._group(compute_layout)
+        return tuple(
+            group[key]
+            for key in (
+                "lr",
+                "weight_decay",
+                "momentum",
+                "nesterov",
+                "ns_coefficients",
+                "eps",
+                "ns_steps",
+                "adjust_lr_fn",
+            )
+        )
+
+    def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
+        """FLOPs of the orthogonalization of a matrix (balances the owner ranks): every Newton-Schulz iteration has two
+        s^2 * l matmuls and one s^3 matmul (s and l are the short and the long side)"""
+
+        short_side, long_side = sorted(compute_layout.global_compute_shape)
+        return self._group(compute_layout)["ns_steps"] * short_side**2 * (2 * long_side + short_side)
+
+    def _validate_state(self, compute_layout: _ParameterComputeLayout) -> None:
+        """the momentum has the layout of the parameter (like the gradient)"""
+
+        momentum = self.state.get(compute_layout.param, {}).get("momentum_buffer")
+        if momentum is None:
+            return
+
+        if not isinstance(momentum, DTensor) or not self._has_storage_layout(momentum, compute_layout):
+            raise RuntimeError(f"momentum storage layout changed for {compute_layout.fqn!r}")
+
+    def _initialize_state(self, compute_layout: _ParameterComputeLayout, grad: DTensor) -> None:
+        state = self.state[compute_layout.param]
+        if "momentum_buffer" not in state:
+            state["momentum_buffer"] = torch.zeros_like(grad, memory_format=torch.preserve_format)
+
+    def _prepare_local(self, compute_layout: _ParameterComputeLayout, out: torch.Tensor) -> None:
+        """updates the momentum of the shard and writes the input of the orthogonalization to out"""
+
+        group = self._group(compute_layout)
+        beta = group["momentum"]
+
+        param = compute_layout.param.to_local()
+        if compute_layout.storage_is_compute_ready:
+            param = param.detach()
+
+        momentum_state = self.state[compute_layout.param]["momentum_buffer"]
+        gradient = compute_layout.param.grad.to_local().view_as(param)
+        momentum = momentum_state.to_local().view_as(param)
+
+        # the momentum is a running average of the gradient
+        momentum.lerp_(gradient, 1 - beta)
+
+        if group["nesterov"]:
+            # the gradient interpolated towards the momentum
+            torch.lerp(gradient, momentum, beta, out=out)
+        else:
+            out.copy_(momentum)
+
+        torch.autograd.graph.increment_version(momentum_state)
+
+    def _compute_update(self, compute_layout: _ParameterComputeLayout, compute: torch.Tensor) -> None:
+        """orthogonalizes the input in place (a whole matrix, or a batch of heads or experts)"""
+
+        group = self._group(compute_layout)
+
+        if compute_layout.compute_view is not None:
+            compute = compute_layout.compute_view.view_as_matrix_batch(compute)
+
+        compute.copy_(
+            _orthogonalize(
+                compute, ns_coefficients=group["ns_coefficients"], ns_steps=group["ns_steps"], eps=group["eps"]
+            )
+        )
+
+    def _apply_update(self, compute_layout: _ParameterComputeLayout, direction: torch.Tensor) -> None:
+        """applies the decoupled weight decay and the orthogonalized direction to the shard of the parameter"""
+
+        group = self._group(compute_layout)
+        lr = group["lr"]
+
+        param = compute_layout.param.to_local()
+        if compute_layout.storage_is_compute_ready:
+            param = param.detach()
+
+        param.mul_(1 - lr * group["weight_decay"])
+        param.add_(direction, alpha=-lr * _get_lr_ratio(group["adjust_lr_fn"], compute_layout.global_compute_shape))
+
+        torch.autograd.graph.increment_version(compute_layout.param)
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
