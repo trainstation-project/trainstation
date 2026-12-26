@@ -16,7 +16,52 @@ from trainstation.optimization.optimizer.base import Optimizer
 _SHARDING_MESH_AXIS = "fsdp"
 
 
-class Muon(DistMuon, Optimizer, Buildable):
+def _get_compute_layouts_and_buckets(
+    param_groups: list[dict], default_head_dim: int | None
+) -> tuple[dict[str, ComputeLayout], list[BucketConfig]]:
+    """compute layout of every parameter and the buckets (a transformer block's parameters of a layout, in model
+    order) of the parameters of the param groups (keyed by their `param_names`)"""
+
+    compute_sharding_by_fqn = {}
+    bucket_fqns = {}
+
+    for group in param_groups:
+        head_dim = group.get("head_dim", default_head_dim)
+
+        for name, param in zip(group["param_names"], group["params"], strict=True):
+            assert isinstance(param, DTensor), f"Muon needs DTensor parameters, {name} isn't one"
+            assert param.ndim in [2, 3], f"Muon needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
+
+            if head_dim is not None:
+                assert param.ndim == 2, f"only 2D weights can be split in heads ({name} has {param.ndim} dimensions)"
+                assert param.size(0) % head_dim == 0, f"the rows of {name} should be divisible by head_dim"
+                layout = "heads"
+                sharding = BlockShard(dim=0, block_size=head_dim)
+            elif param.ndim == 3:
+                # the experts, whole experts on every rank
+                layout = "experts"
+                sharding = Shard(0)
+            else:
+                layout = "matrices"
+                sharding = Owned()
+
+            compute_sharding_by_fqn[name] = ComputeLayout(shardings_by_mesh_axis={_SHARDING_MESH_AXIS: sharding})
+
+            # a bucket is a transformer block's parameters of one layout (the communication of a bucket is
+            # homogeneous), the parameters outside the blocks (like the LM head) have their own buckets
+            parts = name.split(".")
+            prefix = ".".join(parts[:2]) if parts[0] == "blocks" else "other"
+            bucket_fqns.setdefault((prefix, layout), []).append(name)
+
+    bucket_configs = [
+        BucketConfig(name=f"{prefix}.{layout}", patterns=tuple(names))
+        for (prefix, layout), names in bucket_fqns.items()
+    ]
+
+    return compute_sharding_by_fqn, bucket_configs
+
+
+class Muon(DistMuon, Buildable):
     """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistMuon`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
     (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer (like
@@ -89,48 +134,3 @@ class Muon(DistMuon, Optimizer, Buildable):
         for group in self.param_groups:
             for param in group["params"]:
                 self.state[param] = {"momentum_buffer": torch.zeros_like(param)}
-
-
-def _get_compute_layouts_and_buckets(
-    param_groups: list[dict], default_head_dim: int | None
-) -> tuple[dict[str, ComputeLayout], list[BucketConfig]]:
-    """compute layout of every parameter and the buckets (a transformer block's parameters of a layout, in model
-    order) of the parameters of the param groups (keyed by their `param_names`)"""
-
-    compute_sharding_by_fqn = {}
-    bucket_fqns = {}
-
-    for group in param_groups:
-        head_dim = group.get("head_dim", default_head_dim)
-
-        for name, param in zip(group["param_names"], group["params"], strict=True):
-            assert isinstance(param, DTensor), f"Muon needs DTensor parameters, {name} isn't one"
-            assert param.ndim in [2, 3], f"Muon needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
-
-            if head_dim is not None:
-                assert param.ndim == 2, f"only 2D weights can be split in heads ({name} has {param.ndim} dimensions)"
-                assert param.size(0) % head_dim == 0, f"the rows of {name} should be divisible by head_dim"
-                layout = "heads"
-                sharding = BlockShard(dim=0, block_size=head_dim)
-            elif param.ndim == 3:
-                # the experts, whole experts on every rank
-                layout = "experts"
-                sharding = Shard(0)
-            else:
-                layout = "matrices"
-                sharding = Owned()
-
-            compute_sharding_by_fqn[name] = ComputeLayout(shardings_by_mesh_axis={_SHARDING_MESH_AXIS: sharding})
-
-            # a bucket is a transformer block's parameters of one layout (the communication of a bucket is
-            # homogeneous), the parameters outside the blocks (like the LM head) have their own buckets
-            parts = name.split(".")
-            prefix = ".".join(parts[:2]) if parts[0] == "blocks" else "other"
-            bucket_fqns.setdefault((prefix, layout), []).append(name)
-
-    bucket_configs = [
-        BucketConfig(name=f"{prefix}.{layout}", patterns=tuple(names))
-        for (prefix, layout), names in bucket_fqns.items()
-    ]
-
-    return compute_sharding_by_fqn, bucket_configs

@@ -307,6 +307,7 @@ def test_split_attention_heads_infers_the_head_dim() -> None:
         output_projection={"in_features": 4, "out_features": 4},
         num_attention_heads=2,
         num_key_value_heads=1,
+        head_dim=2,
     )()
     heads = ParamsGroup(
         name="heads",
