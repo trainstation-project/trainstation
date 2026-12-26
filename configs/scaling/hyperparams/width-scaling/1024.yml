@@ -379,7 +379,7 @@ model_args:
     model_type: transformer
     embedding:
       num_embeddings: &vocab_size 162816
-      embedding_dim: &hidden_size 256
+      embedding_dim: &hidden_size 1024
       weight_initializer: &embedding_init
         type: TruncatedNormalInit
         std: 1
@@ -427,11 +427,11 @@ model_args:
           type: MLP
           up_projection:
             in_features: *hidden_size
-            out_features: 1376
+            out_features: 5504
             bias: *add_bias
             weight_initializer: *hidden_init
           down_projection:
-            in_features: 688
+            in_features: 2752
             out_features: *hidden_size
             bias: *add_bias
             weight_initializer: *output_init
@@ -455,12 +455,12 @@ model_args:
           up_projection:
             num_experts: *num_experts
             in_features: *hidden_size
-            out_features: 192
+            out_features: 768
             bias: *add_bias
             weight_initializer: *hidden_init
           down_projection:
             num_experts: *num_experts
-            in_features: 96
+            in_features: 384
             out_features: *hidden_size
             bias: *add_bias
             weight_initializer: *output_init
@@ -472,11 +472,11 @@ model_args:
             type: MLP
             up_projection:
               in_features: *hidden_size
-              out_features: 384
+              out_features: 1536
               bias: *add_bias
               weight_initializer: *hidden_init
             down_projection:
-              in_features: 192
+              in_features: 768
               out_features: *hidden_size
               bias: *add_bias
               weight_initializer: *output_init
