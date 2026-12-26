@@ -556,7 +556,7 @@ logging_args:
 training_parameters:
   num_training_steps: 15000
   eval_interval: 500
-  micro_batch_size: 48
+  global_batch_size: 384
   gradient_accumulation_steps: 1
   eval_during_training: true
 
