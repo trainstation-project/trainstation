@@ -97,7 +97,7 @@ class Muon(DistMuon, Buildable):
         #   spectral_unclamped: sqrt(rows / columns)
         adjust_lr_fn: Literal["original", "match_rms_adamw", "spectral_unclamped"] | None = None
         # number of rows of the blocks (the heads) the 2D weights are split in, set per param group with
-        # `split_attention_heads` (inferred from the attention) or `head_dim` in `params_group_kwargs`
+        # `split_heads: true` in `params_group_kwargs` (inferred from the attention of the group's module_matches)
         head_dim: int | None = None
 
         def model_post_init(self, __context: Any) -> None:

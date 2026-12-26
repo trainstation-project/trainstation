@@ -300,28 +300,78 @@ def test_muon_trains_the_matrices_and_adamw_the_rest() -> None:
         ), "every parameter should be updated"
 
 
-def test_split_attention_heads_infers_the_head_dim() -> None:
-    # 2 query heads and 1 key and value head of size 2
-    attention = SoftmaxAttention.Config(
-        input_projection={"in_features": 4, "out_features": 8},
+def _attention(attention_gate: bool = False) -> SoftmaxAttention:
+    # 2 query heads and 1 key and value head of size 2 (and a gate of size 2 for every query head)
+    return SoftmaxAttention.Config(
+        input_projection={"in_features": 4, "out_features": 12 if attention_gate else 8},
         output_projection={"in_features": 4, "out_features": 4},
         num_attention_heads=2,
         num_key_value_heads=1,
         head_dim=2,
+        attention_gate=attention_gate,
     )()
-    heads = ParamsGroup(
+
+
+def _attention_group(*parameter_names: str, split_heads: bool = True) -> ParamsGroup:
+    return ParamsGroup(
         name="heads",
-        module_matches=[
-            ModuleParameterMatch(class_name="SoftmaxAttention", parameter_names=["input_projection.weight"])
-        ],
-        params_group_kwargs={"split_attention_heads": True},
+        module_matches=[ModuleParameterMatch(class_name="SoftmaxAttention", parameter_names=list(parameter_names))],
+        params_group_kwargs={"split_heads": True} if split_heads else {},
     )
 
+
+def test_split_heads_infers_the_head_dim() -> None:
     with single_rank_data_parallel_mesh() as mesh:
-        attention = _distribute_parameters(attention, mesh)
+        attention = _distribute_parameters(_attention(), mesh)
         optimizers = get_optimizer_container(
-            [_optimizer_args([heads], type="Muon"), _optimizer_args(type="AdamW")], ModelContainer([attention])
+            [
+                _optimizer_args([_attention_group("input_projection.weight")], type="Muon"),
+                _optimizer_args(type="AdamW"),
+            ],
+            ModelContainer([attention]),
         )
 
     assert optimizers[0].param_groups[0]["head_dim"] == 2
-    assert "split_attention_heads" not in optimizers[0].param_groups[0]
+    assert "split_heads" not in optimizers[0].param_groups[0]
+    # the catch-all group doesn't split heads
+    assert "head_dim" not in optimizers[1].param_groups[0]
+
+
+def test_heads_are_not_split_by_default() -> None:
+    with single_rank_data_parallel_mesh() as mesh:
+        attention = _distribute_parameters(_attention(), mesh)
+        optimizers = get_optimizer_container(
+            [
+                _optimizer_args([_attention_group("input_projection.weight", split_heads=False)], type="Muon"),
+                _optimizer_args(),
+            ],
+            ModelContainer([attention]),
+        )
+
+    assert "head_dim" not in optimizers[0].param_groups[0]
+
+
+def test_gated_attention_splits_the_query_key_value_and_gate_in_heads() -> None:
+    with single_rank_data_parallel_mesh() as mesh:
+        attention = _distribute_parameters(_attention(attention_gate=True), mesh)
+        optimizers = get_optimizer_container(
+            [_optimizer_args([_attention_group("input_projection.weight")], type="Muon"), _optimizer_args()],
+            ModelContainer([attention]),
+        )
+
+    assert optimizers[0].param_groups[0]["head_dim"] == 2
+
+
+def test_only_the_query_key_value_projection_is_split_in_heads() -> None:
+    # the output projection is per head along its columns, it can't be in a group that is split in heads
+    group = _attention_group("input_projection.weight", "output_projection.weight")
+
+    with pytest.raises(AssertionError, match="only the query, key and value projections"):
+        get_param_groups_list(ModelContainer([_attention()]), [_optimizer_args([group]), _optimizer_args()])
+
+
+def test_split_heads_needs_the_attention_in_module_matches() -> None:
+    group = ParamsGroup(name="heads", patterns=["input_projection.weight"], params_group_kwargs={"split_heads": True})
+
+    with pytest.raises(AssertionError, match="should match the attention"):
+        get_param_groups_list(ModelContainer([_attention()]), [_optimizer_args([group]), _optimizer_args()])

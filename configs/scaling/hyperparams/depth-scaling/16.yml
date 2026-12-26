@@ -529,7 +529,7 @@ training_parameters:
   eval_during_training: true
 
 optimizer_args:
-  param_groups: configs/param-groups/hyperball.yml
+  param_groups: configs/param-groups/adam-hyperball.yml
   config:
     type: AdamHyperball
     lr: 0.01
