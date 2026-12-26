@@ -121,7 +121,7 @@ def _get_param_groups(model: torch.nn.Module, path: str, optimizer_config: dict)
     [
         ("normal", {"type": "AdamW"}),
         ("mup", {"type": "AdamW", "weight_decay": 0.1}),
-        ("hyperball", {"type": "AdamHyperball"}),
+        ("adam-hyperball", {"type": "AdamHyperball"}),
     ],
 )
 def test_params_groups_of_the_configs(name: str, optimizer_config: dict, wrapper: str) -> None:

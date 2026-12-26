@@ -117,7 +117,7 @@ def test_depth_residual_multiplier_survives_training_resuming_and_unsharding(tmp
     model_config["blocks"] = [block] * num_layers
     config["model_args"]["pretrained_config"] = model_config
     config["optimizer_args"] = {
-        "param_groups": "configs/param-groups/hyperball.yml",
+        "param_groups": "configs/param-groups/adam-hyperball.yml",
         "config": {"type": "AdamHyperball", "lr": 1e-2, "weight_decay": 0.1, "betas": [0.9, 0.95], "eps": 1e-10},
     }
     config["save_args"]["save_interval"] = 20

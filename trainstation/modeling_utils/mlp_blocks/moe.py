@@ -21,7 +21,6 @@ from trainstation.modeling_utils.mlp_blocks.load_balancing import (
     LoadBalancer,
     QBLoadBalancer,
     SMEBULoadBalancer,
-    SwitchLossLoadBalancer,
 )
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
 from trainstation.packages import is_cute_dsl_available, is_sonicmoe_available, is_triton_available

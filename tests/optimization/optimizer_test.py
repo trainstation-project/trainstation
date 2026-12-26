@@ -4,17 +4,20 @@ import pytest
 import torch
 import torch.nn as nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoint_wrapper
+from torch.distributed.device_mesh import DeviceMesh
+from torch.distributed.tensor import distribute_module
 
+from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.containers import ModelContainer
-from trainstation.modeling_utils import RMSNorm
+from trainstation.modeling_utils import RMSNorm, SoftmaxAttention
 from trainstation.optimization import (
     OptimizerContainer,
     ParamsGroupsContainer,
     get_optimizer_container,
     get_param_groups_list,
 )
-from trainstation.optimization.optimizer import SGD, AdamW
+from trainstation.optimization.optimizer import SGD, AdamW, Muon
 
 
 class _Block(nn.Module):
@@ -70,8 +73,8 @@ def test_one_optimizer_per_model(optimizer_class: type) -> None:
 
 
 def test_rejects_unknown_optimizer() -> None:
-    with pytest.raises(ValueError, match=r"unexpected type \(Muon\)"):
-        get_optimizer_container([_optimizer_args(type="Muon")], ModelContainer([_Model()]))
+    with pytest.raises(ValueError, match=r"unexpected type \(Lion\)"):
+        get_optimizer_container([_optimizer_args(type="Lion")], ModelContainer([_Model()]))
 
 
 def test_rejects_a_component_that_isnt_an_optimizer() -> None:
@@ -260,3 +263,115 @@ def test_optimizer_container_state_dict_before_the_first_step() -> None:
     assert state_dict["state.head.bias.step"] == 0
     assert torch.equal(state_dict["state.head.bias.exp_avg"], torch.zeros(1))
     assert all(param.grad is None for param in model.parameters())
+
+
+def _distribute_parameters(model: nn.Module, mesh: DeviceMesh) -> nn.Module:
+    """the parameters as DTensors like FSDP's (Muon needs DTensor parameters)"""
+
+    def partition(name: str, module: nn.Module, mesh: DeviceMesh) -> None:
+        for param_name, param in list(module.named_parameters(recurse=False)):
+            module.register_parameter(param_name, nn.Parameter(distribute_like_fsdp(param.detach(), mesh)))
+
+    return distribute_module(model, mesh, partition)
+
+
+def test_muon_trains_the_matrices_and_adamw_the_rest() -> None:
+    with single_rank_data_parallel_mesh() as mesh:
+        model = _distribute_parameters(_Model(), mesh)
+        matrices = ParamsGroup(
+            name="muon", module_matches=[ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])]
+        )
+        optimizers = get_optimizer_container(
+            [_optimizer_args([matrices], type="Muon"), _optimizer_args(type="AdamW")], ModelContainer([model])
+        )
+
+        assert [type(optimizer) for optimizer in optimizers] == [Muon, AdamW]
+        assert _param_ids(optimizers[0].param_groups[0]) == {id(model.block.linear.weight), id(model.head.weight)}
+
+        # every parameter of Muon needs a gradient
+        for param in model.parameters():
+            param.grad = torch.ones_like(param)
+
+        before = [param.full_tensor().clone() for param in model.parameters()]
+        optimizers.step()
+
+        assert all(
+            not torch.equal(param.full_tensor(), old) for param, old in zip(model.parameters(), before)
+        ), "every parameter should be updated"
+
+
+def _attention(attention_gate: bool = False) -> SoftmaxAttention:
+    # 2 query heads and 1 key and value head of size 2 (and a gate of size 2 for every query head)
+    return SoftmaxAttention.Config(
+        input_projection={"in_features": 4, "out_features": 12 if attention_gate else 8},
+        output_projection={"in_features": 4, "out_features": 4},
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=2,
+        attention_gate=attention_gate,
+    )()
+
+
+def _attention_group(*parameter_names: str, split_heads: bool = True) -> ParamsGroup:
+    return ParamsGroup(
+        name="heads",
+        module_matches=[ModuleParameterMatch(class_name="SoftmaxAttention", parameter_names=list(parameter_names))],
+        params_group_kwargs={"split_heads": True} if split_heads else {},
+    )
+
+
+def test_split_heads_infers_the_head_dim() -> None:
+    with single_rank_data_parallel_mesh() as mesh:
+        attention = _distribute_parameters(_attention(), mesh)
+        optimizers = get_optimizer_container(
+            [
+                _optimizer_args([_attention_group("input_projection.weight")], type="Muon"),
+                _optimizer_args(type="AdamW"),
+            ],
+            ModelContainer([attention]),
+        )
+
+    assert optimizers[0].param_groups[0]["head_dim"] == 2
+    assert "split_heads" not in optimizers[0].param_groups[0]
+    # the catch-all group doesn't split heads
+    assert "head_dim" not in optimizers[1].param_groups[0]
+
+
+def test_heads_are_not_split_by_default() -> None:
+    with single_rank_data_parallel_mesh() as mesh:
+        attention = _distribute_parameters(_attention(), mesh)
+        optimizers = get_optimizer_container(
+            [
+                _optimizer_args([_attention_group("input_projection.weight", split_heads=False)], type="Muon"),
+                _optimizer_args(),
+            ],
+            ModelContainer([attention]),
+        )
+
+    assert "head_dim" not in optimizers[0].param_groups[0]
+
+
+def test_gated_attention_splits_the_query_key_value_and_gate_in_heads() -> None:
+    with single_rank_data_parallel_mesh() as mesh:
+        attention = _distribute_parameters(_attention(attention_gate=True), mesh)
+        optimizers = get_optimizer_container(
+            [_optimizer_args([_attention_group("input_projection.weight")], type="Muon"), _optimizer_args()],
+            ModelContainer([attention]),
+        )
+
+    assert optimizers[0].param_groups[0]["head_dim"] == 2
+
+
+def test_only_the_query_key_value_projection_is_split_in_heads() -> None:
+    # the output projection is per head along its columns, it can't be in a group that is split in heads
+    group = _attention_group("input_projection.weight", "output_projection.weight")
+
+    with pytest.raises(AssertionError, match="only the query, key and value projections"):
+        get_param_groups_list(ModelContainer([_attention()]), [_optimizer_args([group]), _optimizer_args()])
+
+
+def test_split_heads_needs_the_attention_in_module_matches() -> None:
+    group = ParamsGroup(name="heads", patterns=["input_projection.weight"], params_group_kwargs={"split_heads": True})
+
+    with pytest.raises(AssertionError, match="should match the attention"):
+        get_param_groups_list(ModelContainer([_attention()]), [_optimizer_args([group]), _optimizer_args()])
