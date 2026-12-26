@@ -6,7 +6,7 @@ from trainstation.config_utils import BuildableArgs
 from trainstation.modeling_utils.base import BaseModule
 
 
-class ResidualConnection(BaseModule):
+class AdditiveResidual(BaseModule):
     """adds the output of a branch (the sequence mixer or the MLP block of a block) to the residual, scaled by the
     multiplier"""
 
@@ -14,7 +14,7 @@ class ResidualConnection(BaseModule):
         # multiplier of the output of the branch before it is added to the residual
         multiplier: float | None = None
 
-    def __init__(self, config: Config) -> ResidualConnection:
+    def __init__(self, config: Config) -> AdditiveResidual:
         super().__init__()
         self.config = config
 
