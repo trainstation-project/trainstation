@@ -26,7 +26,7 @@ from trainstation.modeling_utils.position_embedding import (
     PositionInfo,
     RoPE,
 )
-from trainstation.modeling_utils.residual_connection import ResidualConnection
+from trainstation.modeling_utils.residual_connection import AdditiveResidual
 from trainstation.modeling_utils.sequence_mixer_blocks import SoftmaxAttention
 
 
@@ -45,12 +45,12 @@ class TransformerBlock(BaseModule):
         # residual
         sequence_mixer_norm: Normalization.Config
         sequence_mixer: SoftmaxAttention.Config
-        sequence_mixer_residual_connection: ResidualConnection.Config = ResidualConnection.Config()
+        sequence_mixer_residual_connection: AdditiveResidual.Config = AdditiveResidual.Config()
         # pre-norm of the MLP block, the MLP block (an MLP or a MoE, the `type` key picks it in the data) and the
         # residual connection that adds its output to the residual
         mlp_block_norm: Normalization.Config
         mlp_block: MLP.Config | MoE.Config
-        mlp_residual_connection: ResidualConnection.Config = ResidualConnection.Config()
+        mlp_residual_connection: AdditiveResidual.Config = AdditiveResidual.Config()
         # index of the layer (inferred by the Transformer, the config can be shared by every block)
         _layer_idx: int | None = PrivateAttr(None)
 

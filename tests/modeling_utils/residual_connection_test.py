@@ -1,21 +1,21 @@
 import pytest
 import torch
 
-from trainstation.modeling_utils import ResidualConnection, TransformerBlock
+from trainstation.modeling_utils import AdditiveResidual, TransformerBlock
 
 
 def test_residual_connection_adds_the_branch_to_the_residual() -> None:
     x = torch.randn(2, 3, 4)
     residual = torch.randn(2, 3, 4)
 
-    assert torch.equal(ResidualConnection.Config()()(x, residual=residual), x + residual)
+    assert torch.equal(AdditiveResidual.Config()()(x, residual=residual), x + residual)
 
 
 @pytest.mark.parametrize("multiplier", [0, 0.5, 2])
 def test_residual_connection_scales_the_branch(multiplier: float) -> None:
     x = torch.randn(2, 3, 4)
     residual = torch.randn(2, 3, 4)
-    residual_connection = ResidualConnection.Config(multiplier=multiplier)()
+    residual_connection = AdditiveResidual.Config(multiplier=multiplier)()
 
     assert torch.allclose(residual_connection(x, residual=residual), multiplier * x + residual)
 
