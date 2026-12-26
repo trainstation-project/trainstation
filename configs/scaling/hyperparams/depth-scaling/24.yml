@@ -422,10 +422,6 @@ model_args:
           attention_multiplier_method: 1 / head_dim
           exclusive_self_attention: true
           use_rope: true
-        # Depth-μP: the output of both branches is multiplied by 1 / sqrt(2 * number of blocks) (like HyperP)
-        sequence_mixer_residual_connection: &residual
-          multiplier_method: 1 / sqrt(2 * num_layers)
-        mlp_residual_connection: *residual
         mlp_block_norm: *norm
         mlp_block:
           type: MLP
@@ -448,8 +444,6 @@ model_args:
       - &moe_block
         sequence_mixer_norm: *norm
         sequence_mixer: *attention
-        sequence_mixer_residual_connection: *residual
-        mlp_residual_connection: *residual
         mlp_block_norm: *norm
         mlp_block:
           type: MoE
