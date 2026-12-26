@@ -100,6 +100,34 @@ def _match_by_module_class(
     return matched_params
 
 
+def _infer_head_dim(model: nn.Module, module_matches: list[ModuleParameterMatch]) -> int | None:
+    """the head_dim of the matched modules with heads (like the attention), None if no matched module has heads"""
+
+    class_names = {match.class_name for match in module_matches}
+    head_dims = {
+        module.head_dim
+        for module in model.modules()
+        if type(module).__name__ in class_names and hasattr(module, "head_dim")
+    }
+
+    if not head_dims:
+        return None
+
+    assert len(head_dims) == 1, f"expected a single head_dim across the matched modules, got {sorted(head_dims)}"
+    return head_dims.pop()
+
+
+def _get_head_split_param_names(model: nn.Module) -> set[str]:
+    """names of the weights that are split in heads: the query, key and value (and gate) projection of every
+    attention, the output projection is per head along its columns so it stays whole"""
+
+    return {
+        f"{name}.input_projection.weight" if name else "input_projection.weight"
+        for name, module in model.named_modules()
+        if hasattr(module, "head_dim") and hasattr(module, "input_projection")
+    }
+
+
 def _get_param_groups_with_names(
     model: nn.Module, remaining_params: dict, optimizer_config: dict, param_groups: list[ParamsGroup]
 ) -> ParamsGroupsContainer:
@@ -131,6 +159,27 @@ def _get_param_groups_with_names(
             assert "lr" not in params_group_kwargs
 
             params_group_kwargs["lr"] = optimizer_config["lr"] / model.config.m_width
+
+        # the optimizer (like Muon) splits the weights of the group in the heads of the matched attention, its
+        # head_dim is inferred from the attention
+        if params_group_kwargs.pop("split_heads", False):
+            assert "head_dim" not in params_group_kwargs, "the head_dim of split_heads is inferred from the attention"
+
+            head_dim = _infer_head_dim(model, group.module_matches)
+            assert head_dim is not None, (
+                f"params group ({group.name}) splits heads, its module_matches should match the attention "
+                "(class_name: SoftmaxAttention)"
+            )
+
+            # every weight of the group is split in blocks of head_dim rows, only the query, key and value (and
+            # gate) projections have their heads along the rows
+            others = sorted(set(matched_params) - _get_head_split_param_names(model))
+            assert not others, (
+                f"params group ({group.name}) splits heads, only the query, key and value projections of the "
+                f"attention can be split, move these to another params group: {others}"
+            )
+
+            params_group_kwargs["head_dim"] = head_dim
 
         params_groups.append(
             _ParamsGroup(name=group.name, parameter_name_map=matched_params, params_group_kwargs=params_group_kwargs)
