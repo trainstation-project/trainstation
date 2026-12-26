@@ -138,6 +138,19 @@ def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
         _muon([nn.Parameter(torch.randn(4, 4))])
 
 
+@pytest.mark.parametrize(
+    "hyperparameters",
+    [{"momentum": -1}, {"eps": -1}, {"ns_steps": 2.5}, {"ns_coefficients": (1, 2)}, {"adjust_lr_fn": "unknown"}],
+)
+def test_muon_validates_the_hyperparameters_of_every_param_group(mesh: DeviceMesh, hyperparameters: dict) -> None:
+    # a param group can override the hyperparameters of the config
+    params = _parameters(mesh, *_matrices())
+    group = {"params": params, "param_names": [f"param_{i}" for i in range(len(params))], **hyperparameters}
+
+    with pytest.raises(ValueError, match="unsupported Muon group 0"):
+        Muon.Config(lr=0.02)(params=[group])
+
+
 def test_head_dim_needs_2d_weights_with_whole_heads(mesh: DeviceMesh) -> None:
     with pytest.raises(AssertionError, match="divisible by head_dim"):
         _muon(_parameters(mesh, torch.randn(12, 8)), head_dim=5)

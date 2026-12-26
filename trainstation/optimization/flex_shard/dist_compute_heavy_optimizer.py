@@ -4,13 +4,14 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""DistMuon configuration, construction, and optimizer implementation."""
+"""DistComputeHeavyOptimizer: an optimizer whose update needs whole matrices (like Muon), FlexShard moves the matrices
+from their storage shards to the ranks that compute the update and back, the math is implemented by subclasses."""
 
 from __future__ import annotations
 
 import heapq
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, NoReturn, cast
@@ -50,54 +51,8 @@ from trainstation.optimization.flex_shard.optimizer_reshard import (
 
 
 __all__ = [
-    "build_dist_muon",
+    "DistComputeHeavyOptimizer",
 ]
-
-
-def build_dist_muon(
-    params: Iterable[dict[str, Any]],
-    *,
-    compute_sharding_by_fqn: Mapping[str, ComputeLayout],
-    bucket_configs: Sequence[BucketConfig],
-    **kwargs: Any,
-) -> DistMuon:
-    """Construct a DistMuon optimizer with FlexShard redistribution.
-
-    DistMuon's ``BlockShard`` path accepts only a 2D parameter stored as
-    ``[M * R, C]`` with contiguous local DTensor storage. The placement must
-    target tensor dimension 0 with ``block_size=R``; the leading dimension
-    must be nonzero and divisible by ``R``. Each consecutive ``R`` rows forms
-    one independent ``[R, C]`` matrix for local Muon compute. A native
-    batch-first 3D ``[M, R, C]`` parameter uses ``Shard(0)`` to distribute
-    complete matrices. A single 2D matrix without ``BlockShard`` uses
-    whole-matrix compute such as ``Owned``.
-    """
-    return DistMuon(
-        _normalize_param_groups(params),
-        compute_sharding_by_fqn=compute_sharding_by_fqn,
-        bucket_configs=bucket_configs,
-        **kwargs,
-    )
-
-
-def _normalize_param_groups(
-    params: Iterable[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Copy parameter groups and materialize their aligned values."""
-    normalized_param_groups = []
-    for param_group in params:
-        normalized_group = dict(param_group)
-        params_value = normalized_group.get("params", ())
-        normalized_params = (params_value,) if isinstance(params_value, Tensor) else tuple(params_value)
-        param_names_value = normalized_group.get("param_names")
-        normalized_param_names = () if param_names_value is None else tuple(param_names_value)
-        if param_names_value is None or len(normalized_params) != len(normalized_param_names):
-            raise ValueError("params and param_names must be aligned")
-        normalized_group["params"] = normalized_params
-        normalized_group["param_names"] = normalized_param_names
-        normalized_param_groups.append(normalized_group)
-
-    return normalized_param_groups
 
 
 def _validate_compute_sharding_configuration(
@@ -121,7 +76,7 @@ def _matrix_batch_view_from_compute_layout(
     if isinstance(param, DTensor):
         mesh_axis_names = param.device_mesh.mesh_dim_names
         if mesh_axis_names is None:
-            raise ValueError(f"Muon parameter {fqn!r} requires a storage mesh with named axes")
+            raise ValueError(f"parameter {fqn!r} requires a storage mesh with named axes")
         applicable_axis_names = set(mesh_axis_names)
     block_shards = tuple(
         sharding
@@ -133,28 +88,28 @@ def _matrix_batch_view_from_compute_layout(
 
     if len(storage_shape) != 2:
         raise ValueError(
-            f"Muon parameter {fqn!r} BlockShard currently requires a "
+            f"parameter {fqn!r} BlockShard currently requires a "
             f"2D [M * R, C] parameter; got shape {tuple(storage_shape)}"
         )
     normalized_dims = tuple(_normalize_dim(block_shard.dim, len(storage_shape)) for block_shard in block_shards)
     if any(dim != 0 for dim in normalized_dims):
-        raise ValueError(f"Muon parameter {fqn!r} matrix-batch BlockShard must shard " "tensor dimension 0")
+        raise ValueError(f"parameter {fqn!r} matrix-batch BlockShard must shard " "tensor dimension 0")
     block_size = block_shards[0].block_size
     if any(block_shard.block_size != block_size for block_shard in block_shards):
-        raise ValueError(f"Muon parameter {fqn!r} must use one BlockShard block size " "across mesh axes")
+        raise ValueError(f"parameter {fqn!r} must use one BlockShard block size " "across mesh axes")
     return _MatrixBatchView.from_storage_shape(
         storage_shape,
         matrix_rows=block_size,
     )
 
 
-def _initialize_dist_muon(
-    optimizer: DistMuon,
+def _initialize_dist_compute_heavy_optimizer(
+    optimizer: DistComputeHeavyOptimizer,
     *,
     compute_sharding_by_fqn: Mapping[str, ComputeLayout],
     bucket_configs: Sequence[BucketConfig],
 ) -> None:
-    """Initialize FlexShard for one newly constructed DistMuon.
+    """Initialize FlexShard for one newly constructed DistComputeHeavyOptimizer.
 
     Every group must provide aligned ``params`` and ``param_names``. Every
     local parameter FQN must have one entry in ``compute_sharding_by_fqn``;
@@ -173,7 +128,7 @@ def _initialize_dist_muon(
             raise ValueError("params and param_names must be aligned")
         for param, fqn in zip(group_params, param_names, strict=True):
             if fqn not in compute_sharding_by_fqn:
-                raise ValueError(f"missing compute sharding for Muon parameter {fqn!r}")
+                raise ValueError(f"missing compute sharding for parameter {fqn!r}")
             compute_layout = compute_sharding_by_fqn[fqn]
             parameters_to_prepare.append((param, fqn, compute_layout))
 
@@ -196,7 +151,7 @@ def _initialize_dist_muon(
             global_compute_shape = compute_view.matrix_batch_shape(global_storage_shape)
         if len(global_compute_shape) not in (2, 3):
             raise ValueError(
-                f"Muon parameter {fqn!r} compute shape " f"{tuple(global_compute_shape)} must be 2D or batch-first 3D"
+                f"parameter {fqn!r} compute shape " f"{tuple(global_compute_shape)} must be 2D or batch-first 3D"
             )
         prepared_compute_layouts[fqn] = _PreparedParameterComputeLayout(
             compute_view_key=compute_view_key,
@@ -225,18 +180,22 @@ def _initialize_dist_muon(
     optimizer.register_load_state_dict_post_hook(_after_load_state_dict, prepend=True)
 
 
-class DistMuon(Optimizer):
-    """Muon optimizer constructed by ``build_dist_muon``.
+class DistComputeHeavyOptimizer(Optimizer):
+    """Optimizer whose update is computed on whole matrices (like Muon's orthogonalization), the parameters are
+    DTensors and FlexShard moves every matrix from its storage shards to the compute layout of the parameter (a whole
+    matrix on one owner rank, whole blocks of rows or whole matrices of a batch on every rank) and the update back.
 
-    Parameter groups, FQNs, storage layouts, compute layouts, and bucket plans
-    are frozen after resharding is applied. Every configured parameter must
-    have a layout-compatible DTensor gradient before each rank enters
-    ``step()``.
+    Parameter groups, FQNs, storage layouts, compute layouts, and bucket plans are frozen after resharding is applied.
+    Every configured parameter must have a layout-compatible DTensor gradient before each rank enters ``step()``.
 
-    Matrix-batch compute views use batched BF16 kernels. They implement the
-    same mathematical update as ``torch.optim.Muon`` running one matrix at a
-    time, but bitwise equality across the two kernel schedules is not part of
-    the contract.
+    Subclasses implement the math, called on every parameter of a bucket:
+        - ``_prepare_local``: on the storage shards, writes the input of the computation
+        - ``_compute_update``: on the compute layout, computes the update in place
+        - ``_apply_update``: on the storage shards, applies the update to the parameter
+        - ``_estimate_compute_cost``: the cost of the computation of a matrix, balances the owner ranks
+        - ``_group_signature``: the hyperparameters of a group, checked to be the same on every rank
+    and optionally ``_validate_groups`` (the hyperparameters, call super), ``_validate_state`` and
+    ``_initialize_state`` (the optimizer state).
     """
 
     _prepared_compute_layouts: dict[str, _PreparedParameterComputeLayout]
@@ -247,34 +206,17 @@ class DistMuon(Optimizer):
     def __init__(
         self,
         params: Iterable[dict[str, Any]],
+        defaults: dict[str, Any],
         *,
         compute_sharding_by_fqn: Mapping[str, ComputeLayout],
         bucket_configs: Sequence[BucketConfig],
-        lr: float = 1e-3,
-        weight_decay: float = 0.1,
-        momentum: float = 0.95,
-        nesterov: bool = True,
-        ns_coefficients: tuple[float, float, float] = (3.4445, -4.7750, 2.0315),
-        eps: float = 1e-7,
-        ns_steps: int = 5,
-        adjust_lr_fn: str | None = None,
     ) -> None:
-        defaults = {
-            "lr": lr,
-            "weight_decay": weight_decay,
-            "momentum": momentum,
-            "nesterov": nesterov,
-            "ns_coefficients": ns_coefficients,
-            "eps": eps,
-            "ns_steps": ns_steps,
-            "adjust_lr_fn": adjust_lr_fn,
-        }
         self._first_step_validated = False
         self._param_groups_frozen = False
         super().__init__(params, defaults)
         self._validate_groups()
         self._param_groups_frozen = True
-        _initialize_dist_muon(
+        _initialize_dist_compute_heavy_optimizer(
             self,
             compute_sharding_by_fqn=compute_sharding_by_fqn,
             bucket_configs=bucket_configs,
@@ -293,35 +235,24 @@ class DistMuon(Optimizer):
 
     def add_param_group(self, param_group: dict[str, Any]) -> None:
         if self._param_groups_frozen:
-            raise RuntimeError("DistMuon parameter groups are frozen")
+            raise RuntimeError("DistComputeHeavyOptimizer parameter groups are frozen")
         super().add_param_group(param_group)
 
     def _validate_groups(self) -> None:
         for group_index, group in enumerate(self.param_groups):
-            ns_steps = group["ns_steps"]
-            coefficients = group["ns_coefficients"]
-            if (
-                group.get("fused")
-                or group.get("foreach")
-                or any(not 0 <= group[name] for name in ("lr", "weight_decay", "momentum", "eps"))
-                or not isinstance(ns_steps, int)
-                or not 0 <= ns_steps < 100
-                or len(coefficients) != 3
-                or not all(isinstance(value, (int, float)) for value in coefficients)
-                or group["adjust_lr_fn"] not in (None, "original", "match_rms_adamw", "spectral_unclamped")
-            ):
-                raise ValueError(f"unsupported DistMuon group {group_index}")
+            if group.get("fused") or group.get("foreach"):
+                raise ValueError(f"unsupported DistComputeHeavyOptimizer group {group_index}")
 
     def _validate_parameter_storage(self) -> torch.device:
         local_devices = set()
         for group in self.param_groups:
             for param in group["params"]:
                 if not isinstance(param, DTensor):
-                    raise TypeError("DistMuon requires DTensor parameters")
+                    raise TypeError("DistComputeHeavyOptimizer requires DTensor parameters")
                 local_device = param.to_local().device
                 local_devices.add(local_device)
         if len(local_devices) != 1:
-            raise ValueError("DistMuon requires one device per process")
+            raise ValueError("DistComputeHeavyOptimizer requires one device per process")
         return local_devices.pop()
 
     def _build_parameter_compute_layouts(
@@ -335,7 +266,7 @@ class DistMuon(Optimizer):
             names = group["param_names"]
             for fqn, param in zip(names, params, strict=True):
                 if fqn in seen_names or id(param) in seen_params:
-                    raise ValueError(f"duplicate Muon parameter {fqn!r}")
+                    raise ValueError(f"duplicate parameter {fqn!r}")
                 seen_names.add(fqn)
                 seen_params.add(id(param))
                 parameters.append((group_index, fqn, param))
@@ -374,7 +305,6 @@ class DistMuon(Optimizer):
         self,
         compute_layouts: Sequence[_ParameterComputeLayout],
     ) -> None:
-        ns_steps_by_group = tuple(group["ns_steps"] for group in self.param_groups)
         result = _build_bucket_plans(
             compute_layouts,
             self._specs,
@@ -382,8 +312,8 @@ class DistMuon(Optimizer):
             get_storage_dtensor=lambda item: item.param,
             requires_redistribution=lambda item: (not item.storage_is_compute_ready),
             resolve_redistribution_plans=partial(
-                _resolve_muon_redistribution_plans,
-                ns_steps_by_group=ns_steps_by_group,
+                _resolve_redistribution_plans,
+                estimate_compute_cost=self._estimate_compute_cost,
             ),
         )
         self._bucket_plans = result.plans
@@ -416,20 +346,8 @@ class DistMuon(Optimizer):
         return self.param_groups[compute_layout.group_index]
 
     def _group_signature(self, compute_layout: _ParameterComputeLayout) -> tuple[Any, ...]:
-        group = self._group(compute_layout)
-        return tuple(
-            group[key]
-            for key in (
-                "lr",
-                "weight_decay",
-                "momentum",
-                "nesterov",
-                "ns_coefficients",
-                "eps",
-                "ns_steps",
-                "adjust_lr_fn",
-            )
-        )
+        """the hyperparameters of the group of a parameter, the plans of every rank are checked to have the same"""
+        raise NotImplementedError
 
     def _preflight_step(self) -> None:
         """Fail the local worker before bucket communication on invalid input.
@@ -461,25 +379,28 @@ class DistMuon(Optimizer):
 
         if missing_gradients:
             raise RuntimeError(
-                "DistMuon requires every configured gradient before " f"step(); missing gradients: {missing_gradients}"
+                "DistComputeHeavyOptimizer requires every configured gradient before "
+                f"step(); missing gradients: {missing_gradients}"
             )
         if changed_parameter_storage_fqn is not None:
             raise RuntimeError(
-                f"parameter local storage changed for " f"{changed_parameter_storage_fqn!r}; " "rebuild DistMuon"
+                f"parameter local storage changed for "
+                f"{changed_parameter_storage_fqn!r}; "
+                "rebuild DistComputeHeavyOptimizer"
             )
         if changed_gradient_storage_fqn is not None:
             raise RuntimeError(f"gradient storage layout changed for {changed_gradient_storage_fqn!r}")
 
         if gradients is not None:
             for compute_layout, _grad in gradients:
-                self._validate_momentum(compute_layout)
+                self._validate_state(compute_layout)
 
         # State creation happens only after every gradient and existing state
         # tensor has passed validation, so a deterministic input error cannot
         # partially update an earlier bucket.
         if gradients is not None:
             for compute_layout, grad in gradients:
-                self._momentum(compute_layout, grad)
+                self._initialize_state(compute_layout, grad)
             self._first_step_validated = True
 
     @staticmethod
@@ -490,72 +411,28 @@ class DistMuon(Optimizer):
         )
         return mesh_matches and (_storage_layout_signature(tensor) == compute_layout.storage_layout_signature)
 
-    def _validate_momentum(self, compute_layout: _ParameterComputeLayout) -> None:
-        momentum = self.state.get(compute_layout.param, {}).get("momentum_buffer")
-        if momentum is None:
-            return
-        if not isinstance(momentum, DTensor) or not self._has_storage_layout(momentum, compute_layout):
-            raise RuntimeError(f"momentum storage layout changed for {compute_layout.fqn!r}")
+    def _validate_state(self, compute_layout: _ParameterComputeLayout) -> None:
+        """checks the optimizer state of a parameter before its first step"""
 
-    def _momentum(self, compute_layout: _ParameterComputeLayout, grad: DTensor) -> DTensor:
-        state = self.state[compute_layout.param]
-        if "momentum_buffer" not in state:
-            state["momentum_buffer"] = torch.zeros_like(grad, memory_format=torch.preserve_format)
-        return state["momentum_buffer"]
+    def _initialize_state(self, compute_layout: _ParameterComputeLayout, grad: DTensor) -> None:
+        """creates the optimizer state of a parameter at its first step (after every state is validated)"""
 
-    def _local_gradient_and_momentum(
-        self, compute_layout: _ParameterComputeLayout
-    ) -> tuple[Tensor, Tensor, DTensor, dict[str, Any]]:
-        grad = cast(DTensor, compute_layout.param.grad)
-        momentum_state = cast(
-            DTensor,
-            self.state[compute_layout.param]["momentum_buffer"],
-        )
-        local_reference = compute_layout.param.to_local()
-        if compute_layout.storage_is_compute_ready:
-            local_reference = local_reference.detach()
-        local_grad = grad.to_local().view_as(local_reference)
-        local_momentum = momentum_state.to_local().view_as(local_reference)
-        group = self._group(compute_layout)
-        return local_grad, local_momentum, momentum_state, group
+    def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
+        """cost of the computation of a whole matrix (``Owned``), the owner ranks are balanced by it"""
+        raise NotImplementedError
 
     def _prepare_local(self, compute_layout: _ParameterComputeLayout, out: Tensor) -> None:
-        grad, momentum, momentum_state, group = self._local_gradient_and_momentum(compute_layout)
-        _prepare_muon_input(
-            grad,
-            momentum,
-            momentum=group["momentum"],
-            nesterov=group["nesterov"],
-            out=out,
-        )
-        torch.autograd.graph.increment_version(momentum_state)
+        """on the storage shards of the parameter, writes the input of the computation to out"""
+        raise NotImplementedError
 
     def _compute_update(self, compute_layout: _ParameterComputeLayout, compute: Tensor) -> None:
-        group = self._group(compute_layout)
-        if compute_layout.compute_view is not None:
-            compute = compute_layout.compute_view.view_as_matrix_batch(compute)
-        _compute_muon_direction(
-            compute,
-            ns_coefficients=group["ns_coefficients"],
-            ns_steps=group["ns_steps"],
-            eps=group["eps"],
-            out=compute,
-        )
+        """on the compute layout (whole matrices, blocks of rows or matrices of a batch), computes the update in
+        place"""
+        raise NotImplementedError
 
     def _apply_update(self, compute_layout: _ParameterComputeLayout, direction: Tensor) -> None:
-        group = self._group(compute_layout)
-        local_param = compute_layout.param.to_local()
-        if compute_layout.storage_is_compute_ready:
-            local_param = local_param.detach()
-        _apply_muon_update(
-            local_param,
-            direction,
-            lr=group["lr"],
-            weight_decay=group["weight_decay"],
-            adjust_lr_fn=group["adjust_lr_fn"],
-            compute_matrix_shape=compute_layout.global_compute_shape,
-        )
-        torch.autograd.graph.increment_version(compute_layout.param)
+        """on the storage shards of the parameter, applies the update"""
+        raise NotImplementedError
 
     @staticmethod
     def _local_tensor_spec(
@@ -580,7 +457,7 @@ class _MatrixBatchView:
     ) -> _MatrixBatchView:
         if len(storage_shape) != 2 or storage_shape[0] == 0 or storage_shape[0] % matrix_rows:
             raise ValueError(
-                f"storage shape {tuple(storage_shape)} cannot be partitioned " f"into {matrix_rows}-row Muon matrices"
+                f"storage shape {tuple(storage_shape)} cannot be partitioned " f"into {matrix_rows}-row matrices"
             )
         return cls(
             matrix_rows=matrix_rows,
@@ -622,11 +499,11 @@ def _validate_matrix_batch_storage_placements(
             continue
         if type(placement) is not Shard:
             raise ValueError(
-                f"Muon parameter {fqn!r} with matrix-batch storage " "requires exact Shard or Replicate placements"
+                f"parameter {fqn!r} with matrix-batch storage " "requires exact Shard or Replicate placements"
             )
         if placement.dim % param.ndim != 0:
             raise ValueError(
-                f"Muon parameter {fqn!r} with matrix-batch storage " "requires shards along tensor dimension 0"
+                f"parameter {fqn!r} with matrix-batch storage " "requires shards along tensor dimension 0"
             )
 
 
@@ -687,7 +564,7 @@ def _resolve_storage_to_compute_redistribution_requirement(
             )
             if type(source_sharding) is _UnsupportedStoragePlacement:
                 raise NotImplementedError(
-                    f"Muon parameter {fqn!r} has unsupported storage placement "
+                    f"parameter {fqn!r} has unsupported storage placement "
                     f"{source_sharding.type_name!r} "
                     f"({source_sharding.representation}) on mesh axis "
                     f"{mesh_axis_names[storage_mesh_axis]!r}"
@@ -707,7 +584,7 @@ def _resolve_storage_to_compute_redistribution_requirement(
         if len(active_block_shard_mesh_axes) > 1:
             axis_names = [mesh_axis_names[axis] for axis in active_block_shard_mesh_axes]
             raise NotImplementedError(
-                f"Muon parameter {fqn!r} requests matrix-batch compute on "
+                f"parameter {fqn!r} requests matrix-batch compute on "
                 f"multiple active mesh axes {axis_names}; only one active "
                 "BlockShard axis is supported"
             )
@@ -727,12 +604,12 @@ def _resolve_storage_to_compute_redistribution_requirement(
         if nonreplicated_other_mesh_axes:
             if redistribution_storage_mesh_axis is None:
                 raise NotImplementedError(
-                    f"Muon parameter {fqn!r} matrix-batch compute requires an "
+                    f"parameter {fqn!r} matrix-batch compute requires an "
                     "active BlockShard target for every non-replicated storage "
                     f"mesh axis; non-replicated axes: {nonreplicated_other_mesh_axes}"
                 )
             raise NotImplementedError(
-                f"Muon parameter {fqn!r} matrix-batch compute along mesh "
+                f"parameter {fqn!r} matrix-batch compute along mesh "
                 f"axis {mesh_axis_names[redistribution_storage_mesh_axis]!r} "
                 "requires every other storage mesh axis to be replicated; "
                 f"non-replicated axes: {nonreplicated_other_mesh_axes}"
@@ -843,12 +720,12 @@ class _ResolvedStorageToComputeTransition:
     redistribution_storage_mesh_axis: int | None = None
 
 
-def _resolve_muon_redistribution_plans(
+def _resolve_redistribution_plans(
     contexts: tuple[_BucketPlanningContext[_ParameterComputeLayout], ...],
     *,
-    ns_steps_by_group: Sequence[int],
+    estimate_compute_cost: Callable[[_ParameterComputeLayout], int],
 ) -> tuple[tuple[_RedistributionPlan | None, ...], ...]:
-    """Resolve Muon compute shardings directly into transport plans."""
+    """Resolve compute shardings directly into transport plans."""
     cumulative_loads_by_participants: dict[tuple[int, ...], tuple[int, ...]] = {}
     specs_by_bucket = []
     unique_specs = {}
@@ -862,7 +739,7 @@ def _resolve_muon_redistribution_plans(
             context.items,
             participants=participants,
             cumulative_loads=initial_loads,
-            ns_steps_by_group=ns_steps_by_group,
+            estimate_compute_cost=estimate_compute_cost,
         )
         cumulative_loads_by_participants[participants] = cumulative_loads
         bucket_specs = []
@@ -894,7 +771,7 @@ def _assign_balanced_owner_ranks(
     *,
     participants: tuple[int, ...],
     cumulative_loads: Sequence[int],
-    ns_steps_by_group: Sequence[int],
+    estimate_compute_cost: Callable[[_ParameterComputeLayout], int],
 ) -> tuple[tuple[int | None, ...], tuple[int, ...]]:
     """Balance temporary compute ownership within and across ordered buckets."""
     assignments: list[int | None] = [None] * len(compute_layouts)
@@ -904,10 +781,7 @@ def _assign_balanced_owner_ranks(
     candidate_partitions, updated_cumulative_loads = _balance_loads_across_partitions(
         tuple(
             (
-                _estimate_muon_compute_cost(
-                    layout.global_compute_shape,
-                    ns_steps_by_group[layout.group_index],
-                ),
+                estimate_compute_cost(layout),
                 layout.param.numel() * layout.param.element_size(),
                 layout.fqn,
             )
@@ -922,16 +796,6 @@ def _assign_balanced_owner_ranks(
     ):
         assignments[index] = participants[partition]
     return tuple(assignments), updated_cumulative_loads
-
-
-def _estimate_muon_compute_cost(
-    matrix_shape: torch.Size,
-    ns_steps: int,
-) -> int:
-    rows, columns = matrix_shape
-    short_dim, long_dim = sorted((rows, columns))
-    # Each NS step has two s^2 * l matmuls and one s^3 matmul.
-    return ns_steps * short_dim * short_dim * (2 * long_dim + short_dim)
 
 
 def _balance_loads_across_partitions(
@@ -1203,9 +1067,9 @@ def _validate_shard_order_compute_targets(
     target_sharding_by_storage_mesh_axis: Mapping[int, _AxisComputeSharding],
     owned_storage_mesh_axes: Sequence[int],
 ) -> None:
-    """Reject declared shard orders that DistMuon cannot lower to a transport plan.
+    """Reject declared shard orders that DistComputeHeavyOptimizer cannot lower to a transport plan.
 
-    DistMuon supports reordering a mesh axis behind exactly one later mesh axis
+    DistComputeHeavyOptimizer supports reordering a mesh axis behind exactly one later mesh axis
     that shards the same tensor dimension, because that axis is the one whose
     storage ownership the redistribution preserves.
     """
@@ -1238,18 +1102,18 @@ def _validate_shard_order_compute_targets(
 
         if len(rightward_shard_axes) != 1:
             raise ValueError(
-                f"Muon parameter {fqn!r} orders mesh axis "
+                f"parameter {fqn!r} orders mesh axis "
                 f"{mesh_axis_names[storage_mesh_axis]!r} after another axis on "
-                f"tensor dimension {target_dim}; DistMuon requires exactly one "
+                f"tensor dimension {target_dim}; DistComputeHeavyOptimizer requires exactly one "
                 "later mesh axis to shard that dimension"
             )
         preserved_mesh_axis_size = param.device_mesh.size(rightward_shard_axes[0])
         if target_sharding.split_factor != preserved_mesh_axis_size:
             raise ValueError(
-                f"Muon parameter {fqn!r} must order mesh axis "
+                f"parameter {fqn!r} must order mesh axis "
                 f"{mesh_axis_names[storage_mesh_axis]!r} directly after "
                 f"{mesh_axis_names[rightward_shard_axes[0]]!r} on tensor "
-                f"dimension {target_dim}; DistMuon does not support ordering it "
+                f"dimension {target_dim}; DistComputeHeavyOptimizer does not support ordering it "
                 "after further mesh axes"
             )
 
@@ -1296,7 +1160,7 @@ def _resolve_storage_to_compute_transition(
 
     mesh_axis_names = param.device_mesh.mesh_dim_names
     if mesh_axis_names is None:
-        raise ValueError(f"Muon parameter {fqn!r} requires a storage mesh with named axes")
+        raise ValueError(f"parameter {fqn!r} requires a storage mesh with named axes")
     storage_axis_by_name = {
         axis_name: storage_mesh_axis for storage_mesh_axis, axis_name in enumerate(mesh_axis_names)
     }
@@ -1308,7 +1172,7 @@ def _resolve_storage_to_compute_transition(
     if not applicable_compute_shardings_by_storage_mesh_axis:
         declared_axes = sorted(compute_layout.shardings_by_mesh_axis)
         raise ValueError(
-            f"Muon compute layout for parameter {fqn!r} declares no axis in "
+            f"compute layout for parameter {fqn!r} declares no axis in "
             f"storage mesh {list(mesh_axis_names)}; declared axes: {declared_axes}"
         )
     applicable_compute_shardings_by_storage_mesh_axis = _lower_shard_order_to_strided_shards(
@@ -1326,7 +1190,7 @@ def _resolve_storage_to_compute_transition(
 
     if compute_view is not None:
         if applicable_owned_storage_mesh_axes:
-            raise ValueError(f"Muon owned compute for parameter {fqn!r} requires a 2D matrix")
+            raise ValueError(f"owned compute for parameter {fqn!r} requires a 2D matrix")
         shard_axes = [
             mesh_axis_names[storage_mesh_axis]
             for storage_mesh_axis, sharding in (applicable_compute_shardings_by_storage_mesh_axis.items())
@@ -1334,7 +1198,7 @@ def _resolve_storage_to_compute_transition(
         ]
         if shard_axes:
             raise ValueError(
-                f"Muon parameter {fqn!r} with matrix-batch compute requires "
+                f"parameter {fqn!r} with matrix-batch compute requires "
                 f"BlockShard instead of Shard on mesh axes {shard_axes}"
             )
 
@@ -1345,7 +1209,7 @@ def _resolve_storage_to_compute_transition(
     ]
     if replicated_axes:
         raise NotImplementedError(
-            f"Muon parameter {fqn!r} requests explicit replicated compute on "
+            f"parameter {fqn!r} requests explicit replicated compute on "
             f"mesh axes {replicated_axes}; replicated compute is not implemented"
         )
 
@@ -1393,7 +1257,7 @@ def _resolve_storage_to_compute_transition(
     if len(transport_mesh_axes) > 1:
         axis_names = [mesh_axis_names[axis] for axis in transport_mesh_axes]
         raise NotImplementedError(
-            f"Muon parameter {fqn!r} requires compute redistribution or "
+            f"parameter {fqn!r} requires compute redistribution or "
             f"owned compute on multiple mesh axes {axis_names}; multi-axis "
             "transport is not implemented"
         )
@@ -1406,7 +1270,7 @@ def _resolve_storage_to_compute_transition(
             if storage_mesh_axis == redistribution_storage_mesh_axis:
                 if type(placement) not in (Replicate, Shard):
                     raise NotImplementedError(
-                        f"Muon parameter {fqn!r} cannot redistribute "
+                        f"parameter {fqn!r} cannot redistribute "
                         f"{type(placement).__name__} storage on mesh axis "
                         f"{redistribution_axis_name!r}"
                     )
@@ -1454,14 +1318,14 @@ def _resolve_storage_to_compute_transition(
                     ):
                         preserved_axis_name = mesh_axis_names[storage_mesh_axis]
                         raise ValueError(
-                            f"Muon parameter {fqn!r} must declare "
+                            f"parameter {fqn!r} must declare "
                             "shard_order_by_tensor_dim={0: "
                             f"({preserved_axis_name!r}, "
                             f"{redistribution_axis_name!r})}} when preserving "
                             f"Shard(0) on mesh axis {preserved_axis_name!r}"
                         )
                     raise NotImplementedError(
-                        f"Muon parameter {fqn!r} cannot redistribute storage on "
+                        f"parameter {fqn!r} cannot redistribute storage on "
                         f"mesh axis {redistribution_axis_name!r} from "
                         f"Shard({storage_dim}) to "
                         f"{redistribution_compute_sharding!r} while "
@@ -1470,7 +1334,7 @@ def _resolve_storage_to_compute_transition(
                         "redistribution is not implemented"
                     )
                 raise NotImplementedError(
-                    f"Muon parameter {fqn!r} cannot redistribute mesh axis "
+                    f"parameter {fqn!r} cannot redistribute mesh axis "
                     f"{redistribution_axis_name!r} while storage mesh axis "
                     f"{mesh_axis_names[storage_mesh_axis]!r} has non-replicated "
                     f"placement {placement}; this implementation requires every "
@@ -1488,8 +1352,8 @@ def _resolve_storage_to_compute_transition(
         and not uses_supported_orthogonal_shard_redistribution
     ):
         raise ValueError(
-            f"Muon parameter {fqn!r} has an unsupported shard order on mesh "
-            f"axes {reordered_axis_names}; DistMuon currently reorders a mesh "
+            f"parameter {fqn!r} has an unsupported shard order on mesh "
+            f"axes {reordered_axis_names}; DistComputeHeavyOptimizer currently reorders a mesh "
             "axis only when a preceding redistribution axis preserves one "
             "rightward Shard axis on the same tensor dimension"
         )
@@ -1510,7 +1374,7 @@ def _resolve_storage_to_compute_transition(
             )
         if type(target_sharding) is _UnsupportedStoragePlacement:
             raise NotImplementedError(
-                f"Muon parameter {fqn!r} has unsupported compute placement "
+                f"parameter {fqn!r} has unsupported compute placement "
                 f"{target_sharding.type_name!r} "
                 f"({target_sharding.representation}) on mesh axis {axis_name!r}"
             )
@@ -1525,19 +1389,19 @@ def _resolve_storage_to_compute_transition(
     resolved_compute_layout_signature = tuple(resolved_target_signature)
     compute_shard_dims = [*resolved_shard_dims, *declared_shard_dims]
     if applicable_owned_storage_mesh_axes and (len(global_compute_shape) != 2 or param.ndim != 2):
-        raise ValueError(f"Muon owned compute for parameter {fqn!r} requires a 2D matrix")
+        raise ValueError(f"owned compute for parameter {fqn!r} requires a 2D matrix")
     if active_owned_storage_mesh_axes:
         compute_sharding: _ResolvedComputeSharding = Owned()
     elif compute_shard_dims:
         if compute_view is None and len(global_compute_shape) == 2:
             raise ValueError(
-                f"Muon parameter {fqn!r}: 2D Muon compute cannot use Shard; "
+                f"parameter {fqn!r}: 2D compute cannot use Shard; "
                 "use Owned() for one matrix or "
                 "BlockShard(dim=0, block_size=R) for row-concatenated matrices"
             )
         if len(global_compute_shape) != 3 or any(shard_dim != 0 for shard_dim in compute_shard_dims):
             raise ValueError(
-                f"Muon sharded compute for parameter {fqn!r} requires a 3D "
+                f"sharded compute for parameter {fqn!r} requires a 3D "
                 "batch-first tensor sharded only on tensor dimension 0"
             )
         compute_sharding = Shard(0)
@@ -1561,7 +1425,7 @@ def _resolve_storage_to_compute_transition(
         ):
             axis_name = mesh_axis_names[redistribution_storage_mesh_axis]
             raise NotImplementedError(
-                f"Muon parameter {fqn!r} cannot yet change tensor sharding "
+                f"parameter {fqn!r} cannot yet change tensor sharding "
                 f"from {source_sharding} to {target_sharding} on mesh axis "
                 f"{axis_name!r}"
             )
@@ -1646,132 +1510,19 @@ def _normalize_dim(dim: int, ndim: int) -> int:
     return normalized
 
 
-def _adjust_muon_learning_rate(
-    lr: float,
-    adjust_lr_fn: str | None,
-    compute_matrix_shape: torch.Size | tuple[int, ...],
-) -> float:
-    """Adjust Muon's learning rate for the matrix aspect ratio."""
-    rows, columns = compute_matrix_shape[-2:]
-    if adjust_lr_fn is None or adjust_lr_fn == "original":
-        ratio = math.sqrt(max(1.0, rows / columns))
-    elif adjust_lr_fn == "match_rms_adamw":
-        ratio = 0.2 * math.sqrt(max(rows, columns))
-    elif adjust_lr_fn == "spectral_unclamped":
-        ratio = math.sqrt(rows / columns)
-    else:
-        raise ValueError(f"unsupported adjust_lr_fn {adjust_lr_fn!r}")
-    return lr * ratio
-
-
-def _prepare_muon_input(
-    gradient: Tensor,
-    momentum_buffer: Tensor,
-    *,
-    momentum: float,
-    nesterov: bool,
-    out: Tensor,
-) -> Tensor:
-    """Update momentum and prepare the Tensor passed to Muon computation."""
-    momentum_buffer.lerp_(gradient, 1 - momentum)
-    if nesterov:
-        torch.lerp(
-            gradient,
-            momentum_buffer,
-            momentum,
-            out=out,
-        )
-    else:
-        out.copy_(momentum_buffer)
-    return out
-
-
-def _compute_muon_direction(
-    prepared: Tensor,
-    *,
-    ns_coefficients: tuple[float, float, float],
-    ns_steps: int,
-    eps: float,
-    out: Tensor,
-) -> Tensor:
-    """Compute Muon's approximate orthogonal update direction."""
-    direction = _zeropower_via_newtonschulz(
-        prepared,
-        ns_coefficients=ns_coefficients,
-        ns_steps=ns_steps,
-        eps=eps,
-    )
-    out.copy_(direction)
-    return out
-
-
-def _apply_muon_update(
-    parameter: Tensor,
-    direction: Tensor,
-    *,
-    lr: float,
-    weight_decay: float,
-    adjust_lr_fn: str | None,
-    compute_matrix_shape: torch.Size | tuple[int, ...],
-) -> Tensor:
-    """Apply decoupled weight decay and a computed Muon direction."""
-    adjusted_lr = _adjust_muon_learning_rate(
-        lr,
-        adjust_lr_fn,
-        compute_matrix_shape,
-    )
-    parameter.mul_(1 - lr * weight_decay)
-    parameter.add_(direction, alpha=-adjusted_lr)
-    return parameter
-
-
-def _zeropower_via_newtonschulz(
-    update: Tensor,
-    *,
-    ns_coefficients: tuple[float, float, float],
-    ns_steps: int,
-    eps: float,
-) -> Tensor:
-    """Compute Muon's approximate polar factor without optimizer state."""
-    a, b, c = ns_coefficients
-    result = update.to(dtype=torch.bfloat16, copy=True)
-    transposed = result.shape[-2] > result.shape[-1]
-    if transposed:
-        result = result.transpose(-2, -1)
-    result.div_(result.norm(dim=(-2, -1), keepdim=True).clamp_min(eps))
-
-    if result.ndim == 2:
-        for _ in range(ns_steps):
-            gram = result @ result.T
-            gram_update = torch.addmm(gram, gram, gram, beta=b, alpha=c)
-            result = torch.addmm(result, gram_update, result, beta=a)
-    else:
-        original_shape = result.shape
-        matrices = result.reshape(-1, *original_shape[-2:])
-        # Batched kernels and independent matrix calls can use different BF16
-        # reduction orders.
-        for _ in range(ns_steps):
-            gram = matrices @ matrices.transpose(-2, -1)
-            gram_update = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
-            matrices = torch.baddbmm(matrices, gram_update, matrices, beta=a)
-        result = matrices.reshape(original_shape)
-
-    return result.transpose(-2, -1) if transposed else result
-
-
 def _after_load_state_dict(optimizer: Optimizer) -> None:
-    muon = cast(DistMuon, optimizer)
-    # Optimizer.load_state_dict restores group values such as ns_steps after
+    optimizer = cast(DistComputeHeavyOptimizer, optimizer)
+    # Optimizer.load_state_dict restores group values (like Muon's ns_steps) after
     # construction, and those values affect compute planning and buffer sizes.
-    muon._validate_groups()
-    muon._initialize_plan(muon._parameter_compute_layouts)
-    muon._validate_plan_across_ranks()
-    muon._redistribution_runtime.reserve_buffers(
-        muon._bucket_plans,
-        local_tensor_spec=muon._local_tensor_spec,
+    optimizer._validate_groups()
+    optimizer._initialize_plan(optimizer._parameter_compute_layouts)
+    optimizer._validate_plan_across_ranks()
+    optimizer._redistribution_runtime.reserve_buffers(
+        optimizer._bucket_plans,
+        local_tensor_spec=optimizer._local_tensor_spec,
     )
     # init_optim_state may have validated placeholder state before the load.
-    muon._first_step_validated = False
+    optimizer._first_step_validated = False
 
 
 def _local_storage_signature(tensor: Tensor) -> tuple[Any, ...]:

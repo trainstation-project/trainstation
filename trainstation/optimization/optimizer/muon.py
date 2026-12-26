@@ -1,14 +1,23 @@
 from __future__ import annotations
 
-from typing import Any, Iterable, Literal
+from typing import TYPE_CHECKING, Any, Iterable, Literal
 
 import torch
 from torch.distributed.tensor import DTensor, Shard
 
 from trainstation.config_utils import Buildable
-from trainstation.optimization.flex_shard import BlockShard, BucketConfig, ComputeLayout, Owned
-from trainstation.optimization.flex_shard.dist_muon import DistMuon
+from trainstation.optimization.flex_shard import (
+    BlockShard,
+    BucketConfig,
+    ComputeLayout,
+    DistComputeHeavyOptimizer,
+    Owned,
+)
 from trainstation.optimization.optimizer.base import Optimizer
+
+
+if TYPE_CHECKING:
+    from trainstation.optimization.flex_shard.dist_compute_heavy_optimizer import _ParameterComputeLayout
 
 
 # the data parallel axis the parameters are sharded on (the mesh of `ProcessGroupManager`), the optimizer's compute
@@ -114,16 +123,18 @@ class Muon(DistMuon, Buildable):
 
         super().__init__(
             params,
+            defaults=dict(
+                lr=config.lr,
+                weight_decay=config.weight_decay,
+                momentum=config.momentum,
+                nesterov=config.nesterov,
+                ns_coefficients=config.ns_coefficients,
+                eps=config.eps,
+                ns_steps=config.ns_steps,
+                adjust_lr_fn=config.adjust_lr_fn,
+            ),
             compute_sharding_by_fqn=compute_sharding_by_fqn,
             bucket_configs=bucket_configs,
-            lr=config.lr,
-            weight_decay=config.weight_decay,
-            momentum=config.momentum,
-            nesterov=config.nesterov,
-            ns_coefficients=config.ns_coefficients,
-            eps=config.eps,
-            ns_steps=config.ns_steps,
-            adjust_lr_fn=config.adjust_lr_fn,
         )
 
         self.reset_parameters()

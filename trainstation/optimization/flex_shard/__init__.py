@@ -6,12 +6,12 @@
 
 """Flexible storage-to-compute redistribution APIs."""
 
-from trainstation.optimization.flex_shard.dist_muon import build_dist_muon
+from trainstation.optimization.flex_shard.dist_compute_heavy_optimizer import DistComputeHeavyOptimizer
 from trainstation.optimization.flex_shard.optimizer_reshard import BlockShard, BucketConfig, ComputeLayout, Owned
 
 
 __all__ = [
-    "build_dist_muon",
+    "DistComputeHeavyOptimizer",
     "BlockShard",
     "BucketConfig",
     "ComputeLayout",

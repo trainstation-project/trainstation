@@ -1,13 +1,19 @@
 # FlexShard
 
-Vendored from TorchTitan's `torchtitan/distributed/flex_shard` (commit `9c519e68`), with absolute imports. The one
-change: DistMuon accepts several parameter groups (the groups already carry their own hyperparameters through
-`group_index`, μP param groups need a learning rate per group).
+Vendored from TorchTitan's `torchtitan/distributed/flex_shard` (commit `9c519e68`), with absolute imports. The
+changes:
+- TorchTitan's `DistMuon` is `DistComputeHeavyOptimizer` (`dist_compute_heavy_optimizer.py`), the redistribution
+  without the math: the subclasses implement `_prepare_local`, `_compute_update`, `_apply_update` and
+  `_estimate_compute_cost` and `_group_signature` (and the validation of the hyperparameters and the optimizer
+  state). Muon's math, hyperparameters and state are in `trainstation/optimization/optimizer/muon.py` and
+  `build_dist_muon` is dropped
+- it accepts several parameter groups (the groups already carry their own hyperparameters through `group_index`, μP
+  param groups need a learning rate per group)
 
 FlexShard provides PyTorch-native building blocks for running optimizer compute
 with layouts that differ from persistent DTensor parameter storage layouts. It
 plans packed storage-to-compute redistribution and overlaps communication with
-optimizer work. DistMuon is its initial consumer.
+optimizer work. Muon is its initial consumer.
 
 ## Public API
 
@@ -23,17 +29,17 @@ The public API is exported from `trainstation.optimization.flex_shard`:
   selected rank for the compute phase.
 - `BucketConfig` groups and orders parameters by fully qualified name for
   packed redistribution and communication-compute overlap.
-- `build_dist_muon` consumes optimizer-agnostic per-parameter `ComputeLayout`
-  values in `compute_sharding_by_fqn`. DistMuon's `BlockShard` path accepts
+- `DistComputeHeavyOptimizer` consumes optimizer-agnostic per-parameter `ComputeLayout`
+  values in `compute_sharding_by_fqn`. Its `BlockShard` path accepts
   only a 2D parameter `[M * R, C]` with contiguous local DTensor storage. The
   placement must target tensor dimension 0 with `block_size=R`; the leading
   dimension must be nonzero and divisible by `R`. Each consecutive `R` rows
   forms one independent `[R, C]` matrix. FlexShard routes the flat 2D compute
-  tensor, and DistMuon applies a zero-copy local `[M_local, R, C]` view
-  immediately before Muon compute. A native batch-first 3D `[M, R, C]`
+  tensor, and the optimizer applies a zero-copy local `[M_local, R, C]` view
+  immediately before the compute. A native batch-first 3D `[M, R, C]`
   parameter uses `Shard(0)` to distribute complete matrices. A single 2D
   matrix without `BlockShard` uses whole-matrix compute such as `Owned`. The
-  builder validates named DTensor parameters and plans their storage-to-compute
+  optimizer validates named DTensor parameters and plans their storage-to-compute
   transitions.
 
 Storage placements describe persistent ownership only; they do not define
