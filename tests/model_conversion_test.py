@@ -60,7 +60,8 @@ def _config(
             "down_projection": {"in_features": _INTERMEDIATE_SIZE, "out_features": _HIDDEN_SIZE, "bias": bias},
             "activation": {"type": "GLU", "activation": {"type": "SiLU"}},
         },
-        "m_residual": m_residual,
+        "sequence_mixer_residual_connection": {"multiplier": m_residual},
+        "mlp_residual_connection": {"multiplier": m_residual},
     }
     embedding = {"num_embeddings": _VOCAB_SIZE, "embedding_dim": _HIDDEN_SIZE}
 
@@ -128,6 +129,21 @@ def test_llama_round_trip(tmp_path, bias: bool, tied: bool) -> None:
 def test_granite_round_trip(tmp_path, attention_multiplier: float | None) -> None:
     config = _config(attention_multiplier=attention_multiplier, m_emb=2, m_residual=0.5, m_width=4)
     _check_round_trip(tmp_path, config, "granite", transformers.GraniteForCausalLM)
+
+
+def test_granite_round_trip_of_the_depth_residual_multiplier(tmp_path) -> None:
+    # 1 / sqrt(2 * num_layers) is exported as granite's residual multiplier (0.5 for the 2 blocks)
+    config = _config()
+    residual = {"multiplier_method": "1 / sqrt(2 * num_layers)"}
+    block = {
+        **config["blocks"][0],
+        "sequence_mixer_residual_connection": residual,
+        "mlp_residual_connection": residual,
+    }
+    config["blocks"] = [block] * _NUM_LAYERS
+
+    _check_round_trip(tmp_path, config, "granite", transformers.GraniteForCausalLM)
+    assert transformers.GraniteConfig.from_pretrained(f"{tmp_path}/hf").residual_multiplier == pytest.approx(0.5)
 
 
 def test_llama_export_rejects_the_multipliers(tmp_path) -> None:
