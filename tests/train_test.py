@@ -198,7 +198,9 @@ def test_example_config_trains(tmp_path) -> None:
     config["dataset"] = toy_config["dataset"]
     config["model_args"]["pretrained_config"] = toy_config["model_args"]["pretrained_config"]
     config["training_parameters"].update(toy_config["training_parameters"], eval_during_training=True)
-    config["optimizer_args"]["config"]["lr"] = toy_config["optimizer_args"]["config"]["lr"]
+    config["optimizer_args"] = load_yaml(os.path.join(REPO_ROOT, config["optimizer_args"]))
+    for optimizer_args in config["optimizer_args"]:
+        optimizer_args["config"]["lr"] = toy_config["optimizer_args"]["config"]["lr"]
     config["lr_scheduler_args"] = toy_config["lr_scheduler_args"]
     config["save_args"] = toy_config["save_args"]
 

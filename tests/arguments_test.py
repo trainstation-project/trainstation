@@ -3,6 +3,7 @@ import sys
 from copy import deepcopy
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from trainstation.arguments import (
@@ -71,6 +72,16 @@ def test_to_dict_roundtrip() -> None:
     assert config["lr_scheduler_args"]["type"] == "CosineScheduler"
     assert config["kernel_args"]["kernels"] == ["rmsnorm"]
     assert TrainingArgs(**config) == args
+
+
+def test_to_dict_is_safe_yaml() -> None:
+    # the config is saved with the checkpoints and loaded with yaml.safe_load when resuming, the tuples (like the
+    # betas of AdamW) are dumped as lists
+    args = TrainingArgs(**_training_config())
+    config = args.to_dict()
+
+    assert config["optimizer_args"][0]["config"]["betas"] == [0.9, 0.999]
+    assert TrainingArgs(**yaml.safe_load(yaml.dump(config))) == args
 
 
 @pytest.mark.parametrize(
