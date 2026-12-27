@@ -87,7 +87,7 @@ def test_batched_matrices_are_orthogonalized_independently(mesh: DeviceMesh) -> 
     (param,) = _parameters(mesh, W)
     references = [nn.Parameter(W[i].clone()) for i in range(3)]
 
-    optimizer = _muon([param])
+    optimizer = _muon([param], batched_tensors=True)
     torch_optimizer = torch.optim.Muon(references, lr=0.02)
 
     for _ in range(3):
@@ -139,7 +139,7 @@ def test_muon_leaves_the_gradients_unchanged(mesh: DeviceMesh) -> None:
 
 
 def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
-    with pytest.raises(AssertionError, match="2 or 3 dimensions"):
+    with pytest.raises(ValueError, match="Muon needs 2D parameters"):
         _muon(_parameters(mesh, torch.randn(4)))
 
     with pytest.raises(AssertionError, match="needs DTensor parameters"):
@@ -168,8 +168,20 @@ def test_head_dim_needs_2d_weights_with_whole_heads(mesh: DeviceMesh) -> None:
     with pytest.raises(AssertionError, match="divisible by head_dim"):
         _muon(_parameters(mesh, torch.randn(12, 8)), head_dim=5)
 
-    with pytest.raises(AssertionError, match="only 2D weights"):
+    with pytest.raises(ValueError, match="Muon needs 2D parameters"):
         _muon(_parameters(mesh, torch.randn(2, 12, 8)), head_dim=4)
+
+    with pytest.raises(ValidationError, match="can't be split in heads"):
+        Muon.Config(lr=0.02, head_dim=4, batched_tensors=True)
+
+
+def test_3d_parameters_need_batched_tensors(mesh: DeviceMesh) -> None:
+    # the first dimension of a 3D parameter is only a batch of matrices when it's marked with batched_tensors
+    with pytest.raises(ValueError, match="mark the batches of matrices"):
+        _muon(_parameters(mesh, torch.randn(3, 16, 8)))
+
+    with pytest.raises(ValueError, match="batched_tensors needs 3D parameters"):
+        _muon(_parameters(mesh, torch.randn(16, 8)), batched_tensors=True)
 
 
 def test_muon_state_round_trips_through_the_flat_state_dict(mesh: DeviceMesh) -> None:
@@ -326,7 +338,7 @@ def test_every_head_is_on_its_own_sphere(mesh: DeviceMesh, fp64_newton_schulz: N
 
 def test_every_expert_is_on_its_own_sphere(mesh: DeviceMesh, fp64_newton_schulz: None) -> None:
     torch.manual_seed(0)
-    _check_against_the_reference(mesh, torch.randn(3, 16, 8), lambda W: W, [(5, _COEFFICIENTS)])
+    _check_against_the_reference(mesh, torch.randn(3, 16, 8), lambda W: W, [(5, _COEFFICIENTS)], batched_tensors=True)
 
 
 @pytest.mark.parametrize(
@@ -339,7 +351,7 @@ def test_bf16_newton_schulz_keeps_every_sphere(
     torch.manual_seed(0)
     W = torch.randn(shape)
     (param,) = _parameters(mesh, W)
-    optimizer = _muon_hyperball([param], head_dim=head_dim)
+    optimizer = _muon_hyperball([param], head_dim=head_dim, batched_tensors=W.ndim == 3)
 
     for _ in range(5):
         _set_gradients([param], [torch.randn_like(W)], mesh)

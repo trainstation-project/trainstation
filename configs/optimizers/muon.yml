@@ -53,7 +53,18 @@
     lr: 0.01
     weight_decay: 0
     head_dim: 128
-# the other matrices of the blocks (the output projection of the attention, the MLPs and every expert of the MoEs)
+# the experts of the MoEs (num_experts, out_features, in_features), every expert is orthogonalized on its own
+- name: experts
+  module_matches:
+    - class_name: Experts
+      parameter_names:
+        - weight
+  config:
+    type: Muon
+    lr: 0.01
+    weight_decay: 0
+    batched_tensors: true
+# the other matrices of the blocks (the output projection of the attention and the MLPs)
 - name: muon
   patterns:
     - "*"

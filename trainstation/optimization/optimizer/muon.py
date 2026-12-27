@@ -30,7 +30,7 @@ _SHARDING_MESH_AXIS = "fsdp"
 
 
 def _get_compute_layouts_and_buckets(
-    params: list[DTensor], param_names: list[str], head_dim: int | None
+    params: list[DTensor], param_names: list[str], head_dim: int | None, batched_tensors: bool
 ) -> tuple[dict[str, ComputeLayout], list[BucketConfig]]:
     """compute layout of every parameter and the buckets (a transformer block's parameters of a layout, in model
     order), keyed by the names of the parameters"""
@@ -40,16 +40,23 @@ def _get_compute_layouts_and_buckets(
 
     for name, param in zip(param_names, params, strict=True):
         assert isinstance(param, DTensor), f"Muon needs DTensor parameters, {name} isn't one"
-        assert param.ndim in [2, 3], f"Muon needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
+
+        if batched_tensors:
+            if param.ndim != 3:
+                raise ValueError(f"batched_tensors needs 3D parameters ({name} has {param.ndim} dimensions)")
+        elif param.ndim != 2:
+            raise ValueError(
+                f"Muon needs 2D parameters ({name} has {param.ndim} dimensions), mark the batches of matrices (like "
+                "the experts of a MoE) with batched_tensors"
+            )
 
         if head_dim is not None:
-            assert param.ndim == 2, f"only 2D weights can be split in heads ({name} has {param.ndim} dimensions)"
             assert param.size(0) % head_dim == 0, f"the rows of {name} should be divisible by head_dim"
             layout = "heads"
             sharding = BlockShard(dim=0, block_size=head_dim)
-        elif param.ndim == 3:
-            # the experts, whole experts on every rank
-            layout = "experts"
+        elif batched_tensors:
+            # a batch of matrices (like the experts), whole matrices on every rank
+            layout = "batched"
             sharding = Shard(0)
         else:
             layout = "matrices"
@@ -171,14 +178,15 @@ def _check_storage_placements(param: Any) -> None:
 class Muon(DistComputeHeavyOptimizer, Buildable):
     """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
-    (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer of
-    `optimizer_args` (like Adam)
+    with `batched_tensors` (a batch of matrices on the first dimension like the experts of a MoE), the other
+    parameters are trained with another optimizer of `optimizer_args` (like Adam)
 
     the parameters are DTensors sharded on the data parallel `fsdp` axis, FlexShard moves every matrix to the rank
     that orthogonalizes it (the work is balanced across the ranks) and the update back to the shards, in buckets of a
     transformer block that overlap the communication of one bucket with the computation of another:
         - a matrix is orthogonalized whole by a single owner rank
-        - the experts (3D) are split on the expert dimension, every rank orthogonalizes whole experts
+        - with `batched_tensors` the batches (like the experts) are split on the first dimension, every rank
+          orthogonalizes whole matrices of the batch
         - with a `head_dim` the 2D weights (like the query, key and value projection of the attention) are split in
           blocks of `head_dim` rows (the heads), every rank orthogonalizes whole heads
 
@@ -213,6 +221,9 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         # number of rows of the blocks (the heads) the 2D weights are split in (like the head_dim of the query, key and
         # value projection of the attention), None keeps the matrices whole
         head_dim: int | None = None
+        # the parameters are batches of matrices on their first dimension (3D, like the experts of a MoE), every matrix
+        # of the batch is orthogonalized on its own, without it the parameters need to be 2D
+        batched_tensors: bool = False
         # Muon on the hyperball (lm-engine's MuonHyperball): every matrix (every head with a head_dim and every expert)
         # keeps the norm it had at the start, the weight decay and adjust_lr_fn aren't used
         hyperball: bool = False
@@ -225,10 +236,13 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             assert _are_valid_ns_steps_and_coefficients(
                 self.ns_steps_and_coefficients
             ), f"invalid ns_steps_and_coefficients ({self.ns_steps_and_coefficients})"
+            assert (
+                not self.batched_tensors or self.head_dim is None
+            ), "batched_tensors can't be split in heads (head_dim)"
 
     def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> Muon:
         compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(
-            params, param_names, config.head_dim
+            params, param_names, head_dim=config.head_dim, batched_tensors=config.batched_tensors
         )
 
         super().__init__(
@@ -252,6 +266,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             config.eps,
             config.adjust_lr_fn,
             config.head_dim,
+            config.batched_tensors,
             config.hyperball,
         )
 
@@ -372,8 +387,8 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         for param in self.params:
             _check_storage_placements(param)
 
-            if param.ndim == 3:
-                # an expert
+            if self.config.batched_tensors:
+                # a matrix of the batch (like an expert)
                 unit_size = 1
             elif head_dim is not None:
                 # a head
