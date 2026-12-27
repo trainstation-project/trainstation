@@ -4,11 +4,10 @@ import math
 from typing import Any
 
 from pydantic import PrivateAttr
-from torch.optim import Optimizer
-from torch.optim.lr_scheduler import LambdaLR
 
 from trainstation.config_utils import Buildable, BuildableArgs
 from trainstation.containers import _Container, _SteppableContainer
+from trainstation.optimization.optimizer.base import Optimizer
 
 
 def _linear(m: float, c: float, x: float) -> float:
@@ -27,8 +26,9 @@ def _exponential(a: float, b: float, t: float, x: float) -> float:
     return a * math.exp(-x / t) + b
 
 
-class LRScheduler(LambdaLR):
-    """the lr scheduler of an optimizer: a linear warmup, constant steps, then the decay of the schedule"""
+class LRScheduler:
+    """the lr scheduler of an optimizer: a linear warmup, constant steps, then the decay of the schedule, every step
+    sets the lr of the optimizer to base_lr * the factor of the schedule at the step (`_lr_lambda`)"""
 
     class Config(BuildableArgs):
         # warmup steps
@@ -42,8 +42,22 @@ class LRScheduler(LambdaLR):
         # inferred from the training parameters (`with_inferred`)
         _num_training_steps: int | None = PrivateAttr(None)
 
-    def __init__(self, config: Config, optimizer: Optimizer, last_epoch: int = -1) -> LRScheduler:
+    def __init__(
+        self, config: Config, optimizer: Optimizer, last_epoch: int = -1, base_lr: float | None = None
+    ) -> LRScheduler:
+        """
+        Args:
+            config (Config): the schedule
+            optimizer (Optimizer): the optimizer whose lr is set
+            last_epoch (int, optional): the last step (-1 to start the schedule). Defaults to -1.
+            base_lr (float | None, optional): the lr the factors of the schedule scale, None is the lr of the config of
+                the optimizer. Defaults to None.
+        """
+
         self.config = config
+        self.optimizer = optimizer
+        self.base_lr = optimizer.config.lr if base_lr is None else base_lr
+        self.last_epoch = last_epoch
 
         self.lr_warmup_boundary = config.num_warmup_steps
         self.lr_constant_boundary = self.lr_warmup_boundary + config.num_constant_steps
@@ -54,16 +68,26 @@ class LRScheduler(LambdaLR):
 
         self.lr_decay_factor = config.lr_decay_factor
 
-        super().__init__(optimizer, lr_lambda=self._lr_lambda, last_epoch=last_epoch)
+        self.step()
 
     def _lr_lambda(self, num_steps: int) -> float:
         raise NotImplementedError()
 
+    def step(self) -> None:
+        self.last_epoch += 1
+        self.optimizer.lr = self.base_lr * self._lr_lambda(self.last_epoch)
+
+    def get_last_lr(self) -> float:
+        return self.optimizer.lr
+
     def state_dict(self) -> dict:
-        # the scheduler is built from the config, only its step is saved
-        state_dict = super().state_dict()
-        state_dict.pop("config", None)
-        return state_dict
+        # the scheduler is built from the config, only its step and the lr it scales are saved
+        return {"last_epoch": self.last_epoch, "base_lr": self.base_lr}
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        self.last_epoch = state_dict["last_epoch"]
+        self.base_lr = state_dict["base_lr"]
+        self.optimizer.lr = self.base_lr * self._lr_lambda(self.last_epoch)
 
 
 class ConstantScheduler(LRScheduler, Buildable):
@@ -157,14 +181,11 @@ class PowerScheduler(LRScheduler, Buildable):
             super().model_post_init(__context)
             assert self.num_constant_steps == 0, "num_constant_steps should be 0 for power law scheduler"
 
-    def __init__(self, config: Config, optimizer: Optimizer, last_epoch: int = -1) -> PowerScheduler:
+    def __init__(
+        self, config: Config, optimizer: Optimizer, last_epoch: int = -1, base_lr: float | None = None
+    ) -> PowerScheduler:
         self.a = config.a
         self.b = config.b
-
-        self._optimizer_lr = optimizer.param_groups[0]["lr"]
-
-        # cache max linear warmup y-axis value and avoid computing every time
-        self._max_lr_during_warmup = min(1, _power(a=self.a / self._optimizer_lr, b=self.b, x=config.num_warmup_steps))
 
         # the last num_decay_steps of the training decay linearly from the power law to lr_decay_factor
         self.lr_power_decay_start = None
@@ -175,29 +196,29 @@ class PowerScheduler(LRScheduler, Buildable):
             ), f"invalid num_decay_steps ({config.num_decay_steps})"
             self.lr_power_decay_start = num_training_steps - config.num_decay_steps
             self.lr_power_decay_end = num_training_steps
-            self._lr_at_power_decay_start = self._power_factor(self.lr_power_decay_start)
 
-        super().__init__(config, optimizer=optimizer, last_epoch=last_epoch)
+        super().__init__(config, optimizer=optimizer, last_epoch=last_epoch, base_lr=base_lr)
 
     def _power_factor(self, num_steps: int) -> float:
         # a negative power of 0 is infinite, capped at the learning rate
         if num_steps == 0 and self.b < 0:
             return 1
 
-        return min(1, _power(a=self.a / self._optimizer_lr, b=self.b, x=num_steps))
+        return min(1, _power(a=self.a / self.base_lr, b=self.b, x=num_steps))
 
     def _lr_lambda(self, num_steps: int) -> float:
         if self.lr_warmup_boundary > 0 and num_steps <= self.lr_warmup_boundary:
-            return _linear(m=self._max_lr_during_warmup / self.lr_warmup_boundary, c=0, x=num_steps)
+            return _linear(m=self._power_factor(self.lr_warmup_boundary) / self.lr_warmup_boundary, c=0, x=num_steps)
 
         if self.lr_power_decay_start is not None and num_steps > self.lr_power_decay_start:
             if num_steps >= self.lr_power_decay_end:
                 return self.lr_decay_factor
 
+            lr_at_power_decay_start = self._power_factor(self.lr_power_decay_start)
             return _linear(
-                m=(self.lr_decay_factor - self._lr_at_power_decay_start)
+                m=(self.lr_decay_factor - lr_at_power_decay_start)
                 / (self.lr_power_decay_end - self.lr_power_decay_start),
-                c=self._lr_at_power_decay_start,
+                c=lr_at_power_decay_start,
                 x=num_steps - self.lr_power_decay_start,
             )
 
@@ -238,4 +259,4 @@ def get_scheduler_container(
 
 
 def get_learning_rate(lr_scheduler_container: LRSchedulerContainer) -> float:
-    return lr_scheduler_container[0].get_last_lr()[0]
+    return lr_scheduler_container[0].get_last_lr()

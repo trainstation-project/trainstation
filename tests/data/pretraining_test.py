@@ -36,7 +36,7 @@ def _training_args(tmp_path, num_documents: int = 100) -> TrainingArgs:
 
     args = TrainingArgs(
         model_args={"pretrained_config": {"model_type": "gpt_base"}},
-        optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
+        optimizer_args={"name": "normal", "patterns": ["*"], "config": {"type": "Adam", "lr": 1e-5}},
         dataset={
             "train_data_path": [prefix],
             "val_data_path": [{"dataset": [prefix]}],

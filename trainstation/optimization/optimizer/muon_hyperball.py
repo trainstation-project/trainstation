@@ -8,7 +8,7 @@ import torch.distributed as dist
 from torch.distributed.tensor import DTensor, Replicate, Shard
 from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
 
-from trainstation.optimization.optimizer.muonw import _SHARDING_MESH_AXIS, MuonW
+from trainstation.optimization.optimizer.muon import _SHARDING_MESH_AXIS, Muon
 
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ class _HyperballLayout:
     broadcast_shape: tuple[int, ...]
 
 
-class MuonHyperball(MuonW):
+class MuonHyperball(Muon):
     """Muon on the hyperball (lm-engine's MuonHyperball): every matrix keeps the norm it had at the start, the
     orthogonalized update is normalized, every step moves the matrix by lr * R along it and projects the matrix back
     on the sphere of radius R:
@@ -36,17 +36,16 @@ class MuonHyperball(MuonW):
         W <- W - lr * R * u
         W <- R * W / ||W||
 
-    every matrix is on its own sphere, the heads of the param groups with split heads and the experts of a MoE are
-    each on their own sphere (like they are orthogonalized), the weight decay and the scale of the lr with the shape of
-    the matrix (adjust_lr_fn) aren't used. Every parameter of the optimizer is on the hyperball, the other parameters
-    (the norms, the embedding, the LM head and the router) are trained with another optimizer (like AdamHyperball with
-    its `hyperball: false` groups) through the param groups of `optimizer_args`
+    every matrix is on its own sphere, with a `head_dim` the heads and the experts of a MoE are each on their own sphere
+    (like they are orthogonalized), the weight decay and the scale of the lr with the shape of the matrix
+    (adjust_lr_fn) aren't used. Every parameter of the optimizer is on the hyperball, the other parameters (the norms,
+    the embedding, the LM head and the router) are trained with another optimizer of `optimizer_args` (like Adam)
 
     the radii are reduced over the shards of the parameters, the norms of the updated matrices are reduced together
     (one all-reduce) after the matrices are updated
     """
 
-    class Config(MuonW.Config):
+    class Config(Muon.Config):
         # not used on the hyperball
         weight_decay: float = 0
 
@@ -60,7 +59,7 @@ class MuonHyperball(MuonW):
 
         # at least fp32
         norms = compute.norm(dim=(-2, -1), keepdim=True, dtype=torch.promote_types(compute.dtype, torch.float32))
-        compute.div_(norms.add_(self._group(compute_layout)["eps"]))
+        compute.div_(norms.add_(self.config.eps))
 
     def _apply_update(self, compute_layout: _ParameterComputeLayout, direction: torch.Tensor) -> None:
         """moves the shard of the parameter by lr * R along the normalized update (the projection on the sphere is after
@@ -70,9 +69,7 @@ class MuonHyperball(MuonW):
         if compute_layout.storage_is_compute_ready:
             param = param.detach()
 
-        param.addcmul_(
-            direction, self._get_local_radii(compute_layout.param), value=-self._group(compute_layout)["lr"]
-        )
+        param.addcmul_(direction, self._get_local_radii(compute_layout.param), value=-self.lr)
         torch.autograd.graph.increment_version(compute_layout.param)
 
     @torch.no_grad()
@@ -84,8 +81,7 @@ class MuonHyperball(MuonW):
 
         for layout, norm in zip(self._hyperball_layouts, norms):
             radius = self.state[layout.param]["radius"]
-            eps = self._hyperball_eps[layout.param]
-            scale = (radius / norm.add_(eps))[layout.local_unit_ids].view(layout.broadcast_shape)
+            scale = (radius / norm.add_(self.config.eps))[layout.local_unit_ids].view(layout.broadcast_shape)
 
             layout.param.to_local().mul_(scale.to(layout.param.dtype))
             torch.autograd.graph.increment_version(layout.param)
@@ -96,7 +92,6 @@ class MuonHyperball(MuonW):
 
         self._hyperball_layouts = self._get_hyperball_layouts()
         self._hyperball_layout_by_param = {layout.param: layout for layout in self._hyperball_layouts}
-        self._hyperball_eps = {param: group["eps"] for group in self.param_groups for param in group["params"]}
 
         # the norm every sphere keeps (the same on every rank)
         for layout, norm in zip(self._hyperball_layouts, self._get_norms()):
@@ -104,36 +99,34 @@ class MuonHyperball(MuonW):
 
     def _get_hyperball_layouts(self) -> list[_HyperballLayout]:
         layouts = []
+        head_dim = self.config.head_dim
 
-        for group in self.param_groups:
-            head_dim = group.get("head_dim", self.config.head_dim)
+        for param in self.params:
+            _check_storage_placements(param)
 
-            for param in group["params"]:
-                _check_storage_placements(param)
+            if param.ndim == 3:
+                # an expert
+                unit_size = 1
+            elif head_dim is not None:
+                # a head
+                unit_size = head_dim
+            else:
+                # the whole matrix
+                unit_size = param.size(0)
 
-                if param.ndim == 3:
-                    # an expert
-                    unit_size = 1
-                elif head_dim is not None:
-                    # a head
-                    unit_size = head_dim
-                else:
-                    # the whole matrix
-                    unit_size = param.size(0)
+            local_shape, global_offset = compute_local_shape_and_global_offset(
+                param.shape, param.device_mesh, param.placements
+            )
+            local_indices = torch.arange(local_shape[0], device=param.to_local().device) + global_offset[0]
 
-                local_shape, global_offset = compute_local_shape_and_global_offset(
-                    param.shape, param.device_mesh, param.placements
+            layouts.append(
+                _HyperballLayout(
+                    param=param,
+                    num_units=param.size(0) // unit_size,
+                    local_unit_ids=local_indices // unit_size,
+                    broadcast_shape=(-1,) + (1,) * (param.ndim - 1),
                 )
-                local_indices = torch.arange(local_shape[0], device=param.to_local().device) + global_offset[0]
-
-                layouts.append(
-                    _HyperballLayout(
-                        param=param,
-                        num_units=param.size(0) // unit_size,
-                        local_unit_ids=local_indices // unit_size,
-                        broadcast_shape=(-1,) + (1,) * (param.ndim - 1),
-                    )
-                )
+            )
 
         return layouts
 

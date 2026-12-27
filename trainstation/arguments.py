@@ -10,6 +10,7 @@ from trainstation.kernels import Kernel
 from trainstation.logging_utils import set_logger
 from trainstation.math import divide_if_divisible
 from trainstation.optimization import CosineScheduler, LRScheduler
+from trainstation.optimization.optimizer import Optimizer
 from trainstation.parallel import ContextParallelLoadBalancerMethod
 from trainstation.tokenizer import Tokenizer
 from trainstation.utils import load_yaml, normalize_dtype_string
@@ -168,37 +169,18 @@ class ModuleParameterMatch(BaseArgs):
     parameter_names: list[str]
 
 
-class ParamsGroup(BaseArgs):
+class OptimizerArgs(BaseArgs):
+    # name of the optimizer (its key in the OptimizerContainer)
     name: str
-    # matched first (in list order) against module_matches
+    # the parameters the optimizer trains, matched first (in list order) against module_matches
     module_matches: list[ModuleParameterMatch] = []
-    # fallback: matched (in list order) via fnmatch against the full dotted parameter name, for
-    # whatever isn't claimed by any group's module_matches
+    # fallback: matched via fnmatch against the full dotted parameter name, for whatever module_matches didn't claim
     patterns: list[str] = []
-    params_group_kwargs: dict = {}
+    # the optimizer, the `type` key picks it (SGD, Adam, Muon) like the lr scheduler
+    config: Optimizer.Config
 
     def model_post_init(self, __context: Any) -> None:
         assert self.module_matches or self.patterns, "atleast one of module_matches or patterns should be passed"
-
-
-class OptimizerArgs(BaseArgs):
-    # custom params groups checked (in order) before the catch-all "normal" group
-    param_groups: list[ParamsGroup]
-
-    @field_validator("param_groups", mode="before")
-    @classmethod
-    def _resolve_param_groups_path(cls, value: Any) -> Any:
-        return load_yaml(value) if isinstance(value, str) else value
-
-    # config of the optimizer, the `type` key picks the optimizer (like the normalizations of the model), validated
-    # when the optimizer is built
-    config: dict = {
-        "type": "AdamW",
-        "lr": 1e-5,
-        "weight_decay": 0.1,
-        "betas": [0.9, 0.95],
-        "eps": 1e-10,
-    }
 
 
 class MixedPrecisionArgs(BaseArgs):
@@ -350,7 +332,8 @@ class TrainingArgs(BaseArgs):
     tokenizer_args: Tokenizer.Config | None = None
     # model related arguments
     model_args: ModelArgs = None
-    # optimizer related arguments, multiple optimizers claim parameters (in order) through their param_groups
+    # the optimizers (or a path to a YAML file with them), every optimizer trains the parameters it claims (in list
+    # order, every parameter is claimed by a single optimizer) with its own config
     optimizer_args: list[OptimizerArgs] = None
     # the lr scheduler, the `type` key picks it (ConstantScheduler, LinearScheduler, CosineScheduler,
     # ExponentialScheduler, PowerScheduler) like the optimizer
@@ -377,7 +360,11 @@ class TrainingArgs(BaseArgs):
 
     @field_validator("optimizer_args", mode="before")
     @classmethod
-    def _wrap_single_optimizer_args(cls, value: Any) -> Any:
+    def _resolve_optimizer_args(cls, value: Any) -> Any:
+        # a path to a YAML file with the list of optimizers (like configs/optimizers/adam.yml)
+        if isinstance(value, str):
+            value = load_yaml(value)
+
         return [value] if isinstance(value, (dict, OptimizerArgs)) else value
 
     def model_post_init(self, __context: Any) -> None:
@@ -392,6 +379,8 @@ class TrainingArgs(BaseArgs):
 
         # optimizers
         assert len(self.optimizer_args) != 0, "optimizer_args cannot be an empty list"
+        names = [optimizer_args.name for optimizer_args in self.optimizer_args]
+        assert len(set(names)) == len(names), f"the names of the optimizers should be unique ({names})"
 
         if self.distributed_args.num_pipeline_stages > 1 and self.training_parameters.eval_during_training:
             raise NotImplementedError("evaluation is not supported with pipeline parallel")

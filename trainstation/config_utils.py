@@ -45,6 +45,8 @@ class BaseArgs(BaseModel):
                 result = value.value
             elif isinstance(value, type):
                 result = value.__name__
+            elif isinstance(value, tuple):
+                result = list(value)
             else:
                 result = value
 

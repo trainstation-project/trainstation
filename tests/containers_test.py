@@ -2,9 +2,11 @@ import torch
 import torch.nn as nn
 from torch.distributed.checkpoint.stateful import Stateful
 
+from tests.helpers import get_optimizer
 from trainstation.containers import ModelContainer
-from trainstation.optimization import OptimizerContainer
+from trainstation.optimization import LinearScheduler, OptimizerContainer
 from trainstation.optimization.lr_scheduler import LRSchedulerContainer
+from trainstation.optimization.optimizer import SGD
 
 
 def _models(n: int = 2) -> list[nn.Module]:
@@ -50,7 +52,13 @@ def test_model_container_train_and_eval() -> None:
 
 
 def _optimizer_container(models: list[nn.Module], lr: float = 1.0) -> OptimizerContainer:
-    return OptimizerContainer([torch.optim.SGD(model.parameters(), lr=lr) for model in models])
+    return OptimizerContainer({str(i): get_optimizer(SGD.Config(lr=lr), model) for i, model in enumerate(models)})
+
+
+def _schedulers(optimizers: OptimizerContainer) -> LRSchedulerContainer:
+    # the lr decays linearly to 0 in 4 steps
+    config = LinearScheduler.Config(num_warmup_steps=0, num_decay_steps=4, lr_decay_factor=0)
+    return LRSchedulerContainer([config(optimizer=optimizer) for optimizer in optimizers])
 
 
 def test_optimizer_container_steps_every_optimizer() -> None:
@@ -78,21 +86,20 @@ def test_optimizer_container_zero_grad_clears_every_model() -> None:
 
     optimizers.zero_grad()
 
-    # set_to_none is the default for torch optimizers
+    # set_to_none is the default
     assert all(model.weight.grad is None for model in models)
 
 
 def test_lr_scheduler_container_steps_every_scheduler() -> None:
     models = _models()
     optimizers = _optimizer_container(models)
-    schedulers = LRSchedulerContainer(
-        [torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5) for optimizer in optimizers]
-    )
+    schedulers = _schedulers(optimizers)
 
     optimizers.step()
     schedulers.step()
 
-    assert [scheduler.get_last_lr() for scheduler in schedulers] == [[0.5], [0.5]]
+    assert [scheduler.get_last_lr() for scheduler in schedulers] == [0.75, 0.75]
+    assert [optimizer.lr for optimizer in optimizers] == [0.75, 0.75]
 
 
 def test_containers_are_stateful() -> None:
@@ -117,11 +124,6 @@ def test_model_container_state_dict_round_trip() -> None:
 
 
 def test_lr_scheduler_container_state_dict_round_trip() -> None:
-    def _schedulers(optimizers: OptimizerContainer) -> LRSchedulerContainer:
-        return LRSchedulerContainer(
-            [torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5) for optimizer in optimizers]
-        )
-
     optimizers = _optimizer_container(_models())
     schedulers = _schedulers(optimizers)
     for _ in range(3):
@@ -132,4 +134,4 @@ def test_lr_scheduler_container_state_dict_round_trip() -> None:
     new_schedulers.load_state_dict(schedulers.state_dict())
 
     assert [scheduler.last_epoch for scheduler in new_schedulers] == [3, 3]
-    assert [scheduler.get_last_lr() for scheduler in new_schedulers] == [[0.125], [0.125]]
+    assert [scheduler.get_last_lr() for scheduler in new_schedulers] == [0.25, 0.25]

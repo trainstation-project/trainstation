@@ -4,7 +4,7 @@ metric:
   goal: minimize
 
 parameters:
-  optimizer_args.config.lr:
+  optimizer_args.*.config.lr:
     values:
       - 0.002
       - 0.00258

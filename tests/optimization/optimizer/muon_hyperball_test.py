@@ -8,8 +8,7 @@ from torch.distributed.device_mesh import DeviceMesh
 
 from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
 from trainstation.optimization.optimizer import MuonHyperball
-from trainstation.optimization.optimizer import muonw as muonw_module
-from trainstation.optimization.state_dict import get_flat_optimizer_state_dict, load_flat_optimizer_state_dict
+from trainstation.optimization.optimizer import muon as muon_module
 
 
 _LR = 0.02
@@ -25,11 +24,9 @@ def mesh() -> Iterator[DeviceMesh]:
 
 
 def _muon_hyperball(params: list[nn.Parameter], head_dim: int | None = None, **config) -> MuonHyperball:
-    group = {"params": params, "param_names": [f"param_{i}" for i in range(len(params))]}
-    if head_dim is not None:
-        group["head_dim"] = head_dim
-
-    return MuonHyperball.Config(lr=_LR, momentum=_MOMENTUM, eps=_EPS, **config)(params=[group])
+    return MuonHyperball.Config(lr=_LR, momentum=_MOMENTUM, eps=_EPS, head_dim=head_dim, **config)(
+        params=params, param_names=[f"param_{i}" for i in range(len(params))]
+    )
 
 
 def _parameters(mesh: DeviceMesh, *tensors: torch.Tensor) -> list[nn.Parameter]:
@@ -98,7 +95,7 @@ def fp64_newton_schulz(monkeypatch: pytest.MonkeyPatch) -> None:
 
         return X.transpose(-2, -1) if transposed else X
 
-    monkeypatch.setattr(muonw_module, "_orthogonalize", orthogonalize)
+    monkeypatch.setattr(muon_module, "_orthogonalize", orthogonalize)
 
 
 def _check_against_the_reference(
@@ -195,11 +192,11 @@ def test_muon_hyperball_state_round_trips_through_the_flat_state_dict(mesh: Devi
     _set_gradients(params, [torch.randn_like(W)], mesh)
     optimizer.step()
     # a copy, the state dict holds the tensors of the optimizer's state
-    state_dict = copy.deepcopy(get_flat_optimizer_state_dict(optimizer))
+    state_dict = copy.deepcopy(optimizer.state_dict())
 
     loaded_params = _parameters(mesh, params[0].full_tensor().detach())
     loaded = _muon_hyperball(loaded_params)
-    load_flat_optimizer_state_dict(loaded, state_dict)
+    loaded.load_state_dict(state_dict)
 
     # the radius of the start, not the one of the loaded weights
     assert torch.equal(loaded.state[loaded_params[0]]["radius"], optimizer.state[params[0]]["radius"])

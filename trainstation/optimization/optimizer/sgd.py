@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
 
 import torch
 
@@ -29,60 +29,37 @@ class SGD(Optimizer, Buildable):
                 self.momentum > 0 and self.dampening == 0
             ), "nesterov needs a momentum and zero dampening"
 
-    def __init__(self, config: Config, params: Iterable) -> SGD:
-        self.config = config
-
-        super().__init__(
-            params,
-            dict(
-                lr=config.lr,
-                momentum=config.momentum,
-                dampening=config.dampening,
-                weight_decay=config.weight_decay,
-                nesterov=config.nesterov,
-                maximize=config.maximize,
-                step=0,
-            ),
-        )
-
-        self.reset_parameters()
-
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        for group in self.param_groups:
-            group["step"] = 0
+        for param in self.params:
+            state = self.state[param] = {"step": torch.zeros((), dtype=torch.float32)}
 
-            if group["momentum"] == 0:
-                continue
-
-            # the buffer of every trainable parameter exists from the start
-            for param in group["params"]:
-                if param.requires_grad:
-                    self.state[param]["momentum_buffer"] = torch.zeros_like(param)
+            # the buffer of every parameter exists from the start
+            if self.config.momentum != 0:
+                state["momentum_buffer"] = torch.zeros_like(param)
 
     @torch.no_grad()
     def step(self) -> None:
-        for group in self.param_groups:
-            params = [param for param in group["params"] if param.grad is not None]
-            if len(params) == 0:
-                continue
+        params = [param for param in self.params if param.grad is not None]
+        if len(params) == 0:
+            return
 
-            sgd(
-                params=params,
-                gradients=[param.grad for param in params],
-                momentum_buffers=(
-                    [self.state[param]["momentum_buffer"] for param in params] if group["momentum"] != 0 else None
-                ),
-                lr=group["lr"],
-                momentum=group["momentum"],
-                # with a zero buffer, the first step sets the buffer to the gradient (like torch's SGD)
-                dampening=0 if group["step"] == 0 else group["dampening"],
-                weight_decay=group["weight_decay"],
-                nesterov=group["nesterov"],
-                maximize=group["maximize"],
-            )
+        states = [self.state[param] for param in params]
 
-            group["step"] += 1
+        sgd(
+            params=params,
+            gradients=[param.grad for param in params],
+            momentum_buffers=[state["momentum_buffer"] for state in states] if self.config.momentum != 0 else None,
+            lr=self.lr,
+            momentum=self.config.momentum,
+            # with a zero buffer, the first step sets the buffer to the gradient (like torch's SGD)
+            dampening=0 if states[0]["step"].item() == 0 else self.config.dampening,
+            weight_decay=self.config.weight_decay,
+            nesterov=self.config.nesterov,
+            maximize=self.config.maximize,
+        )
+
+        torch._foreach_add_([state["step"] for state in states], 1)
 
 
 @torch.no_grad()
