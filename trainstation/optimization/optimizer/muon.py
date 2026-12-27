@@ -87,14 +87,14 @@ def _get_lr_ratio(adjust_lr_fn: str | None, matrix_shape: torch.Size) -> float:
 
 
 def _orthogonalize(
-    update: torch.Tensor, ns_coefficients: tuple[float, float, float], ns_steps: int, eps: float
+    update: torch.Tensor, steps_and_coefficients: list[tuple[int, tuple[float, float, float]]], eps: float
 ) -> torch.Tensor:
     """the orthogonal matrix closest to the update (its polar factor), approximated in bf16 by the quintic Newton-Schulz
-    iteration, a batch of matrices (the heads or the experts, ndim 3) is orthogonalized matrix by matrix"""
+    iteration (every (steps, coefficients) of steps_and_coefficients in turn), a batch of matrices (the heads or the
+    experts, ndim 3) is orthogonalized matrix by matrix"""
 
     assert update.dim() in [2, 3], f"a matrix or a batch of matrices is orthogonalized, got {update.dim()} dimensions"
 
-    a, b, c = ns_coefficients
     X = update.to(dtype=torch.bfloat16, copy=True)
 
     # the iteration is cheaper on the wide orientation (XX^T is the smaller gram matrix)
@@ -107,17 +107,30 @@ def _orthogonalize(
 
     # X <- aX + (bA + cA^2)X with A = XX^T, pushes every singular value towards 1, with the fused kernels of torch's
     # Muon (addmm, bitwise like it for a single matrix, the batched kernel can round differently in bf16)
-    for _ in range(ns_steps):
-        A = X @ X.transpose(-2, -1)
+    for ns_steps, (a, b, c) in steps_and_coefficients:
+        for _ in range(ns_steps):
+            A = X @ X.transpose(-2, -1)
 
-        if X.dim() == 2:
-            B = torch.addmm(A, A, A, beta=b, alpha=c)
-            X = torch.addmm(X, B, X, beta=a)
-        else:
-            B = torch.baddbmm(A, A, A, beta=b, alpha=c)
-            X = torch.baddbmm(X, B, X, beta=a)
+            if X.dim() == 2:
+                B = torch.addmm(A, A, A, beta=b, alpha=c)
+                X = torch.addmm(X, B, X, beta=a)
+            else:
+                B = torch.baddbmm(A, A, A, beta=b, alpha=c)
+                X = torch.baddbmm(X, B, X, beta=a)
 
     return X.transpose(-2, -1) if is_tall else X
+
+
+def _are_valid_ns_steps_and_coefficients(steps_and_coefficients: Any) -> bool:
+    """a non-empty list of (number of steps in [1, 100), 3 coefficients)"""
+
+    return len(steps_and_coefficients) > 0 and all(
+        isinstance(ns_steps, int)
+        and 0 < ns_steps < 100
+        and len(coefficients) == 3
+        and all(isinstance(value, (int, float)) for value in coefficients)
+        for ns_steps, coefficients in steps_and_coefficients
+    )
 
 
 class Muon(DistComputeHeavyOptimizer, Buildable):
@@ -144,10 +157,8 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         momentum: float = 0.95
         # whether the orthogonalized update interpolates the gradient towards the momentum
         nesterov: bool = True
-        # coefficients of the quintic Newton-Schulz iteration
-        ns_coefficients: tuple[float, float, float] = (3.4445, -4.7750, 2.0315)
-        # number of Newton-Schulz iterations
-        ns_steps: int = 5
+        # the quintic Newton-Schulz iterations, (number of steps, coefficients)
+        ns_steps_and_coefficients: list[tuple[int, tuple[float, float, float]]] = [(5, (3.4445, -4.7750, 2.0315))]
         # added to the norm the update is divided by before the Newton-Schulz iterations
         eps: float = 1e-7
         # scale of the lr with the shape (rows, columns) of the matrices, None is "original"
@@ -163,7 +174,9 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             super().model_post_init(__context)
             assert self.weight_decay >= 0, f"invalid weight_decay ({self.weight_decay})"
             assert self.momentum >= 0, f"invalid momentum ({self.momentum})"
-            assert 0 < self.ns_steps < 100, f"invalid ns_steps ({self.ns_steps})"
+            assert _are_valid_ns_steps_and_coefficients(
+                self.ns_steps_and_coefficients
+            ), f"invalid ns_steps_and_coefficients ({self.ns_steps_and_coefficients})"
 
     def __init__(self, config: Config, params: Iterable[dict]) -> Muon:
         self.config = config
@@ -178,9 +191,8 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
                 weight_decay=config.weight_decay,
                 momentum=config.momentum,
                 nesterov=config.nesterov,
-                ns_coefficients=config.ns_coefficients,
+                ns_steps_and_coefficients=config.ns_steps_and_coefficients,
                 eps=config.eps,
-                ns_steps=config.ns_steps,
                 adjust_lr_fn=config.adjust_lr_fn,
             ),
             compute_sharding_by_fqn=compute_sharding_by_fqn,
@@ -196,14 +208,9 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         super()._validate_groups()
 
         for group_index, group in enumerate(self.param_groups):
-            ns_steps = group["ns_steps"]
-            coefficients = group["ns_coefficients"]
-
             if (
                 any(not 0 <= group[name] for name in ("lr", "weight_decay", "momentum", "eps"))
-                or not isinstance(ns_steps, int)
-                or len(coefficients) != 3
-                or not all(isinstance(value, (int, float)) for value in coefficients)
+                or not _are_valid_ns_steps_and_coefficients(group["ns_steps_and_coefficients"])
                 or group["adjust_lr_fn"] not in (None, "original", "match_rms_adamw", "spectral_unclamped")
             ):
                 raise ValueError(f"unsupported Muon group {group_index}")
@@ -219,9 +226,8 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
                 "weight_decay",
                 "momentum",
                 "nesterov",
-                "ns_coefficients",
+                "ns_steps_and_coefficients",
                 "eps",
-                "ns_steps",
                 "adjust_lr_fn",
             )
         )
@@ -231,7 +237,8 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         s^2 * l matmuls and one s^3 matmul (s and l are the short and the long side)"""
 
         short_side, long_side = sorted(compute_layout.global_compute_shape)
-        return self._group(compute_layout)["ns_steps"] * short_side**2 * (2 * long_side + short_side)
+        num_steps = sum(ns_steps for ns_steps, _ in self._group(compute_layout)["ns_steps_and_coefficients"])
+        return num_steps * short_side**2 * (2 * long_side + short_side)
 
     def _validate_state(self, compute_layout: _ParameterComputeLayout) -> None:
         """the momentum has the layout of the parameter (like the gradient)"""
@@ -282,9 +289,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             compute = compute_layout.compute_view.view_as_matrix_batch(compute)
 
         compute.copy_(
-            _orthogonalize(
-                compute, ns_coefficients=group["ns_coefficients"], ns_steps=group["ns_steps"], eps=group["eps"]
-            )
+            _orthogonalize(compute, steps_and_coefficients=group["ns_steps_and_coefficients"], eps=group["eps"])
         )
 
     def _apply_update(self, compute_layout: _ParameterComputeLayout, direction: torch.Tensor) -> None:

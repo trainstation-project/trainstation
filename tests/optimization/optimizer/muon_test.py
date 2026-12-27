@@ -4,6 +4,7 @@ from collections.abc import Iterator
 import pytest
 import torch
 import torch.nn as nn
+from pydantic import ValidationError
 from torch.distributed.device_mesh import DeviceMesh
 
 from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
@@ -45,7 +46,8 @@ def _set_gradients(params: list[nn.Parameter], gradients: list[torch.Tensor], me
         {},
         {"nesterov": False},
         {"weight_decay": 0},
-        {"momentum": 0.9, "ns_steps": 3},
+        {"momentum": 0.9, "ns_steps_and_coefficients": [(3, (3.4445, -4.7750, 2.0315))]},
+        {"ns_steps_and_coefficients": [(4, (3, -4, 2))]},
         {"adjust_lr_fn": "match_rms_adamw"},
         {"adjust_lr_fn": "spectral_unclamped"},
     ],
@@ -56,7 +58,13 @@ def test_muon_matches_torch_muon(mesh: DeviceMesh, config: dict) -> None:
     torch_params = [nn.Parameter(matrix.clone()) for matrix in matrices]
 
     optimizer = _muon(params, **config)
-    torch_optimizer = torch.optim.Muon(torch_params, lr=0.02, **config)
+
+    # torch's Muon has a single (number of steps, coefficients)
+    torch_config = dict(config)
+    if "ns_steps_and_coefficients" in torch_config:
+        ((torch_config["ns_steps"], torch_config["ns_coefficients"]),) = torch_config.pop("ns_steps_and_coefficients")
+
+    torch_optimizer = torch.optim.Muon(torch_params, lr=0.02, **torch_config)
 
     for _ in range(5):
         gradients = [torch.randn_like(matrix) for matrix in matrices]
@@ -140,7 +148,15 @@ def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
 
 @pytest.mark.parametrize(
     "hyperparameters",
-    [{"momentum": -1}, {"eps": -1}, {"ns_steps": 2.5}, {"ns_coefficients": (1, 2)}, {"adjust_lr_fn": "unknown"}],
+    [
+        {"momentum": -1},
+        {"eps": -1},
+        {"ns_steps_and_coefficients": []},
+        {"ns_steps_and_coefficients": [(2.5, (1, 2, 3))]},
+        {"ns_steps_and_coefficients": [(0, (1, 2, 3))]},
+        {"ns_steps_and_coefficients": [(5, (1, 2))]},
+        {"adjust_lr_fn": "unknown"},
+    ],
 )
 def test_muon_validates_the_hyperparameters_of_every_param_group(mesh: DeviceMesh, hyperparameters: dict) -> None:
     # a param group can override the hyperparameters of the config
@@ -149,6 +165,12 @@ def test_muon_validates_the_hyperparameters_of_every_param_group(mesh: DeviceMes
 
     with pytest.raises(ValueError, match="unsupported Muon group 0"):
         Muon.Config(lr=0.02)(params=[group])
+
+
+@pytest.mark.parametrize("ns_steps_and_coefficients", [[], [(0, (1, 2, 3))], [(5, (1, 2))]])
+def test_muon_validates_the_newton_schulz_iterations_of_the_config(ns_steps_and_coefficients: list) -> None:
+    with pytest.raises(ValidationError):
+        Muon.Config(lr=0.02, ns_steps_and_coefficients=ns_steps_and_coefficients)
 
 
 def test_head_dim_needs_2d_weights_with_whole_heads(mesh: DeviceMesh) -> None:
