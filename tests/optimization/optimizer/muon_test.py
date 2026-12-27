@@ -34,6 +34,26 @@ def _matrices() -> list[torch.Tensor]:
     return [torch.randn(16, 8), torch.randn(4, 16)]
 
 
+# Keller Jordan's Newton-Schulz iterations (torch's Muon)
+_JORDAN = [(5, (3.4445, -4.7750, 2.0315))]
+
+# NVIDIA NeMo's quintic Newton-Schulz iterations (marin's "quintic", the default)
+_QUINTIC = [
+    (1, (4.0848, -6.8946, 2.9270)),
+    (1, (3.9505, -6.3029, 2.6377)),
+    (1, (3.7418, -5.5913, 2.3037)),
+    (1, (2.8769, -3.1427, 1.2046)),
+    (1, (2.8366, -3.0525, 1.2012)),
+]
+
+
+def _torch_muon_gradient(gradient: torch.Tensor, momentum: float = 0.95) -> torch.Tensor:
+    """the gradient for torch's Muon to match Muon: torch's momentum averages the gradients (lerp) and Muon's sums them,
+    with the gradient divided by (1 - momentum) torch's momentum and Newton-Schulz input are Muon's"""
+
+    return gradient / (1 - momentum)
+
+
 def _set_gradients(params: list[nn.Parameter], gradients: list[torch.Tensor], mesh: DeviceMesh) -> None:
     # copies, on a single rank a distributed tensor can share the storage of the tensor
     for param, gradient in zip(params, gradients):
@@ -57,6 +77,7 @@ def test_muon_matches_torch_muon(mesh: DeviceMesh, config: dict) -> None:
     params = _parameters(mesh, *matrices)
     torch_params = [nn.Parameter(matrix.clone()) for matrix in matrices]
 
+    config = {"ns_steps_and_coefficients": _JORDAN, **config}
     optimizer = _muon(params, **config)
 
     # torch's Muon has a single (number of steps, coefficients)
@@ -73,11 +94,12 @@ def test_muon_matches_torch_muon(mesh: DeviceMesh, config: dict) -> None:
         optimizer.step()
 
         for param, gradient in zip(torch_params, gradients):
-            param.grad = gradient
+            param.grad = _torch_muon_gradient(gradient, config.get("momentum", 0.95))
         torch_optimizer.step()
 
+    # the momentum (a sum and an average of the gradients) rounds a little differently
     for param, torch_param in zip(params, torch_params):
-        assert torch.equal(param.full_tensor(), torch_param)
+        torch.testing.assert_close(param.full_tensor(), torch_param.detach())
 
 
 def test_batched_matrices_are_orthogonalized_independently(mesh: DeviceMesh) -> None:
@@ -87,7 +109,7 @@ def test_batched_matrices_are_orthogonalized_independently(mesh: DeviceMesh) -> 
     (param,) = _parameters(mesh, W)
     references = [nn.Parameter(W[i].clone()) for i in range(3)]
 
-    optimizer = _muon([param], batched_tensors=True)
+    optimizer = _muon([param], batched_tensors=True, ns_steps_and_coefficients=_JORDAN)
     torch_optimizer = torch.optim.Muon(references, lr=0.02)
 
     for _ in range(3):
@@ -96,7 +118,7 @@ def test_batched_matrices_are_orthogonalized_independently(mesh: DeviceMesh) -> 
         optimizer.step()
 
         for i, reference in enumerate(references):
-            reference.grad = gradient[i]
+            reference.grad = _torch_muon_gradient(gradient[i])
         torch_optimizer.step()
 
     # the batched and the single matrix kernels can round differently in bf16
@@ -110,7 +132,7 @@ def test_heads_are_orthogonalized_independently(mesh: DeviceMesh) -> None:
     (param,) = _parameters(mesh, W)
     heads = [nn.Parameter(head.clone()) for head in W.split(4)]
 
-    optimizer = _muon([param], head_dim=4)
+    optimizer = _muon([param], head_dim=4, ns_steps_and_coefficients=_JORDAN)
     torch_optimizer = torch.optim.Muon(heads, lr=0.02)
 
     for _ in range(3):
@@ -119,7 +141,7 @@ def test_heads_are_orthogonalized_independently(mesh: DeviceMesh) -> None:
         optimizer.step()
 
         for head, head_gradient in zip(heads, gradient.split(4)):
-            head.grad = head_gradient
+            head.grad = _torch_muon_gradient(head_gradient)
         torch_optimizer.step()
 
     # the batched and the single matrix kernels can round differently in bf16
@@ -127,6 +149,7 @@ def test_heads_are_orthogonalized_independently(mesh: DeviceMesh) -> None:
 
 
 def test_muon_leaves_the_gradients_unchanged(mesh: DeviceMesh) -> None:
+    # without max_grad_norm
     params = _parameters(mesh, *_matrices())
     optimizer = _muon(params)
 
@@ -136,6 +159,57 @@ def test_muon_leaves_the_gradients_unchanged(mesh: DeviceMesh) -> None:
 
     for param, gradient in zip(params, gradients):
         assert torch.equal(param.grad.full_tensor(), gradient)
+
+
+@pytest.mark.parametrize("hyperball", [False, True])
+def test_max_grad_norm_clips_the_gradients_of_the_optimizer_together(mesh: DeviceMesh, hyperball: bool) -> None:
+    # like marin's clip_by_global_norm on the group: the gradients of every parameter scaled by one coefficient
+    max_grad_norm = 0.5
+    matrices = _matrices()
+    params = _parameters(mesh, *matrices)
+    reference_params = _parameters(mesh, *matrices)
+
+    optimizer = _muon(params, max_grad_norm=max_grad_norm, hyperball=hyperball, momentum=0.9)
+    reference = _muon(reference_params, hyperball=hyperball, momentum=0.9)
+
+    for _ in range(3):
+        gradients = [torch.randn_like(matrix) for matrix in matrices]
+        norm = torch.linalg.vector_norm(torch.stack([gradient.norm() for gradient in gradients]))
+        assert norm > max_grad_norm
+
+        clipped_gradients = [gradient * (max_grad_norm / norm) for gradient in gradients]
+
+        _set_gradients(params, gradients, mesh)
+        optimizer.step()
+
+        # the gradients are clipped in place
+        for param, clipped_gradient in zip(params, clipped_gradients):
+            torch.testing.assert_close(param.grad.full_tensor(), clipped_gradient)
+
+        _set_gradients(reference_params, clipped_gradients, mesh)
+        reference.step()
+
+    for param, reference_param in zip(params, reference_params):
+        torch.testing.assert_close(param.full_tensor(), reference_param.full_tensor())
+
+
+def test_max_grad_norm_leaves_smaller_gradients_unchanged(mesh: DeviceMesh) -> None:
+    matrices = _matrices()
+    params = _parameters(mesh, *matrices)
+    reference_params = _parameters(mesh, *matrices)
+
+    optimizer = _muon(params, max_grad_norm=1e6)
+    reference = _muon(reference_params)
+
+    for _ in range(3):
+        gradients = [torch.randn_like(matrix) for matrix in matrices]
+        _set_gradients(params, gradients, mesh)
+        optimizer.step()
+        _set_gradients(reference_params, gradients, mesh)
+        reference.step()
+
+    for param, reference_param in zip(params, reference_params):
+        assert torch.equal(param.full_tensor(), reference_param.full_tensor())
 
 
 def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
@@ -157,6 +231,8 @@ def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
         {"ns_steps_and_coefficients": [(0, (1, 2, 3))]},
         {"ns_steps_and_coefficients": [(5, (1, 2))]},
         {"adjust_lr_fn": "unknown"},
+        {"max_grad_norm": 0},
+        {"max_grad_norm": -1},
     ],
 )
 def test_muon_validates_its_hyperparameters(hyperparameters: dict) -> None:
@@ -294,7 +370,7 @@ def _check_against_the_reference(
 ) -> None:
     W = W.double()
     (param,) = _parameters(mesh, W)
-    optimizer = _muon_hyperball([param], **kwargs)
+    optimizer = _muon_hyperball([param], ns_steps_and_coefficients=steps_and_coefficients, **kwargs)
     reference = _Reference(matrices(W), steps_and_coefficients)
 
     for _ in range(5):
@@ -324,8 +400,13 @@ def test_several_newton_schulz_iterations(mesh: DeviceMesh, fp64_newton_schulz: 
         torch.randn(16, 8),
         lambda W: W,
         [(8, _COEFFICIENTS), (2, (2, -1.5, 0.5))],
-        ns_steps_and_coefficients=[(8, _COEFFICIENTS), (2, (2, -1.5, 0.5))],
     )
+
+
+def test_quintic_newton_schulz_iterations(mesh: DeviceMesh, fp64_newton_schulz: None) -> None:
+    # marin's default (every iteration with its own coefficients)
+    torch.manual_seed(0)
+    _check_against_the_reference(mesh, torch.randn(16, 8), lambda W: W, _QUINTIC)
 
 
 def test_every_head_is_on_its_own_sphere(mesh: DeviceMesh, fp64_newton_schulz: None) -> None:

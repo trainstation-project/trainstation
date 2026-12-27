@@ -18,6 +18,7 @@ from trainstation.optimization.flex_shard import (
     Owned,
 )
 from trainstation.optimization.optimizer.base import Optimizer
+from trainstation.utils import get_gradient_norm
 
 
 if TYPE_CHECKING:
@@ -27,6 +28,16 @@ if TYPE_CHECKING:
 # the data parallel axis the parameters are sharded on (the mesh of `ProcessGroupManager`), the optimizer's compute
 # layouts redistribute on it, the parameters are replicated on the other axes
 _SHARDING_MESH_AXIS = "fsdp"
+
+# the 5 quintic Newton-Schulz iterations of NVIDIA NeMo's Emerging-Optimizers (marin's "quintic"), every iteration
+# with its own coefficients
+_QUINTIC_NS_STEPS_AND_COEFFICIENTS = [
+    (1, (4.0848, -6.8946, 2.9270)),
+    (1, (3.9505, -6.3029, 2.6377)),
+    (1, (3.7418, -5.5913, 2.3037)),
+    (1, (2.8769, -3.1427, 1.2046)),
+    (1, (2.8366, -3.0525, 1.2012)),
+]
 
 
 def _get_compute_layouts_and_buckets(
@@ -176,8 +187,8 @@ def _check_storage_placements(param: Any) -> None:
 
 
 class Muon(DistComputeHeavyOptimizer, Buildable):
-    """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
-    of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
+    """Muon (marin's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum
+    of the gradient of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
     with `batched_tensors` (a batch of matrices on the first dimension like the experts of a MoE), the other
     parameters are trained with another optimizer of `optimizer_args` (like Adam)
 
@@ -199,18 +210,26 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
     the radii are reduced over the shards of the parameters, the norms of the updated matrices are reduced together
     (one all-reduce) after the matrices are updated
 
+    the momentum sums the gradients (like marin, Moonlight and lm-engine, torch's Muon averages them, the input of the
+    Newton-Schulz iterations is (1 - momentum) times this one, the iterations normalize it so only eps differs):
+        m <- momentum * m + g
+        NS input: g + momentum * m (nesterov) or m
+    with `max_grad_norm` the gradients of the optimizer are clipped by their norm (the norm of every gradient of the
+    optimizer together, in place) before the momentum
+
     every parameter of the optimizer needs a gradient at every step
     """
 
     class Config(Optimizer.Config):
         # decoupled weight decay (scaled by the lr)
         weight_decay: float = 0.1
-        # coefficient of the running average of the gradient
+        # decay of the momentum (the sum of the gradients)
         momentum: float = 0.95
-        # whether the orthogonalized update interpolates the gradient towards the momentum
+        # whether the input of the orthogonalization looks ahead (g + momentum * m) or is the momentum
         nesterov: bool = True
-        # the quintic Newton-Schulz iterations, (number of steps, coefficients)
-        ns_steps_and_coefficients: list[tuple[int, tuple[float, float, float]]] = [(5, (3.4445, -4.7750, 2.0315))]
+        # the quintic Newton-Schulz iterations, (number of steps, coefficients), NeMo's 5 iterations with their own
+        # coefficients by default, Keller Jordan's are [(5, (3.4445, -4.7750, 2.0315))]
+        ns_steps_and_coefficients: list[tuple[int, tuple[float, float, float]]] = _QUINTIC_NS_STEPS_AND_COEFFICIENTS
         # added to the norm the update is divided by before the Newton-Schulz iterations
         eps: float = 1e-7
         # scale of the lr with the shape (rows, columns) of the matrices, None is "original"
@@ -227,6 +246,8 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         # Muon on the hyperball (lm-engine's MuonHyperball): every matrix (every head with a head_dim and every expert)
         # keeps the norm it had at the start, the weight decay and adjust_lr_fn aren't used
         hyperball: bool = False
+        # the gradients of the optimizer are clipped by their norm before the momentum
+        max_grad_norm: float | None = None
 
         def model_post_init(self, __context: Any) -> None:
             super().model_post_init(__context)
@@ -239,6 +260,9 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             assert (
                 not self.batched_tensors or self.head_dim is None
             ), "batched_tensors can't be split in heads (head_dim)"
+            assert (
+                self.max_grad_norm is None or self.max_grad_norm > 0
+            ), f"invalid max_grad_norm ({self.max_grad_norm})"
 
     def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> Muon:
         compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(
@@ -268,6 +292,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             config.head_dim,
             config.batched_tensors,
             config.hyperball,
+            config.max_grad_norm,
         )
 
     def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
@@ -306,12 +331,10 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         gradient = compute_layout.param.grad.to_local().view_as(param)
         momentum = momentum_state.to_local().view_as(param)
 
-        # the momentum is a running average of the gradient
-        momentum.lerp_(gradient, 1 - beta)
+        momentum.mul_(beta).add_(gradient)
 
         if self.config.nesterov:
-            # the gradient interpolated towards the momentum
-            torch.lerp(gradient, momentum, beta, out=out)
+            torch.add(gradient, momentum, alpha=beta, out=out)
         else:
             out.copy_(momentum)
 
@@ -355,6 +378,10 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
 
     @torch.no_grad()
     def step(self) -> None:
+        if self.config.max_grad_norm is not None:
+            norm = get_gradient_norm([param.grad for param in self.params])
+            torch.nn.utils.clip_grads_with_norm_(self.params, self.config.max_grad_norm, norm, foreach=True)
+
         super().step()
 
         if self.config.hyperball:
