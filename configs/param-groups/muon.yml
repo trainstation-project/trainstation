@@ -1,0 +1,45 @@
+- name: no_weight_decay
+  module_matches:
+    - class_name: LayerNorm
+      parameter_names:
+        - weight
+    - class_name: RMSNorm
+      parameter_names:
+        - weight
+    - class_name: PNorm
+      parameter_names:
+        - weight
+  patterns:
+    - "*.bias"
+  params_group_kwargs:
+    weight_decay: 0
+
+- name: normal
+  module_matches:
+    - class_name: Embedding
+      parameter_names:
+        - weight
+    - class_name: LMHead
+      parameter_names:
+        - weight
+    - class_name: LearnedPositionEmbedding
+      parameter_names:
+        - weight
+    - class_name: MoE
+      parameter_names:
+        - router.weight
+
+- name: attention_heads
+  module_matches:
+    - class_name: SoftmaxAttention
+      parameter_names:
+        - input_projection.weight
+  params_group_kwargs:
+    weight_decay: 0
+    split_heads: true
+
+- name: hyperball
+  patterns:
+    - "*"
+  params_group_kwargs:
+    weight_decay: 0

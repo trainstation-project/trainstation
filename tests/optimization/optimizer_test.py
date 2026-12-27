@@ -7,7 +7,7 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoi
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import distribute_module
 
-from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
+from tests.helpers import distribute_like_fsdp, get_toy_transformer, single_rank_data_parallel_mesh
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs, ParamsGroup
 from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import RMSNorm, SoftmaxAttention
@@ -17,7 +17,7 @@ from trainstation.optimization import (
     get_optimizer_container,
     get_param_groups_list,
 )
-from trainstation.optimization.optimizer import SGD, AdamW, Muon
+from trainstation.optimization.optimizer import SGD, AdamHyperball, AdamW, Muon, MuonHyperball
 
 
 class _Block(nn.Module):
@@ -298,6 +298,62 @@ def test_muon_trains_the_matrices_and_adamw_the_rest() -> None:
         assert all(
             not torch.equal(param.full_tensor(), old) for param, old in zip(model.parameters(), before)
         ), "every parameter should be updated"
+
+
+def test_muon_and_adamw_param_groups_configs() -> None:
+    # Muon trains the matrices of the blocks (the heads of the attention split) and AdamW the rest, like the example of
+    # configs/param-groups/muon.yml
+    with single_rank_data_parallel_mesh() as mesh:
+        model = _distribute_parameters(get_toy_transformer(64), mesh)
+        muon, adamw = get_optimizer_container(
+            [
+                OptimizerArgs(param_groups="configs/param-groups/muon.yml", config={"type": "Muon", "lr": _LR}),
+                OptimizerArgs(param_groups="configs/param-groups/normal.yml", config={"type": "AdamW", "lr": _LR}),
+            ],
+            ModelContainer([model]),
+        )
+
+    assert isinstance(muon, Muon) and isinstance(adamw, AdamW)
+
+    heads, matrices = muon.param_groups
+    assert heads["head_dim"] == 4
+    assert all(name.endswith("sequence_mixer.input_projection.weight") for name in heads["param_names"])
+    assert all(param.ndim == 2 for param in matrices["params"])
+    assert all(
+        param.ndim == 1 or "embedding" in name
+        for group in adamw.param_groups
+        for name, param in zip(group["param_names"], group["params"])
+    )
+
+
+def test_muon_hyperball_and_adam_hyperball_param_groups_configs() -> None:
+    # MuonHyperball trains the matrices of the blocks (the heads of the attention split) and AdamHyperball the rest, like
+    # the example of configs/param-groups/muon-hyperball.yml
+    with single_rank_data_parallel_mesh() as mesh:
+        model = _distribute_parameters(get_toy_transformer(64), mesh)
+        muon_hyperball, adam_hyperball = get_optimizer_container(
+            [
+                OptimizerArgs(
+                    param_groups="configs/param-groups/muon-hyperball.yml", config={"type": "MuonHyperball", "lr": _LR}
+                ),
+                OptimizerArgs(
+                    param_groups="configs/param-groups/adam-hyperball.yml", config={"type": "AdamHyperball", "lr": _LR}
+                ),
+            ],
+            ModelContainer([model]),
+        )
+
+    assert isinstance(muon_hyperball, MuonHyperball) and isinstance(adam_hyperball, AdamHyperball)
+
+    heads, matrices = muon_hyperball.param_groups
+    assert heads["head_dim"] == 4
+    assert all(name.endswith("sequence_mixer.input_projection.weight") for name in heads["param_names"])
+    assert all(param.ndim == 2 for param in matrices["params"])
+    assert all(
+        param.ndim == 1 or "embedding" in name
+        for group in adam_hyperball.param_groups
+        for name, param in zip(group["param_names"], group["params"])
+    )
 
 
 def _attention(attention_gate: bool = False) -> SoftmaxAttention:
