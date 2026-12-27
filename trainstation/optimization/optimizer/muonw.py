@@ -39,8 +39,8 @@ def _get_compute_layouts_and_buckets(
         head_dim = group.get("head_dim", default_head_dim)
 
         for name, param in zip(group["param_names"], group["params"], strict=True):
-            assert isinstance(param, DTensor), f"Muon needs DTensor parameters, {name} isn't one"
-            assert param.ndim in [2, 3], f"Muon needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
+            assert isinstance(param, DTensor), f"MuonW needs DTensor parameters, {name} isn't one"
+            assert param.ndim in [2, 3], f"MuonW needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
 
             if head_dim is not None:
                 assert param.ndim == 2, f"only 2D weights can be split in heads ({name} has {param.ndim} dimensions)"
@@ -133,8 +133,8 @@ def _are_valid_ns_steps_and_coefficients(steps_and_coefficients: Any) -> bool:
     )
 
 
-class Muon(DistComputeHeavyOptimizer, Buildable):
-    """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
+class MuonW(DistComputeHeavyOptimizer, Buildable):
+    """MuonW (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
     (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer (like
     AdamW) through the param groups of `optimizer_args`
@@ -178,7 +178,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
                 self.ns_steps_and_coefficients
             ), f"invalid ns_steps_and_coefficients ({self.ns_steps_and_coefficients})"
 
-    def __init__(self, config: Config, params: Iterable[dict]) -> Muon:
+    def __init__(self, config: Config, params: Iterable[dict]) -> MuonW:
         self.config = config
 
         params = list(params)
@@ -213,7 +213,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
                 or not _are_valid_ns_steps_and_coefficients(group["ns_steps_and_coefficients"])
                 or group["adjust_lr_fn"] not in (None, "original", "match_rms_adamw", "spectral_unclamped")
             ):
-                raise ValueError(f"unsupported Muon group {group_index}")
+                raise ValueError(f"unsupported MuonW group {group_index}")
 
     def _group_signature(self, compute_layout: _ParameterComputeLayout) -> tuple[Any, ...]:
         """the hyperparameters of the group of a parameter, the plans of every rank are checked to have the same"""
