@@ -3,38 +3,23 @@ from __future__ import annotations
 import os
 
 import torch
-from torch.optim import Optimizer
-from torch.optim.lr_scheduler import LambdaLR
 
 from trainstation.arguments import TrainingArgs
-from trainstation.optimization import OptimizerContainer, get_scheduler_container
-from trainstation.optimization.lr_scheduler import LRSchedulerContainer
+from trainstation.optimization.lr_scheduler import LRScheduler, LRSchedulerContainer
 from trainstation.parallel import run_rank_n
 
 
-def _resume_learning_rate(
-    args: TrainingArgs, optimizer: Optimizer, lr_scheduler: LambdaLR, iteration: int | None = None
-) -> None:
-    """resyncs the lr scheduler with the optimizer loaded from disk (without the lr scheduler's state), the schedule
-    is restarted at `iteration` with the current args (useful to change the schedule when resuming)"""
+def _resume_learning_rate(args: TrainingArgs, lr_scheduler: LRScheduler, iteration: int | None = None) -> None:
+    """restarts the schedule of the lr scheduler (without its loaded state) from the lr of the optimizer loaded from
+    disk, at `iteration` with the current args (useful to change the schedule when resuming)"""
 
-    initial_lr = []
-    for group in optimizer.param_groups:
-        initial_lr.append(group["initial_lr"])
-        group["initial_lr"] = group["lr"]
+    config = args.lr_scheduler_args.with_inferred(num_training_steps=args.training_parameters.num_training_steps)
+    optimizer = lr_scheduler.optimizer
+    restarted = config(
+        optimizer=optimizer, last_epoch=-1 if iteration is None else iteration - 1, base_lr=optimizer.lr
+    )
 
-    lr_scheduler_tmp = get_scheduler_container(
-        optimizer_container=OptimizerContainer([optimizer]),
-        config=args.lr_scheduler_args,
-        num_training_steps=args.training_parameters.num_training_steps,
-        last_epoch=-1 if iteration is None else iteration - 1,
-    )[0]
-
-    for group, lr in zip(optimizer.param_groups, initial_lr):
-        group["initial_lr"] = lr
-
-    lr_scheduler.load_state_dict(lr_scheduler_tmp.state_dict())
-    del lr_scheduler_tmp
+    lr_scheduler.load_state_dict(restarted.state_dict())
 
 
 def _get_lr_scheduler_path(path: str) -> str:

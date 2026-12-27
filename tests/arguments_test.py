@@ -3,6 +3,7 @@ import sys
 from copy import deepcopy
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from trainstation.arguments import (
@@ -12,7 +13,6 @@ from trainstation.arguments import (
     MixedPrecisionArgs,
     ModelArgs,
     OptimizerArgs,
-    ParamsGroup,
     SaveArgs,
     TrainingArgs,
     TrainingParameters,
@@ -24,12 +24,12 @@ from trainstation.arguments import (
 from trainstation.data import MegatronDatasetBuilder
 from trainstation.kernels import Kernel
 from trainstation.optimization import CosineScheduler, LinearScheduler
+from trainstation.optimization.optimizer import SGD, Adam
 
 
-_PARAM_GROUPS = [{"name": "no_weight_decay", "patterns": ["*.bias"], "params_group_kwargs": {"weight_decay": 0}}]
 _TRAINING_CONFIG = {
     "model_args": {"pretrained_config": {"model_type": "gpt_base"}},
-    "optimizer_args": {"param_groups": _PARAM_GROUPS},
+    "optimizer_args": {"name": "no_weight_decay", "patterns": ["*.bias"], "config": {"type": "Adam", "lr": 1e-3}},
     "dataset": {"train_data_path": ["data_text"], "sequence_length": 2048},
     "save_args": {"save_path": "checkpoints", "save_interval": 100},
     "training_parameters": {
@@ -61,7 +61,7 @@ def test_minimal_training_config() -> None:
     assert args.lr_scheduler_args.num_warmup_steps == 200
     assert args.mixed_precision_args.dtype == "fp32"
     assert args.distributed_args.stage == 3
-    assert args.optimizer_args[0].param_groups[0].patterns == ["*.bias"]
+    assert args.optimizer_args[0].patterns == ["*.bias"]
 
 
 def test_to_dict_roundtrip() -> None:
@@ -72,6 +72,16 @@ def test_to_dict_roundtrip() -> None:
     assert config["lr_scheduler_args"]["type"] == "CosineScheduler"
     assert config["kernel_args"]["kernels"] == ["rmsnorm"]
     assert TrainingArgs(**config) == args
+
+
+def test_to_dict_is_safe_yaml() -> None:
+    # the config is saved with the checkpoints and loaded with yaml.safe_load when resuming, the tuples (like the
+    # betas of Adam) are dumped as lists
+    args = TrainingArgs(**_training_config())
+    config = args.to_dict()
+
+    assert config["optimizer_args"][0]["config"]["betas"] == [0.9, 0.999]
+    assert TrainingArgs(**yaml.safe_load(yaml.dump(config))) == args
 
 
 @pytest.mark.parametrize(
@@ -121,23 +131,20 @@ def test_single_optimizer_args_is_wrapped_in_a_list() -> None:
     args = TrainingArgs(**_training_config())
 
     assert len(args.optimizer_args) == 1
-    assert args.optimizer_args[0].param_groups[0].patterns == ["*.bias"]
+    assert args.optimizer_args[0].patterns == ["*.bias"]
 
 
 def test_multiple_optimizers() -> None:
     config = _training_config()
     config["optimizer_args"] = [
-        {
-            "config": {"type": "SGD", "lr": 0.1},
-            "param_groups": [{"name": "w", "patterns": ["*.weight"]}],
-        },
-        {"param_groups": [{"name": "normal", "patterns": ["*"]}]},
+        {"name": "w", "patterns": ["*.weight"], "config": {"type": "SGD", "lr": 0.1}},
+        {"name": "normal", "patterns": ["*"], "config": {"type": "Adam", "lr": 0.1}},
     ]
     args = TrainingArgs(**config)
 
-    # the default optimizer is AdamW
-    assert [optimizer_args.config["type"] for optimizer_args in args.optimizer_args] == ["SGD", "AdamW"]
-    assert args.optimizer_args[0].config == {"type": "SGD", "lr": 0.1}
+    # the `type` picks the config of the optimizer
+    assert [type(optimizer_args.config) for optimizer_args in args.optimizer_args] == [SGD.Config, Adam.Config]
+    assert args.optimizer_args[0].config.lr == 0.1
 
 
 def test_optimizer_args_cannot_be_empty() -> None:
@@ -278,39 +285,39 @@ def test_dataset_config() -> None:
         TrainingArgs(**_training_config(dataset={"sequence_length": 8}))
 
 
-def test_params_group_needs_module_matches_or_patterns() -> None:
-    ParamsGroup(name="a", patterns=["*.bias"])
-    ParamsGroup(name="b", module_matches=[{"class_name": "MLP", "parameter_names": ["weight"]}])
+_SGD = {"type": "SGD", "lr": 0.1}
+
+
+def test_optimizer_args_need_module_matches_or_patterns() -> None:
+    OptimizerArgs(name="a", patterns=["*.bias"], config=_SGD)
+    OptimizerArgs(name="b", module_matches=[{"class_name": "MLP", "parameter_names": ["weight"]}], config=_SGD)
 
     with _raises("atleast one of module_matches or patterns should be passed"):
-        ParamsGroup(name="c")
+        OptimizerArgs(name="c", config=_SGD)
 
 
-def test_optimizer_param_groups_are_required() -> None:
-    with _raises("param_groups"):
-        OptimizerArgs()
+def test_optimizer_args_need_a_name_and_a_config() -> None:
+    with _raises("name"):
+        OptimizerArgs(patterns=["*"], config=_SGD)
+
+    with _raises("config"):
+        OptimizerArgs(name="a", patterns=["*"])
 
 
-def test_optimizer_param_groups_from_yaml_path(tmp_path) -> None:
-    path = tmp_path / "param_groups.yml"
-    path.write_text(
-        "- name: no_weight_decay\n  patterns: ['*.bias', '*norm*']\n  params_group_kwargs:\n    weight_decay: 0\n"
-    )
+def test_optimizer_args_reject_an_unknown_optimizer() -> None:
+    with _raises(r"unexpected type \(Lion\)"):
+        OptimizerArgs(name="a", patterns=["*"], config={"type": "Lion", "lr": 0.1})
 
-    args = OptimizerArgs(param_groups=str(path))
 
-    assert (
-        args.param_groups
-        == OptimizerArgs(
-            param_groups=[
-                {
-                    "name": "no_weight_decay",
-                    "patterns": ["*.bias", "*norm*"],
-                    "params_group_kwargs": {"weight_decay": 0},
-                }
-            ]
-        ).param_groups
-    )
+def test_optimizer_names_are_unique() -> None:
+    config = _training_config()
+    config["optimizer_args"] = [
+        {"name": "normal", "patterns": ["*.bias"], "config": {"type": "SGD", "lr": 0.1}},
+        {"name": "normal", "patterns": ["*"], "config": {"type": "SGD", "lr": 0.1}},
+    ]
+
+    with _raises("the names of the optimizers should be unique"):
+        TrainingArgs(**config)
 
 
 @pytest.mark.parametrize(

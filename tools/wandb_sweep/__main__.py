@@ -9,7 +9,7 @@ run a W&B sweep, one training job per trial:
                 (with a `logdir`, the output of every trial is also appended to <logdir>/<run id>.log)
 
 every trial takes the next parameters from the sweep server, fills them into the base config (dotted keys like
-optimizer_args.config.lr) and is attached to its W&B run through WANDB_RUN_ID. Every trial keeps the name W&B gives
+optimizer_args.*.config.lr, `*` sets every item of a list) and is attached to its W&B run through WANDB_RUN_ID. Every trial keeps the name W&B gives
 the runs of a sweep (<adjective>-sweep-<N>). Pass --sweep_id to add trials to an existing sweep. A grid sweep runs all of its remaining trials, --count
 is needed for a random or bayes sweep.
 """
@@ -258,10 +258,40 @@ def _get_value_index(mapping: yaml.MappingNode, key: str) -> int | None:
     return None
 
 
+def _is_yaml_path(node: yaml.Node) -> bool:
+    return isinstance(node, yaml.ScalarNode) and node.value.endswith((".yml", ".yaml"))
+
+
 def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
+    """sets the value at the dotted key, a part of the key is a mapping key, the index of an item of a list or `*`
+    (every item of a list, like `optimizer_args.*.config.lr` for the lr of every optimizer)"""
+
+    if isinstance(mapping, yaml.SequenceNode):
+        part, _, rest = dotted_key.partition(".")
+        assert rest, f"a list can't be replaced by a sweep parameter ({dotted_key})"
+
+        items = mapping.value if part == "*" else [mapping.value[int(part)]]
+        for item in items:
+            _set(item, rest, value)
+        return
+
     *parents, key = dotted_key.split(".")
-    for parent in parents:
+    for depth, parent in enumerate(parents):
         index = _get_value_index(mapping, parent)
+
+        # a value set inside a YAML file the config points to (like optimizer_args: configs/optimizers/adam.yml),
+        # the file is inlined in the config of the trial
+        if index is not None and _is_yaml_path(mapping.value[index][1]):
+            key_node, path_node = mapping.value[index]
+            mapping.value[index] = (
+                key_node,
+                yaml.compose(open(os.path.join(_REPO_ROOT, path_node.value)), Loader=yaml.SafeLoader),
+            )
+
+        if index is not None and isinstance(mapping.value[index][1], yaml.SequenceNode):
+            _set(mapping.value[index][1], ".".join([*parents[depth + 1 :], key]), value)
+            return
+
         if index is None:
             child = yaml.MappingNode("tag:yaml.org,2002:map", [])
             mapping.value.append((yaml.ScalarNode("tag:yaml.org,2002:str", parent), child))

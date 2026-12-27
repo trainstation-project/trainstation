@@ -166,16 +166,7 @@ training_parameters:
   gradient_accumulation_steps: 1
   eval_during_training: false
 
-optimizer_args:
-  param_groups: configs/param-groups/normal.yml
-  config:
-    type: AdamW
-    lr: 0.01
-    weight_decay: 0.1
-    betas:
-      - 0.9
-      - 0.95
-    eps: 1e-10
+optimizer_args: configs/optimizers/adam.yml
 
 lr_scheduler_args:
   type: CosineScheduler

@@ -47,7 +47,7 @@ labels[:2].view(-1)[2:] = IGNORE_INDEX
 
 args = TrainingArgs(
     model_args={"pretrained_config": {"model_type": "transformer"}},
-    optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
+    optimizer_args={"name": "normal", "patterns": ["*"], "config": {"type": "Adam", "lr": 1e-5}},
     dataset={"train_data_path": ["unused"], "sequence_length": 8},
     save_args={"save_path": "unused", "save_interval": 1},
     training_parameters={

@@ -520,16 +520,7 @@ training_parameters:
   gradient_accumulation_steps: 1
   eval_during_training: true
 
-optimizer_args:
-  param_groups: configs/param-groups/adam-hyperball.yml
-  config:
-    type: AdamHyperball
-    lr: 0.01
-    weight_decay: 0.1
-    betas:
-      - 0.9
-      - 0.95
-    eps: 1e-10
+optimizer_args: configs/optimizers/adam-hyperball.yml
 
 lr_scheduler_args:
   type: LinearScheduler

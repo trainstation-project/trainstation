@@ -41,12 +41,17 @@ def _get_normalization_classes() -> list[type]:
     ]
 
 
-@pytest.mark.parametrize("path", sorted(glob.glob(os.path.join(_CONFIGS_DIR, "param-groups", "*.yml"))))
+@pytest.mark.parametrize("path", sorted(glob.glob(os.path.join(_CONFIGS_DIR, "optimizers", "*.yml"))))
 def test_no_weight_decay_covers_every_normalization(path: str) -> None:
     # module_matches compares the exact class name, every normalization (a subclass too) has to be listed
-    (group,) = [group for group in load_yaml(path) if group["name"] == "no_weight_decay"]
-    class_names = {match["class_name"] for match in group["module_matches"] if "weight" in match["parameter_names"]}
+    (optimizer_args,) = [
+        optimizer_args for optimizer_args in load_yaml(path) if optimizer_args["name"] == "no_weight_decay"
+    ]
+    class_names = {
+        match["class_name"] for match in optimizer_args["module_matches"] if "weight" in match["parameter_names"]
+    }
 
     normalization_classes = {cls.__name__ for cls in _get_normalization_classes()}
     assert normalization_classes == {"LayerNorm", "RMSNorm", "PNorm"}
     assert normalization_classes <= class_names
+    assert optimizer_args["config"]["weight_decay"] == 0

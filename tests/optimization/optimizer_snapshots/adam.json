@@ -1,40 +1,16 @@
 {
-    "hyperball": {
-        "kwargs": {
-            "betas": [
-                0.9,
-                0.95
-            ],
-            "eps": 1e-10,
-            "hyperball": true,
-            "lr": 0.001,
-            "maximize": false,
-            "weight_decay": 0
-        },
-        "params": [
-            "blocks.0.mlp_block.down_projection.weight",
-            "blocks.0.mlp_block.up_projection.weight",
-            "blocks.0.sequence_mixer.input_projection.weight",
-            "blocks.0.sequence_mixer.output_projection.weight",
-            "blocks.1.mlp_block.down_projection.weight",
-            "blocks.1.mlp_block.shared_expert.down_projection.weight",
-            "blocks.1.mlp_block.shared_expert.up_projection.weight",
-            "blocks.1.mlp_block.up_projection.weight",
-            "blocks.1.sequence_mixer.input_projection.weight",
-            "blocks.1.sequence_mixer.output_projection.weight"
-        ]
-    },
     "no_weight_decay": {
-        "kwargs": {
+        "config": {
+            "type": "Adam",
+            "lr": 0.01,
             "betas": [
                 0.9,
                 0.95
             ],
             "eps": 1e-10,
+            "weight_decay": 0.0,
             "hyperball": false,
-            "lr": 0.001,
-            "maximize": false,
-            "weight_decay": 0
+            "maximize": false
         },
         "params": [
             "blocks.0.mlp_block.down_projection.bias",
@@ -53,19 +29,30 @@
         ]
     },
     "normal": {
-        "kwargs": {
+        "config": {
+            "type": "Adam",
+            "lr": 0.01,
             "betas": [
                 0.9,
                 0.95
             ],
             "eps": 1e-10,
+            "weight_decay": 0.1,
             "hyperball": false,
-            "lr": 0.001,
-            "maximize": false,
-            "weight_decay": 0.1
+            "maximize": false
         },
         "params": [
+            "blocks.0.mlp_block.down_projection.weight",
+            "blocks.0.mlp_block.up_projection.weight",
+            "blocks.0.sequence_mixer.input_projection.weight",
+            "blocks.0.sequence_mixer.output_projection.weight",
+            "blocks.1.mlp_block.down_projection.weight",
             "blocks.1.mlp_block.router.weight",
+            "blocks.1.mlp_block.shared_expert.down_projection.weight",
+            "blocks.1.mlp_block.shared_expert.up_projection.weight",
+            "blocks.1.mlp_block.up_projection.weight",
+            "blocks.1.sequence_mixer.input_projection.weight",
+            "blocks.1.sequence_mixer.output_projection.weight",
             "embedding.weight",
             "lm_head.weight",
             "position_embedding.weight"
