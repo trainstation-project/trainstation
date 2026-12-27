@@ -160,7 +160,7 @@ def _get_param_groups_with_names(
 
             params_group_kwargs["lr"] = optimizer_config["lr"] / model.config.m_width
 
-        # the optimizer (like Muon) splits the weights of the group in the heads of the matched attention, its
+        # the optimizer (like MuonW) splits the weights of the group in the heads of the matched attention, its
         # head_dim is inferred from the attention
         if params_group_kwargs.pop("split_heads", False):
             assert "head_dim" not in params_group_kwargs, "the head_dim of split_heads is inferred from the attention"

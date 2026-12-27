@@ -17,7 +17,7 @@ from trainstation.optimization import (
     get_optimizer_container,
     get_param_groups_list,
 )
-from trainstation.optimization.optimizer import SGD, AdamW, Muon
+from trainstation.optimization.optimizer import SGD, AdamW, MuonW
 
 
 class _Block(nn.Module):
@@ -266,7 +266,7 @@ def test_optimizer_container_state_dict_before_the_first_step() -> None:
 
 
 def _distribute_parameters(model: nn.Module, mesh: DeviceMesh) -> nn.Module:
-    """the parameters as DTensors like FSDP's (Muon needs DTensor parameters)"""
+    """the parameters as DTensors like FSDP's (MuonW needs DTensor parameters)"""
 
     def partition(name: str, module: nn.Module, mesh: DeviceMesh) -> None:
         for param_name, param in list(module.named_parameters(recurse=False)):
@@ -282,13 +282,13 @@ def test_muon_trains_the_matrices_and_adamw_the_rest() -> None:
             name="muon", module_matches=[ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])]
         )
         optimizers = get_optimizer_container(
-            [_optimizer_args([matrices], type="Muon"), _optimizer_args(type="AdamW")], ModelContainer([model])
+            [_optimizer_args([matrices], type="MuonW"), _optimizer_args(type="AdamW")], ModelContainer([model])
         )
 
-        assert [type(optimizer) for optimizer in optimizers] == [Muon, AdamW]
+        assert [type(optimizer) for optimizer in optimizers] == [MuonW, AdamW]
         assert _param_ids(optimizers[0].param_groups[0]) == {id(model.block.linear.weight), id(model.head.weight)}
 
-        # every parameter of Muon needs a gradient
+        # every parameter of MuonW needs a gradient
         for param in model.parameters():
             param.grad = torch.ones_like(param)
 
@@ -325,7 +325,7 @@ def test_split_heads_infers_the_head_dim() -> None:
         attention = _distribute_parameters(_attention(), mesh)
         optimizers = get_optimizer_container(
             [
-                _optimizer_args([_attention_group("input_projection.weight")], type="Muon"),
+                _optimizer_args([_attention_group("input_projection.weight")], type="MuonW"),
                 _optimizer_args(type="AdamW"),
             ],
             ModelContainer([attention]),
@@ -342,7 +342,7 @@ def test_heads_are_not_split_by_default() -> None:
         attention = _distribute_parameters(_attention(), mesh)
         optimizers = get_optimizer_container(
             [
-                _optimizer_args([_attention_group("input_projection.weight", split_heads=False)], type="Muon"),
+                _optimizer_args([_attention_group("input_projection.weight", split_heads=False)], type="MuonW"),
                 _optimizer_args(),
             ],
             ModelContainer([attention]),
@@ -355,7 +355,7 @@ def test_gated_attention_splits_the_query_key_value_and_gate_in_heads() -> None:
     with single_rank_data_parallel_mesh() as mesh:
         attention = _distribute_parameters(_attention(attention_gate=True), mesh)
         optimizers = get_optimizer_container(
-            [_optimizer_args([_attention_group("input_projection.weight")], type="Muon"), _optimizer_args()],
+            [_optimizer_args([_attention_group("input_projection.weight")], type="MuonW"), _optimizer_args()],
             ModelContainer([attention]),
         )
 

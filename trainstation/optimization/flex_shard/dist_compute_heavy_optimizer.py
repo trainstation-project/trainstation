@@ -1512,7 +1512,7 @@ def _normalize_dim(dim: int, ndim: int) -> int:
 
 def _after_load_state_dict(optimizer: Optimizer) -> None:
     optimizer = cast(DistComputeHeavyOptimizer, optimizer)
-    # Optimizer.load_state_dict restores group values (like Muon's ns_steps_and_coefficients) after
+    # Optimizer.load_state_dict restores group values (like MuonW's ns_steps_and_coefficients) after
     # construction, and those values affect compute planning and buffer sizes.
     optimizer._validate_groups()
     optimizer._initialize_plan(optimizer._parameter_compute_layouts)
