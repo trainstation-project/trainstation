@@ -14,7 +14,7 @@ from trainstation.arguments import ModuleParameterMatch, OptimizerArgs
 from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import RMSNorm, Transformer
 from trainstation.optimization import OptimizerContainer, get_optimizer_container
-from trainstation.optimization.optimizer import SGD, Adam, Muon, MuonHyperball, Optimizer
+from trainstation.optimization.optimizer import SGD, Adam, Muon, Optimizer
 from trainstation.utils import load_yaml
 
 
@@ -435,7 +435,7 @@ def test_optimizers_of_the_configs(name: str, wrapper: str) -> None:
         assert _get_optimizers_of_the_config(name, wrapper) == json.load(f)
 
 
-@pytest.mark.parametrize("name,muon_class", [("muon", Muon), ("muon-hyperball", MuonHyperball)])
+@pytest.mark.parametrize("name,muon_class", [("muon", Muon), ("muon-hyperball", Muon)])
 def test_the_muon_configs_train_every_parameter(name: str, muon_class: type) -> None:
     # Adam trains the norms, the biases, the embeddings and the router, Muon the heads of the attention and the other
     # matrices of the blocks

@@ -49,7 +49,8 @@
       parameter_names:
         - input_projection.weight
   config:
-    type: MuonHyperball
+    type: Muon
+    hyperball: true
     lr: 0.01
     weight_decay: 0
     head_dim: 128
@@ -58,6 +59,7 @@
   patterns:
     - "*"
   config:
-    type: MuonHyperball
+    type: Muon
+    hyperball: true
     lr: 0.01
     weight_decay: 0

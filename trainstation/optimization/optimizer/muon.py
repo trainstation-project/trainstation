@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import torch
-from torch.distributed.tensor import DTensor, Shard
+import torch.distributed as dist
+from torch.distributed.tensor import DTensor, Replicate, Shard
+from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
 
 from trainstation.config_utils import Buildable
 from trainstation.optimization.flex_shard import (
@@ -130,6 +133,41 @@ def _are_valid_ns_steps_and_coefficients(steps_and_coefficients: Any) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class _HyperballLayout:
+    """the spheres of a parameter: every `unit_size` consecutive indices of its first dimension are on their own
+    sphere (a whole matrix, a head of rows or an expert)"""
+
+    param: DTensor
+    num_units: int
+    # the sphere of every index of the first dimension of the local shard
+    local_unit_ids: torch.Tensor
+    # the shape the radius of every local index of the first dimension is broadcast to the local shard with
+    broadcast_shape: tuple[int, ...]
+
+
+def _check_storage_placements(param: Any) -> None:
+    """the parameters are sharded on the first dimension on the sharding axis and replicated on the other axes (FSDP),
+    the norms are reduced over the sharding axis"""
+
+    assert isinstance(param, DTensor), "Muon on the hyperball needs DTensor parameters"
+
+    mesh = param.device_mesh
+    assert (
+        _SHARDING_MESH_AXIS in mesh.mesh_dim_names
+    ), f"the parameters should be on a mesh with the {_SHARDING_MESH_AXIS} axis"
+
+    for name, placement in zip(mesh.mesh_dim_names, param.placements):
+        if name == _SHARDING_MESH_AXIS:
+            assert placement == Shard(0) or (
+                placement == Replicate() and mesh.size(mesh.mesh_dim_names.index(name)) == 1
+            ), f"the parameters should be sharded on their first dimension on the {_SHARDING_MESH_AXIS} axis"
+        else:
+            assert (
+                placement == Replicate()
+            ), "the parameters should be replicated on the axes other than the sharding one"
+
+
 class Muon(DistComputeHeavyOptimizer, Buildable):
     """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
@@ -143,6 +181,15 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         - the experts (3D) are split on the expert dimension, every rank orthogonalizes whole experts
         - with a `head_dim` the 2D weights (like the query, key and value projection of the attention) are split in
           blocks of `head_dim` rows (the heads), every rank orthogonalizes whole heads
+
+    with `hyperball` (lm-engine's MuonHyperball) every matrix (every head with a `head_dim` and every expert) keeps the
+    norm R it had at the start, the orthogonalized update is normalized, every step moves the matrix by lr * R along it
+    and projects the matrix back on its sphere (the weight decay and adjust_lr_fn aren't used):
+        u <- NS(momentum) / ||NS(momentum)||
+        W <- W - lr * R * u
+        W <- R * W / ||W||
+    the radii are reduced over the shards of the parameters, the norms of the updated matrices are reduced together
+    (one all-reduce) after the matrices are updated
 
     every parameter of the optimizer needs a gradient at every step
     """
@@ -166,6 +213,9 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         # number of rows of the blocks (the heads) the 2D weights are split in (like the head_dim of the query, key and
         # value projection of the attention), None keeps the matrices whole
         head_dim: int | None = None
+        # Muon on the hyperball (lm-engine's MuonHyperball): every matrix (every head with a head_dim and every expert)
+        # keeps the norm it had at the start, the weight decay and adjust_lr_fn aren't used
+        hyperball: bool = False
 
         def model_post_init(self, __context: Any) -> None:
             super().model_post_init(__context)
@@ -202,6 +252,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             config.eps,
             config.adjust_lr_fn,
             config.head_dim,
+            config.hyperball,
         )
 
     def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
@@ -261,8 +312,15 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             _orthogonalize(compute, steps_and_coefficients=self.config.ns_steps_and_coefficients, eps=self.config.eps)
         )
 
+        if self.config.hyperball:
+            # every matrix of a batch (a head or an expert) normalized on its own, the norms in at least fp32
+            norms = compute.norm(dim=(-2, -1), keepdim=True, dtype=torch.promote_types(compute.dtype, torch.float32))
+            compute.div_(norms.add_(self.config.eps))
+
     def _apply_update(self, compute_layout: _ParameterComputeLayout, direction: torch.Tensor) -> None:
-        """applies the decoupled weight decay and the orthogonalized direction to the shard of the parameter"""
+        """applies the decoupled weight decay and the orthogonalized direction to the shard of the parameter, on the
+        hyperball moves the shard by lr * R along the normalized direction (the projection on the sphere is after every
+        parameter is updated)"""
 
         lr = self.lr
 
@@ -270,13 +328,104 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         if compute_layout.storage_is_compute_ready:
             param = param.detach()
 
-        param.mul_(1 - lr * self.config.weight_decay)
-        param.add_(direction, alpha=-lr * _get_lr_ratio(self.config.adjust_lr_fn, compute_layout.global_compute_shape))
+        if self.config.hyperball:
+            param.addcmul_(direction, self._get_local_radii(compute_layout.param), value=-lr)
+        else:
+            param.mul_(1 - lr * self.config.weight_decay)
+            param.add_(
+                direction, alpha=-lr * _get_lr_ratio(self.config.adjust_lr_fn, compute_layout.global_compute_shape)
+            )
 
         torch.autograd.graph.increment_version(compute_layout.param)
+
+    @torch.no_grad()
+    def step(self) -> None:
+        super().step()
+
+        if self.config.hyperball:
+            # project every updated matrix back on its sphere
+            for layout, norm in zip(self._hyperball_layouts, self._get_norms()):
+                radius = self.state[layout.param]["radius"]
+                scale = (radius / norm.add_(self.config.eps))[layout.local_unit_ids].view(layout.broadcast_shape)
+
+                layout.param.to_local().mul_(scale.to(layout.param.dtype))
+                torch.autograd.graph.increment_version(layout.param)
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
         # the momentum exists from the start (in the layout of the parameter, like the gradient)
         for param in self.params:
             self.state[param] = {"momentum_buffer": torch.zeros_like(param)}
+
+        if self.config.hyperball:
+            self._hyperball_layouts = self._get_hyperball_layouts()
+            self._hyperball_layout_by_param = {layout.param: layout for layout in self._hyperball_layouts}
+
+            # the norm every sphere keeps (the same on every rank)
+            for layout, norm in zip(self._hyperball_layouts, self._get_norms()):
+                self.state[layout.param]["radius"] = norm
+
+    def _get_hyperball_layouts(self) -> list[_HyperballLayout]:
+        layouts = []
+        head_dim = self.config.head_dim
+
+        for param in self.params:
+            _check_storage_placements(param)
+
+            if param.ndim == 3:
+                # an expert
+                unit_size = 1
+            elif head_dim is not None:
+                # a head
+                unit_size = head_dim
+            else:
+                # the whole matrix
+                unit_size = param.size(0)
+
+            local_shape, global_offset = compute_local_shape_and_global_offset(
+                param.shape, param.device_mesh, param.placements
+            )
+
+            local_indices = torch.arange(local_shape[0], device=param.to_local().device) + global_offset[0]
+
+            layouts.append(
+                _HyperballLayout(
+                    param=param,
+                    num_units=param.size(0) // unit_size,
+                    local_unit_ids=local_indices // unit_size,
+                    broadcast_shape=(-1,) + (1,) * (param.ndim - 1),
+                )
+            )
+
+        return layouts
+
+    def _get_local_radii(self, param: DTensor) -> torch.Tensor:
+        """the radius of every index of the first dimension of the local shard, broadcast to the local shard"""
+
+        layout = self._hyperball_layout_by_param[param]
+        radius = self.state[param]["radius"]
+        return radius[layout.local_unit_ids].view(layout.broadcast_shape).to(param.dtype)
+
+    def _get_norms(self) -> list[torch.Tensor]:
+        """the norm of every sphere of every parameter (fp32, the same on every rank), the sums of squares of the local
+        shards are reduced over the sharding axis together (one all-reduce)"""
+
+        squared_norms = []
+        for layout in self._hyperball_layouts:
+            local = layout.param.to_local().detach()
+            # sum of squares of every index of the first dimension, summed per sphere
+            dtype = torch.promote_types(local.dtype, torch.float32)
+            squares = local.flatten(1).to(dtype).square().sum(dim=1)
+            squared_norm = torch.zeros(layout.num_units, dtype=dtype, device=local.device)
+            squared_norms.append(squared_norm.index_add_(0, layout.local_unit_ids, squares))
+
+        if len(squared_norms) == 0:
+            return []
+
+        flat = torch.cat(squared_norms)
+
+        mesh = self._hyperball_layouts[0].param.device_mesh
+        if mesh.size(mesh.mesh_dim_names.index(_SHARDING_MESH_AXIS)) > 1:
+            dist.all_reduce(flat, group=mesh.get_group(_SHARDING_MESH_AXIS))
+
+        return list(flat.sqrt_().split([layout.num_units for layout in self._hyperball_layouts]))
