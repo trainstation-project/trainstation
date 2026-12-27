@@ -9,7 +9,7 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoi
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import distribute_module
 
-from tests.helpers import distribute_like_fsdp, get_toy_transformer, single_rank_data_parallel_mesh
+from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
 from trainstation.arguments import ModuleParameterMatch, OptimizerArgs
 from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import RMSNorm, Transformer
@@ -437,8 +437,8 @@ def test_optimizers_of_the_configs(name: str, wrapper: str) -> None:
 
 @pytest.mark.parametrize("name,muon_class", [("muon", Muon), ("muon-hyperball", Muon)])
 def test_the_muon_configs_train_every_parameter(name: str, muon_class: type) -> None:
-    # Adam trains the norms, the biases, the embeddings and the router, Muon the heads of the attention and the other
-    # matrices of the blocks
+    # Adam trains the norms, the biases, the embeddings and the router, Muon the heads of the attention, the experts
+    # (batched_tensors) and the other matrices of the blocks
     optimizer_args_list = load_yaml(os.path.join(_CONFIGS_DIR, f"{name}.yml"))
     for optimizer_args in optimizer_args_list:
         if optimizer_args["name"] == "attention_heads":
@@ -446,17 +446,23 @@ def test_the_muon_configs_train_every_parameter(name: str, muon_class: type) -> 
             optimizer_args["config"]["head_dim"] = 4
 
     with single_rank_data_parallel_mesh() as mesh:
-        model = _distribute_parameters(get_toy_transformer(64), mesh)
+        model = _distribute_parameters(_get_transformer("none"), mesh)
         optimizers = get_optimizer_container(
             [OptimizerArgs(**optimizer_args) for optimizer_args in optimizer_args_list], ModelContainer([model])
         )
 
-        assert [type(optimizer) for optimizer in optimizers] == [Adam, Adam, muon_class, muon_class]
+        assert [type(optimizer) for optimizer in optimizers] == [Adam, Adam, muon_class, muon_class, muon_class]
         assert all(
             name.endswith("sequence_mixer.input_projection.weight")
             for name in _param_names(optimizers["attention_heads"])
         )
-        assert all(param.ndim in [2, 3] for optimizer in list(optimizers)[2:] for param in optimizer.params)
+        assert all(param.ndim == 3 for param in optimizers["experts"].params)
+        assert all(
+            param.ndim == 2
+            for optimizer in list(optimizers)[2:]
+            if optimizer is not optimizers["experts"]
+            for param in optimizer.params
+        )
 
         for param in model.parameters():
             param.grad = torch.randn_like(param)
