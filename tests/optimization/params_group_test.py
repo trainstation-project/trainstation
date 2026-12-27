@@ -119,8 +119,8 @@ def _get_param_groups(model: torch.nn.Module, path: str, optimizer_config: dict)
 @pytest.mark.parametrize(
     "name,optimizer_config",
     [
-        ("normal", {"type": "AdamW"}),
-        ("mup", {"type": "AdamW", "weight_decay": 0.1}),
+        ("adamw-normal", {"type": "AdamW"}),
+        ("adamw-mup", {"type": "AdamW", "weight_decay": 0.1}),
         ("adam-hyperball", {"type": "AdamHyperball"}),
     ],
 )

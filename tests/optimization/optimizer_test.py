@@ -308,7 +308,9 @@ def test_muon_and_adamw_param_groups_configs() -> None:
         muon, adamw = get_optimizer_container(
             [
                 OptimizerArgs(param_groups="configs/param-groups/muonw.yml", config={"type": "MuonW", "lr": _LR}),
-                OptimizerArgs(param_groups="configs/param-groups/normal.yml", config={"type": "AdamW", "lr": _LR}),
+                OptimizerArgs(
+                    param_groups="configs/param-groups/adamw-normal.yml", config={"type": "AdamW", "lr": _LR}
+                ),
             ],
             ModelContainer([model]),
         )
