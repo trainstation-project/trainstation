@@ -1,4 +1,4 @@
-from trainstation.optimization.optimizer.adamw import AdamW, adamw
+from trainstation.optimization.optimizer.adam import Adam, adam
 from trainstation.optimization.optimizer.base import Optimizer
 from trainstation.optimization.optimizer.container import (
     OptimizerContainer,

@@ -14,7 +14,7 @@ from trainstation.arguments import ModuleParameterMatch, OptimizerArgs
 from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import RMSNorm, Transformer
 from trainstation.optimization import OptimizerContainer, get_optimizer_container
-from trainstation.optimization.optimizer import SGD, AdamW, MuonW, Optimizer
+from trainstation.optimization.optimizer import SGD, Adam, MuonW, Optimizer
 from trainstation.utils import load_yaml
 
 
@@ -70,14 +70,14 @@ def _param_names(optimizer: Optimizer) -> list[str]:
 
 
 def _two_optimizers() -> list[OptimizerArgs]:
-    # SGD trains the weights and AdamW the rest
-    return [_optimizer_args("weights", ["*.weight"]), _optimizer_args(type="AdamW")]
+    # SGD trains the weights and Adam the rest
+    return [_optimizer_args("weights", ["*.weight"]), _optimizer_args(type="Adam")]
 
 
 # building the optimizers
 
 
-@pytest.mark.parametrize("optimizer_class", [AdamW, SGD])
+@pytest.mark.parametrize("optimizer_class", [Adam, SGD])
 def test_one_optimizer_trains_every_parameter(optimizer_class: type) -> None:
     model = _Model()
     optimizers = get_optimizer_container([_optimizer_args(type=optimizer_class.__name__)], ModelContainer([model]))
@@ -103,9 +103,9 @@ def test_rejects_a_component_that_isnt_an_optimizer() -> None:
 
 def test_every_optimizer_has_its_own_config() -> None:
     model = _Model()
-    no_weight_decay = _optimizer_args("no_weight_decay", ["*.bias", "block.norm.*"], type="AdamW", weight_decay=0)
+    no_weight_decay = _optimizer_args("no_weight_decay", ["*.bias", "block.norm.*"], type="Adam", weight_decay=0)
     optimizers = get_optimizer_container(
-        [no_weight_decay, _optimizer_args(type="AdamW", weight_decay=0.1)], ModelContainer([model])
+        [no_weight_decay, _optimizer_args(type="Adam", weight_decay=0.1)], ModelContainer([model])
     )
 
     assert list(optimizers.keys()) == ["no_weight_decay", "normal"]
@@ -310,15 +310,15 @@ def _distribute_parameters(model: nn.Module, mesh: DeviceMesh) -> nn.Module:
     return distribute_module(model, mesh, partition)
 
 
-def test_muon_trains_the_matrices_and_adamw_the_rest() -> None:
+def test_muon_trains_the_matrices_and_adam_the_rest() -> None:
     with single_rank_data_parallel_mesh() as mesh:
         model = _distribute_parameters(_Model(), mesh)
         matrices = _optimizer_args(
             "muon", [], [ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])], type="MuonW"
         )
-        optimizers = get_optimizer_container([matrices, _optimizer_args(type="AdamW")], ModelContainer([model]))
+        optimizers = get_optimizer_container([matrices, _optimizer_args(type="Adam")], ModelContainer([model]))
 
-        assert [type(optimizer) for optimizer in optimizers] == [MuonW, AdamW]
+        assert [type(optimizer) for optimizer in optimizers] == [MuonW, Adam]
         assert _param_names(optimizers["muon"]) == ["block.linear.weight", "head.weight"]
 
         # every parameter of MuonW needs a gradient
@@ -428,7 +428,7 @@ def _get_optimizers_of_the_config(name: str, wrapper: str) -> dict[str, dict]:
 @pytest.mark.parametrize(
     "wrapper", ["none", "torch_compile", "activation_checkpointing", "activation_checkpointing_and_torch_compile"]
 )
-@pytest.mark.parametrize("name", ["adamw", "adam-hyperball"])
+@pytest.mark.parametrize("name", ["adam", "adam-hyperball"])
 def test_optimizers_of_the_configs(name: str, wrapper: str) -> None:
     # a change of a config or of the matching has to update the snapshot
     with open(os.path.join(_SNAPSHOTS_DIR, f"{name}.json")) as f:

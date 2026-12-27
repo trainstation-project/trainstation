@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 
 from tests.helpers import get_optimizer
-from trainstation.optimization.optimizer import AdamW, adamw
+from trainstation.optimization.optimizer import Adam, adam
 
 
 def _model() -> nn.Module:
@@ -31,18 +31,18 @@ def _train(model: nn.Module, optimizer, num_steps: int) -> None:
         {"maximize": True},
     ],
 )
-def test_adamw_matches_torch_adamw(class_args: dict) -> None:
+def test_adam_matches_torch_adamw(class_args: dict) -> None:
     model = _model()
     torch_model = copy.deepcopy(model)
 
-    optimizer = get_optimizer(AdamW.Config(lr=0.01, **class_args), model)
+    optimizer = get_optimizer(Adam.Config(lr=0.01, **class_args), model)
     torch_optimizer = torch.optim.AdamW(torch_model.parameters(), lr=0.01, foreach=True, **class_args)
 
     _train(model, optimizer, num_steps=5)
     _train(torch_model, torch_optimizer, num_steps=5)
 
     for param, torch_param in zip(model.parameters(), torch_model.parameters()):
-        # the same ops as torch's foreach AdamW
+        # the same ops as torch's foreach Adam
         assert torch.equal(param, torch_param)
 
         state = optimizer.state[param]
@@ -52,9 +52,9 @@ def test_adamw_matches_torch_adamw(class_args: dict) -> None:
             assert torch.equal(state[key], torch_state[key]), key
 
 
-def test_adamw_state_exists_before_the_first_step() -> None:
+def test_adam_state_exists_before_the_first_step() -> None:
     model = _model()
-    optimizer = get_optimizer(AdamW.Config(lr=0.01), model)
+    optimizer = get_optimizer(Adam.Config(lr=0.01), model)
 
     for param in model.parameters():
         state = optimizer.state[param]
@@ -64,9 +64,9 @@ def test_adamw_state_exists_before_the_first_step() -> None:
             assert torch.equal(state[key], torch.zeros_like(param)), key
 
 
-def test_adamw_leaves_the_gradients_unchanged() -> None:
+def test_adam_leaves_the_gradients_unchanged() -> None:
     model = _model()
-    optimizer = get_optimizer(AdamW.Config(lr=0.01, maximize=True), model)
+    optimizer = get_optimizer(Adam.Config(lr=0.01, maximize=True), model)
 
     model(torch.ones(2, 4)).sum().backward()
     gradients = [param.grad.clone() for param in model.parameters()]
@@ -76,21 +76,21 @@ def test_adamw_leaves_the_gradients_unchanged() -> None:
         assert torch.equal(param.grad, gradient)
 
 
-def test_adamw_creates_the_state_with_the_optimizer() -> None:
+def test_adam_creates_the_state_with_the_optimizer() -> None:
     model = _model()
-    optimizer = get_optimizer(AdamW.Config(lr=0.01), model)
+    optimizer = get_optimizer(Adam.Config(lr=0.01), model)
 
     assert optimizer.state[model[0].bias]["step"] == 0
     assert torch.equal(optimizer.state[model[0].weight]["exp_avg"], torch.zeros_like(model[0].weight))
     assert optimizer.state_dict()["lr.0.weight"] == 0.01
 
 
-def test_adamw_function_updates_the_state_in_place() -> None:
+def test_adam_function_updates_the_state_in_place() -> None:
     param = torch.ones(2)
     gradient = torch.full((2,), 0.5)
     step, exp_avg, exp_avg_sq = torch.tensor(0.0), torch.zeros(2), torch.zeros(2)
 
-    adamw(
+    adam(
         params=[param],
         gradients=[gradient],
         steps=[step],
@@ -113,7 +113,7 @@ def test_adamw_function_updates_the_state_in_place() -> None:
 
 def test_invalid_betas_are_rejected() -> None:
     with pytest.raises(ValueError, match="invalid betas"):
-        AdamW.Config(lr=0.01, betas=(0.9, 1.0))
+        Adam.Config(lr=0.01, betas=(0.9, 1.0))
 
 
 # with hyperball
@@ -123,11 +123,11 @@ _BETAS = (0.9, 0.95)
 _EPS = 1e-10
 
 
-def _hyperball_optimizer(params: list[torch.Tensor], **kwargs) -> AdamW:
+def _hyperball_optimizer(params: list[torch.Tensor], **kwargs) -> Adam:
     for param in params:
         param.requires_grad_()
 
-    return AdamW.Config(lr=_LR, betas=_BETAS, eps=_EPS, hyperball=True, **kwargs)(
+    return Adam.Config(lr=_LR, betas=_BETAS, eps=_EPS, hyperball=True, **kwargs)(
         params=params, param_names=[f"p{i}" for i in range(len(params))]
     )
 
@@ -141,7 +141,7 @@ def _hyperball_optimizer(params: list[torch.Tensor], **kwargs) -> AdamW:
     ],
 )
 def test_adam_hyperball_moves_along_the_normalized_adam_update(param: list, gradients: list) -> None:
-    # lm-engine's reference: the step of AdamW (without weight decay) normalized, scaled by lr * R and projected back on
+    # lm-engine's reference: the step of Adam (without weight decay) normalized, scaled by lr * R and projected back on
     # the sphere of radius R
     W = torch.tensor(param)
     optimizer = _hyperball_optimizer([W])
@@ -246,8 +246,8 @@ def test_adam_hyperball_state_round_trips_through_the_flat_state_dict() -> None:
 def test_only_the_parameters_on_the_hyperball_have_a_radius() -> None:
     model = nn.Linear(4, 8)
 
-    assert "radius" in get_optimizer(AdamW.Config(lr=_LR, hyperball=True), model).state[model.weight]
-    assert "radius" not in get_optimizer(AdamW.Config(lr=_LR), model).state[model.weight]
+    assert "radius" in get_optimizer(Adam.Config(lr=_LR, hyperball=True), model).state[model.weight]
+    assert "radius" not in get_optimizer(Adam.Config(lr=_LR), model).state[model.weight]
 
 
 def test_the_weight_decay_isnt_used_on_the_hyperball() -> None:
@@ -256,7 +256,7 @@ def test_the_weight_decay_isnt_used_on_the_hyperball() -> None:
     states = dict(steps=[torch.tensor(0.0)], exp_avgs=[torch.zeros(2)], exp_avg_sqs=[torch.zeros(2)])
 
     with pytest.raises(AssertionError, match="weight decay"):
-        adamw(params=[W], gradients=[torch.ones(2)], **states, weight_decay=0.1, **kwargs)
+        adam(params=[W], gradients=[torch.ones(2)], **states, weight_decay=0.1, **kwargs)
 
     # the weight decay of the config isn't passed to the update
     optimizer = _hyperball_optimizer([W], weight_decay=0.1)

@@ -48,7 +48,7 @@ model = Transformer.Config(**config)()
 
 args = TrainingArgs(
     model_args={"pretrained_config": {"model_type": "transformer"}},
-    optimizer_args={"name": "normal", "patterns": ["*"], "config": {"type": "AdamW", "lr": 1e-5}},
+    optimizer_args={"name": "normal", "patterns": ["*"], "config": {"type": "Adam", "lr": 1e-5}},
     dataset={"train_data_path": ["unused"], "sequence_length": 6},
     save_args={"save_path": "unused", "save_interval": 1},
     training_parameters={

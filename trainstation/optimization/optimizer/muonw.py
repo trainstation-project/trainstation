@@ -134,7 +134,7 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
     """MuonW (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
     (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer of
-    `optimizer_args` (like AdamW)
+    `optimizer_args` (like Adam)
 
     the parameters are DTensors sharded on the data parallel `fsdp` axis, FlexShard moves every matrix to the rank
     that orthogonalizes it (the work is balanced across the ranks) and the update back to the shards, in buckets of a

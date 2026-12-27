@@ -279,7 +279,7 @@ def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
     for depth, parent in enumerate(parents):
         index = _get_value_index(mapping, parent)
 
-        # a value set inside a YAML file the config points to (like optimizer_args: configs/optimizers/adamw.yml),
+        # a value set inside a YAML file the config points to (like optimizer_args: configs/optimizers/adam.yml),
         # the file is inlined in the config of the trial
         if index is not None and _is_yaml_path(mapping.value[index][1]):
             key_node, path_node = mapping.value[index]

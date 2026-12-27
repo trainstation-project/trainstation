@@ -237,7 +237,7 @@ def test_resume_from_state_dict(scheduler_class: type) -> None:
 def _optimizers():
     # an optimizer for the weight and one for the bias
     optimizer_args_list = [
-        OptimizerArgs(name=name, patterns=[name], config={"type": "AdamW", "lr": 1.0}) for name in ["weight", "bias"]
+        OptimizerArgs(name=name, patterns=[name], config={"type": "Adam", "lr": 1.0}) for name in ["weight", "bias"]
     ]
     return get_optimizer_container(optimizer_args_list, ModelContainer([torch.nn.Linear(2, 2)]))
 

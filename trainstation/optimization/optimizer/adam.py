@@ -9,7 +9,7 @@ from trainstation.config_utils import Buildable
 from trainstation.optimization.optimizer.base import Optimizer
 
 
-class AdamW(Optimizer, Buildable):
+class Adam(Optimizer, Buildable):
     class Config(Optimizer.Config):
         # coefficients of the running averages of the gradient and its square
         betas: tuple[float, float] = (0.9, 0.999)
@@ -30,10 +30,10 @@ class AdamW(Optimizer, Buildable):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        # the state of every parameter exists from the start (the same state as torch's AdamW)
+        # the state of every parameter exists from the start (the same state as torch's Adam)
         for param in self.params:
             state = self.state[param] = {}
-            # the step counts are on the CPU (like torch's AdamW), reading them for the bias corrections doesn't
+            # the step counts are on the CPU (like torch's Adam), reading them for the bias corrections doesn't
             # synchronize with the accelerator
             state["step"] = torch.zeros((), dtype=torch.float32)
             state["exp_avg"] = torch.zeros_like(param)
@@ -56,7 +56,7 @@ class AdamW(Optimizer, Buildable):
         beta1, beta2 = self.config.betas
         hyperball = self.config.hyperball
 
-        adamw(
+        adam(
             params=params,
             gradients=[param.grad for param in params],
             steps=[state["step"] for state in states],
@@ -73,7 +73,7 @@ class AdamW(Optimizer, Buildable):
 
 
 @torch.no_grad()
-def adamw(
+def adam(
     params: list[torch.Tensor],
     gradients: list[torch.Tensor],
     steps: list[torch.Tensor],
@@ -87,7 +87,7 @@ def adamw(
     maximize: bool,
     radii: list[torch.Tensor] | None = None,
 ) -> None:
-    """AdamW update of the parameters and the state (in place) with foreach ops, the gradients don't change, the ops
+    """Adam update of the parameters and the state (in place) with foreach ops, the gradients don't change, the ops
     are the ones of torch's foreach AdamW (so the results are the same), with radii the update of Adam on the
     hyperball (the weight decay isn't used)
 
@@ -97,7 +97,7 @@ def adamw(
         m = beta1 * m + (1 - beta1) * g
         v = beta2 * v + (1 - beta2) * g^2
         u = (m / (1 - beta1^t)) / (sqrt(v) / sqrt(1 - beta2^t) + eps)
-    without radii (AdamW):
+    without radii (Adam):
         p = p * (1 - lr * weight_decay)
         p = p - lr * u
     with the radius R of every parameter (Adam on the hyperball):
@@ -117,7 +117,7 @@ def adamw(
         weight_decay (float): decoupled weight decay, 0 with radii
         maximize (bool): whether to maximize the objective instead of minimizing it
         radii (list[torch.Tensor] | None, optional): norms the parameters are kept at (plain 0-d tensors, the same on
-            every rank), None for AdamW. Defaults to None.
+            every rank), None for Adam. Defaults to None.
     """
 
     assert radii is None or weight_decay == 0, "the weight decay isn't used on the hyperball"

@@ -176,7 +176,7 @@ class OptimizerArgs(BaseArgs):
     module_matches: list[ModuleParameterMatch] = []
     # fallback: matched via fnmatch against the full dotted parameter name, for whatever module_matches didn't claim
     patterns: list[str] = []
-    # the optimizer, the `type` key picks it (SGD, AdamW, MuonW) like the lr scheduler
+    # the optimizer, the `type` key picks it (SGD, Adam, MuonW) like the lr scheduler
     config: Optimizer.Config
 
     def model_post_init(self, __context: Any) -> None:
@@ -361,7 +361,7 @@ class TrainingArgs(BaseArgs):
     @field_validator("optimizer_args", mode="before")
     @classmethod
     def _resolve_optimizer_args(cls, value: Any) -> Any:
-        # a path to a YAML file with the list of optimizers (like configs/optimizers/adamw.yml)
+        # a path to a YAML file with the list of optimizers (like configs/optimizers/adam.yml)
         if isinstance(value, str):
             value = load_yaml(value)
 

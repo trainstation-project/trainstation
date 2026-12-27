@@ -12,7 +12,7 @@
   patterns:
     - "*.bias"
   config:
-    type: AdamW
+    type: Adam
     lr: 0.01
     weight_decay: 0
     betas:
@@ -23,7 +23,7 @@
   patterns:
     - "*"
   config:
-    type: AdamW
+    type: Adam
     lr: 0.01
     weight_decay: 0.1
     betas:

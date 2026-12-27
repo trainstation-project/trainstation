@@ -41,8 +41,8 @@ def _base_config() -> dict:
         "logging_args": {"wandb_args": {"project": "sweep-project", "entity": "sweep-entity"}},
         "save_args": {"save_path": "checkpoints/base", "save_interval": 100},
         "optimizer_args": [
-            {"name": "no_weight_decay", "patterns": ["*.bias"], "config": {"type": "AdamW", "lr": 0.01}},
-            {"name": "normal", "patterns": ["*"], "config": {"type": "AdamW", "lr": 0.01}},
+            {"name": "no_weight_decay", "patterns": ["*.bias"], "config": {"type": "Adam", "lr": 0.01}},
+            {"name": "normal", "patterns": ["*"], "config": {"type": "Adam", "lr": 0.01}},
         ],
     }
 
@@ -545,13 +545,13 @@ optimizer_args:
   patterns:
   - '*.bias'
   config:
-    type: AdamW
+    type: Adam
     lr: 0.002
 - name: normal
   patterns:
   - '*'
   config:
-    type: AdamW
+    type: Adam
     lr: 0.002
 """
 

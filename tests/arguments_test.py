@@ -24,12 +24,12 @@ from trainstation.arguments import (
 from trainstation.data import MegatronDatasetBuilder
 from trainstation.kernels import Kernel
 from trainstation.optimization import CosineScheduler, LinearScheduler
-from trainstation.optimization.optimizer import SGD, AdamW
+from trainstation.optimization.optimizer import SGD, Adam
 
 
 _TRAINING_CONFIG = {
     "model_args": {"pretrained_config": {"model_type": "gpt_base"}},
-    "optimizer_args": {"name": "no_weight_decay", "patterns": ["*.bias"], "config": {"type": "AdamW", "lr": 1e-3}},
+    "optimizer_args": {"name": "no_weight_decay", "patterns": ["*.bias"], "config": {"type": "Adam", "lr": 1e-3}},
     "dataset": {"train_data_path": ["data_text"], "sequence_length": 2048},
     "save_args": {"save_path": "checkpoints", "save_interval": 100},
     "training_parameters": {
@@ -76,7 +76,7 @@ def test_to_dict_roundtrip() -> None:
 
 def test_to_dict_is_safe_yaml() -> None:
     # the config is saved with the checkpoints and loaded with yaml.safe_load when resuming, the tuples (like the
-    # betas of AdamW) are dumped as lists
+    # betas of Adam) are dumped as lists
     args = TrainingArgs(**_training_config())
     config = args.to_dict()
 
@@ -138,12 +138,12 @@ def test_multiple_optimizers() -> None:
     config = _training_config()
     config["optimizer_args"] = [
         {"name": "w", "patterns": ["*.weight"], "config": {"type": "SGD", "lr": 0.1}},
-        {"name": "normal", "patterns": ["*"], "config": {"type": "AdamW", "lr": 0.1}},
+        {"name": "normal", "patterns": ["*"], "config": {"type": "Adam", "lr": 0.1}},
     ]
     args = TrainingArgs(**config)
 
     # the `type` picks the config of the optimizer
-    assert [type(optimizer_args.config) for optimizer_args in args.optimizer_args] == [SGD.Config, AdamW.Config]
+    assert [type(optimizer_args.config) for optimizer_args in args.optimizer_args] == [SGD.Config, Adam.Config]
     assert args.optimizer_args[0].config.lr == 0.1
 
 

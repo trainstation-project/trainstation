@@ -166,7 +166,7 @@ training_parameters:
   gradient_accumulation_steps: 1
   eval_during_training: false
 
-optimizer_args: configs/optimizers/adamw.yml
+optimizer_args: configs/optimizers/adam.yml
 
 lr_scheduler_args:
   type: CosineScheduler

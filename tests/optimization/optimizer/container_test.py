@@ -4,13 +4,13 @@ import torch
 
 from tests.optimization.optimizer_test import _Model, _optimizer_args, _Tail
 from trainstation.containers import ModelContainer
-from trainstation.optimization.optimizer import SGD, AdamW, OptimizerContainer, get_optimizer_container
+from trainstation.optimization.optimizer import SGD, Adam, OptimizerContainer, get_optimizer_container
 
 
 def _two_optimizers(models: list[_Model]) -> OptimizerContainer:
-    # SGD trains the heads and AdamW the rest
+    # SGD trains the heads and Adam the rest
     return get_optimizer_container(
-        [_optimizer_args("head", ["head.*"], momentum=0.9), _optimizer_args(type="AdamW")], ModelContainer(models)
+        [_optimizer_args("head", ["head.*"], momentum=0.9), _optimizer_args(type="Adam")], ModelContainer(models)
     )
 
 
@@ -27,7 +27,7 @@ def test_optimizers_are_keyed_by_name() -> None:
 
     assert list(optimizers.keys()) == ["head", "normal"]
     assert len(optimizers) == 2
-    assert [type(optimizer) for optimizer in optimizers] == [SGD, AdamW]
+    assert [type(optimizer) for optimizer in optimizers] == [SGD, Adam]
     assert [name for name, _ in optimizers.items()] == list(optimizers.keys())
 
     assert optimizers["head"].params == [models[0].head.bias, models[0].head.weight]
