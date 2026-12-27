@@ -1,7 +1,7 @@
 {
     "no_weight_decay": {
         "config": {
-            "type": "AdamHyperball",
+            "type": "AdamW",
             "lr": 0.01,
             "betas": [
                 0.9,
@@ -30,7 +30,7 @@
     },
     "normal": {
         "config": {
-            "type": "AdamHyperball",
+            "type": "AdamW",
             "lr": 0.01,
             "betas": [
                 0.9,
@@ -50,7 +50,7 @@
     },
     "hyperball": {
         "config": {
-            "type": "AdamHyperball",
+            "type": "AdamW",
             "lr": 0.01,
             "betas": [
                 0.9,

@@ -9,6 +9,7 @@
             ],
             "eps": 1e-10,
             "weight_decay": 0.0,
+            "hyperball": false,
             "maximize": false
         },
         "params": [
@@ -37,6 +38,7 @@
             ],
             "eps": 1e-10,
             "weight_decay": 0.1,
+            "hyperball": false,
             "maximize": false
         },
         "params": [

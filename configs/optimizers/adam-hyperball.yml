@@ -12,14 +12,13 @@
   patterns:
     - "*.bias"
   config:
-    type: AdamHyperball
+    type: AdamW
     lr: 0.01
     weight_decay: 0
     betas:
       - 0.9
       - 0.95
     eps: 1e-10
-    hyperball: false
 - name: normal
   module_matches:
     - class_name: Embedding
@@ -35,19 +34,18 @@
       parameter_names:
         - router.weight
   config:
-    type: AdamHyperball
+    type: AdamW
     lr: 0.01
     weight_decay: 0.1
     betas:
       - 0.9
       - 0.95
     eps: 1e-10
-    hyperball: false
 - name: hyperball
   patterns:
     - "*"
   config:
-    type: AdamHyperball
+    type: AdamW
     lr: 0.01
     weight_decay: 0
     betas:
