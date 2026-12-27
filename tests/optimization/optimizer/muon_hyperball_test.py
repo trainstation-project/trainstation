@@ -8,7 +8,7 @@ from torch.distributed.device_mesh import DeviceMesh
 
 from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
 from trainstation.optimization.optimizer import MuonHyperball
-from trainstation.optimization.optimizer import muon as muon_module
+from trainstation.optimization.optimizer import muonw as muonw_module
 from trainstation.optimization.state_dict import get_flat_optimizer_state_dict, load_flat_optimizer_state_dict
 
 
@@ -98,7 +98,7 @@ def fp64_newton_schulz(monkeypatch: pytest.MonkeyPatch) -> None:
 
         return X.transpose(-2, -1) if transposed else X
 
-    monkeypatch.setattr(muon_module, "_orthogonalize", orthogonalize)
+    monkeypatch.setattr(muonw_module, "_orthogonalize", orthogonalize)
 
 
 def _check_against_the_reference(

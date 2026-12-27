@@ -42,7 +42,7 @@ def _get_normalization_classes() -> list[type]:
 
 
 # param groups of the optimizers of the matrices (the first optimizer), the norms go to the next optimizer
-_MATRICES_ONLY_PARAM_GROUPS = ["muon.yml", "muon-hyperball.yml"]
+_MATRICES_ONLY_PARAM_GROUPS = ["muonw.yml", "muon-hyperball.yml"]
 
 
 @pytest.mark.parametrize(
