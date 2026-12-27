@@ -14,7 +14,7 @@ from trainstation.arguments import ModuleParameterMatch, OptimizerArgs
 from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import RMSNorm, Transformer
 from trainstation.optimization import OptimizerContainer, get_optimizer_container
-from trainstation.optimization.optimizer import SGD, Adam, MuonW, Optimizer
+from trainstation.optimization.optimizer import SGD, Adam, Muon, Optimizer
 from trainstation.utils import load_yaml
 
 
@@ -297,11 +297,11 @@ def test_optimizer_container_state_dict_before_the_first_step() -> None:
     assert all(param.grad is None for param in model.parameters())
 
 
-# MuonW
+# Muon
 
 
 def _distribute_parameters(model: nn.Module, mesh: DeviceMesh) -> nn.Module:
-    """the parameters as DTensors like FSDP's (MuonW needs DTensor parameters)"""
+    """the parameters as DTensors like FSDP's (Muon needs DTensor parameters)"""
 
     def partition(name: str, module: nn.Module, mesh: DeviceMesh) -> None:
         for param_name, param in list(module.named_parameters(recurse=False)):
@@ -314,14 +314,14 @@ def test_muon_trains_the_matrices_and_adam_the_rest() -> None:
     with single_rank_data_parallel_mesh() as mesh:
         model = _distribute_parameters(_Model(), mesh)
         matrices = _optimizer_args(
-            "muon", [], [ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])], type="MuonW"
+            "muon", [], [ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])], type="Muon"
         )
         optimizers = get_optimizer_container([matrices, _optimizer_args(type="Adam")], ModelContainer([model]))
 
-        assert [type(optimizer) for optimizer in optimizers] == [MuonW, Adam]
+        assert [type(optimizer) for optimizer in optimizers] == [Muon, Adam]
         assert _param_names(optimizers["muon"]) == ["block.linear.weight", "head.weight"]
 
-        # every parameter of MuonW needs a gradient
+        # every parameter of Muon needs a gradient
         for param in model.parameters():
             param.grad = torch.ones_like(param)
 

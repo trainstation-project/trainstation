@@ -4,15 +4,15 @@ Vendored from TorchTitan's `torchtitan/distributed/flex_shard` (commit `9c519e68
 changes:
 - TorchTitan's `DistMuon` is `DistComputeHeavyOptimizer` (`dist_compute_heavy_optimizer.py`), the redistribution
   without the math: the subclasses implement `_prepare_local`, `_compute_update`, `_apply_update` and
-  `_estimate_compute_cost` and `_hyperparameters_signature` (and the validation of the optimizer state). MuonW's math,
-  hyperparameters and state are in `trainstation/optimization/optimizer/muonw.py` and `build_dist_muon` is dropped
+  `_estimate_compute_cost` and `_hyperparameters_signature` (and the validation of the optimizer state). Muon's math,
+  hyperparameters and state are in `trainstation/optimization/optimizer/muon.py` and `build_dist_muon` is dropped
 - it subclasses trainstation's `Optimizer` (not `torch.optim.Optimizer`): a list of parameters with a single config,
   no param groups, the loaded state is validated again before the next step (instead of a load state dict post hook)
 
 FlexShard provides PyTorch-native building blocks for running optimizer compute
 with layouts that differ from persistent DTensor parameter storage layouts. It
 plans packed storage-to-compute redistribution and overlaps communication with
-optimizer work. MuonW is its initial consumer.
+optimizer work. Muon is its initial consumer.
 
 ## Public API
 
@@ -42,7 +42,7 @@ The public API is exported from `trainstation.optimization.flex_shard`:
   transitions.
 
 Storage placements describe persistent ownership only; they do not define
-MuonW matrix boundaries. Flat matrix-batch compute supports `BlockShard` on at
+Muon matrix boundaries. Flat matrix-batch compute supports `BlockShard` on at
 most one non-unit mesh axis. Storage on that axis may use exact `Shard(0)` or
 `Replicate`; every other non-unit storage mesh axis must be replicated.
 

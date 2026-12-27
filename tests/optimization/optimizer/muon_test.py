@@ -8,19 +8,19 @@ from pydantic import ValidationError
 from torch.distributed.device_mesh import DeviceMesh
 
 from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
-from trainstation.optimization.optimizer import MuonW
+from trainstation.optimization.optimizer import Muon
 
 
 @pytest.fixture(scope="module")
 def mesh() -> Iterator[DeviceMesh]:
-    # MuonW (FlexShard) needs DTensor parameters, on a single rank every matrix is already whole
+    # Muon (FlexShard) needs DTensor parameters, on a single rank every matrix is already whole
     with single_rank_data_parallel_mesh() as mesh:
         yield mesh
 
 
-def _muon(params: list[nn.Parameter], **config) -> MuonW:
+def _muon(params: list[nn.Parameter], **config) -> Muon:
     names = [f"param_{i}" for i in range(len(params))]
-    return MuonW.Config(lr=0.02, **config)(params=params, param_names=names)
+    return Muon.Config(lr=0.02, **config)(params=params, param_names=names)
 
 
 def _parameters(mesh: DeviceMesh, *tensors: torch.Tensor) -> list[nn.Parameter]:
@@ -160,7 +160,7 @@ def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
 )
 def test_muon_validates_its_hyperparameters(hyperparameters: dict) -> None:
     with pytest.raises(ValidationError):
-        MuonW.Config(lr=0.02, **hyperparameters)
+        Muon.Config(lr=0.02, **hyperparameters)
 
 
 def test_head_dim_needs_2d_weights_with_whole_heads(mesh: DeviceMesh) -> None:

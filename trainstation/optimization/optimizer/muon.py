@@ -36,8 +36,8 @@ def _get_compute_layouts_and_buckets(
     bucket_fqns = {}
 
     for name, param in zip(param_names, params, strict=True):
-        assert isinstance(param, DTensor), f"MuonW needs DTensor parameters, {name} isn't one"
-        assert param.ndim in [2, 3], f"MuonW needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
+        assert isinstance(param, DTensor), f"Muon needs DTensor parameters, {name} isn't one"
+        assert param.ndim in [2, 3], f"Muon needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
 
         if head_dim is not None:
             assert param.ndim == 2, f"only 2D weights can be split in heads ({name} has {param.ndim} dimensions)"
@@ -130,8 +130,8 @@ def _are_valid_ns_steps_and_coefficients(steps_and_coefficients: Any) -> bool:
     )
 
 
-class MuonW(DistComputeHeavyOptimizer, Buildable):
-    """MuonW (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
+class Muon(DistComputeHeavyOptimizer, Buildable):
+    """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
     (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer of
     `optimizer_args` (like Adam)
@@ -176,7 +176,7 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
                 self.ns_steps_and_coefficients
             ), f"invalid ns_steps_and_coefficients ({self.ns_steps_and_coefficients})"
 
-    def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> MuonW:
+    def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> Muon:
         compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(
             params, param_names, config.head_dim
         )

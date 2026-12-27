@@ -176,7 +176,7 @@ class OptimizerArgs(BaseArgs):
     module_matches: list[ModuleParameterMatch] = []
     # fallback: matched via fnmatch against the full dotted parameter name, for whatever module_matches didn't claim
     patterns: list[str] = []
-    # the optimizer, the `type` key picks it (SGD, Adam, MuonW) like the lr scheduler
+    # the optimizer, the `type` key picks it (SGD, Adam, Muon) like the lr scheduler
     config: Optimizer.Config
 
     def model_post_init(self, __context: Any) -> None:
