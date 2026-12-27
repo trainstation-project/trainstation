@@ -49,11 +49,11 @@ class SGD(Optimizer, Buildable):
         sgd(
             params=params,
             gradients=[param.grad for param in params],
-            momentum_buffers=[state["momentum_buffer"] for state in states] if config.momentum != 0 else None,
+            momentum_buffers=[state["momentum_buffer"] for state in states] if self.config.momentum != 0 else None,
             lr=self.lr,
             momentum=self.config.momentum,
             # with a zero buffer, the first step sets the buffer to the gradient (like torch's SGD)
-            dampening=0 if states[0]["step"].item() == 0 else config.dampening,
+            dampening=0 if states[0]["step"].item() == 0 else self.config.dampening,
             weight_decay=self.config.weight_decay,
             nesterov=self.config.nesterov,
             maximize=self.config.maximize,

@@ -75,7 +75,7 @@ class AdamHyperball(Optimizer, Buildable):
         if self.config.hyperball:
             adam_hyperball(**kwargs, radii=[state["radius"] for state in states])
         else:
-            adamw(**kwargs, max_exp_avg_sqs=None, weight_decay=self.config.weight_decay)
+            adamw(**kwargs, weight_decay=self.config.weight_decay)
 
 
 @torch.no_grad()

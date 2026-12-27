@@ -28,7 +28,6 @@ def _train(model: nn.Module, optimizer, num_steps: int) -> None:
         {},
         {"betas": (0.9, 0.95), "eps": 1e-10, "weight_decay": 0.1},
         {"weight_decay": 0},
-        {"amsgrad": True},
         {"maximize": True},
     ],
 )
@@ -55,13 +54,13 @@ def test_adamw_matches_torch_adamw(class_args: dict) -> None:
 
 def test_adamw_state_exists_before_the_first_step() -> None:
     model = _model()
-    optimizer = get_optimizer(AdamW.Config(lr=0.01, amsgrad=True), model)
+    optimizer = get_optimizer(AdamW.Config(lr=0.01), model)
 
     for param in model.parameters():
         state = optimizer.state[param]
         assert state["step"] == 0
         assert state["step"].device == torch.device("cpu")
-        for key in ["exp_avg", "exp_avg_sq", "max_exp_avg_sq"]:
+        for key in ["exp_avg", "exp_avg_sq"]:
             assert torch.equal(state[key], torch.zeros_like(param)), key
 
 
@@ -97,7 +96,6 @@ def test_adamw_function_updates_the_state_in_place() -> None:
         steps=[step],
         exp_avgs=[exp_avg],
         exp_avg_sqs=[exp_avg_sq],
-        max_exp_avg_sqs=None,
         lr=0.1,
         beta1=0.9,
         beta2=0.999,

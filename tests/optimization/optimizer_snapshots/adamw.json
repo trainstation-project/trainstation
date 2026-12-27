@@ -9,7 +9,6 @@
             ],
             "eps": 1e-10,
             "weight_decay": 0.0,
-            "amsgrad": false,
             "maximize": false
         },
         "params": [
@@ -38,7 +37,6 @@
             ],
             "eps": 1e-10,
             "weight_decay": 0.1,
-            "amsgrad": false,
             "maximize": false
         },
         "params": [

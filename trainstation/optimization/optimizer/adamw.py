@@ -16,8 +16,6 @@ class AdamW(Optimizer, Buildable):
         eps: float = 1e-8
         # decoupled weight decay, the parameters are multiplied by (1 - lr * weight_decay)
         weight_decay: float = 1e-2
-        # whether to use the maximum of the running averages of the squared gradient (AMSGrad)
-        amsgrad: bool = False
         # whether to maximize the objective instead of minimizing it
         maximize: bool = False
 
@@ -38,9 +36,6 @@ class AdamW(Optimizer, Buildable):
             state["exp_avg"] = torch.zeros_like(param)
             state["exp_avg_sq"] = torch.zeros_like(param)
 
-            if self.config.amsgrad:
-                state["max_exp_avg_sq"] = torch.zeros_like(param)
-
     @torch.no_grad()
     def step(self) -> None:
         params = [param for param in self.params if param.grad is not None]
@@ -56,7 +51,6 @@ class AdamW(Optimizer, Buildable):
             steps=[state["step"] for state in states],
             exp_avgs=[state["exp_avg"] for state in states],
             exp_avg_sqs=[state["exp_avg_sq"] for state in states],
-            max_exp_avg_sqs=[state["max_exp_avg_sq"] for state in states] if config.amsgrad else None,
             lr=self.lr,
             beta1=beta1,
             beta2=beta2,
@@ -73,7 +67,6 @@ def adamw(
     steps: list[torch.Tensor],
     exp_avgs: list[torch.Tensor],
     exp_avg_sqs: list[torch.Tensor],
-    max_exp_avg_sqs: list[torch.Tensor] | None,
     lr: float,
     beta1: float,
     beta2: float,
@@ -90,7 +83,6 @@ def adamw(
         p = p * (1 - lr * weight_decay)
         m = beta1 * m + (1 - beta1) * g
         v = beta2 * v + (1 - beta2) * g^2
-        v_max = max(v_max, v) with AMSGrad (used instead of v below)
         p = p - lr / (1 - beta1^t) * m / (sqrt(v / (1 - beta2^t)) + eps)
 
     Args:
@@ -99,8 +91,6 @@ def adamw(
         steps (list[torch.Tensor]): step counts of the parameters
         exp_avgs (list[torch.Tensor]): running averages of the gradients
         exp_avg_sqs (list[torch.Tensor]): running averages of the squared gradients
-        max_exp_avg_sqs (list[torch.Tensor] | None): maximums of the running averages of the squared gradients, None
-            without AMSGrad
         lr (float): learning rate
         beta1 (float): coefficient of the running average of the gradient
         beta2 (float): coefficient of the running average of the squared gradient
@@ -129,12 +119,7 @@ def adamw(
     step_sizes = [-lr / bias_correction1 for bias_correction1 in bias_corrections1]
     bias_corrections2_sqrt = [bias_correction2**0.5 for bias_correction2 in bias_corrections2]
 
-    if max_exp_avg_sqs is None:
-        denominators = torch._foreach_sqrt(exp_avg_sqs)
-    else:
-        torch._foreach_maximum_(max_exp_avg_sqs, exp_avg_sqs)
-        denominators = torch._foreach_sqrt(max_exp_avg_sqs)
-
+    denominators = torch._foreach_sqrt(exp_avg_sqs)
     torch._foreach_div_(denominators, bias_corrections2_sqrt)
     torch._foreach_add_(denominators, eps)
     torch._foreach_addcdiv_(params, exp_avgs, denominators, step_sizes)
