@@ -15,7 +15,7 @@
     weight_decay: 0
     hyperball: false
 
-- name: normal
+- name: no_hyperball
   module_matches:
     - class_name: Embedding
       parameter_names:

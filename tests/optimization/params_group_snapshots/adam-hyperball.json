@@ -52,7 +52,7 @@
             "norm.weight"
         ]
     },
-    "normal": {
+    "no_hyperball": {
         "kwargs": {
             "betas": [
                 0.9,
