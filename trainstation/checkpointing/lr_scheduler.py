@@ -24,7 +24,7 @@ def _resume_learning_rate(
         group["initial_lr"] = group["lr"]
 
     lr_scheduler_tmp = get_scheduler_container(
-        optimizer_container=OptimizerContainer([optimizer]),
+        optimizer_container=OptimizerContainer({"optimizer": optimizer}),
         config=args.lr_scheduler_args,
         num_training_steps=args.training_parameters.num_training_steps,
         last_epoch=-1 if iteration is None else iteration - 1,

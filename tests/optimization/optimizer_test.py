@@ -180,7 +180,7 @@ def test_multiple_optimizers_for_multiple_models_are_ordered_by_model() -> None:
     optimizers = get_optimizer_container(_two_optimizers(), models)
 
     assert [type(optimizer) for optimizer in optimizers] == [SGD, AdamW, SGD, AdamW]
-    assert optimizers[2].param_groups[0]["params"][0] is models[1].block.linear.weight
+    assert list(optimizers)[2].param_groups[0]["params"][0] is models[1].block.linear.weight
 
 
 def test_optimizer_without_params_is_skipped() -> None:
@@ -286,7 +286,10 @@ def test_muon_trains_the_matrices_and_adamw_the_rest() -> None:
         )
 
         assert [type(optimizer) for optimizer in optimizers] == [MuonW, AdamW]
-        assert _param_ids(optimizers[0].param_groups[0]) == {id(model.block.linear.weight), id(model.head.weight)}
+        assert _param_ids(list(optimizers)[0].param_groups[0]) == {
+            id(model.block.linear.weight),
+            id(model.head.weight),
+        }
 
         # every parameter of MuonW needs a gradient
         for param in model.parameters():
@@ -331,10 +334,10 @@ def test_split_heads_infers_the_head_dim() -> None:
             ModelContainer([attention]),
         )
 
-    assert optimizers[0].param_groups[0]["head_dim"] == 2
-    assert "split_heads" not in optimizers[0].param_groups[0]
+    assert list(optimizers)[0].param_groups[0]["head_dim"] == 2
+    assert "split_heads" not in list(optimizers)[0].param_groups[0]
     # the catch-all group doesn't split heads
-    assert "head_dim" not in optimizers[1].param_groups[0]
+    assert "head_dim" not in list(optimizers)[1].param_groups[0]
 
 
 def test_heads_are_not_split_by_default() -> None:
@@ -348,7 +351,7 @@ def test_heads_are_not_split_by_default() -> None:
             ModelContainer([attention]),
         )
 
-    assert "head_dim" not in optimizers[0].param_groups[0]
+    assert "head_dim" not in list(optimizers)[0].param_groups[0]
 
 
 def test_gated_attention_splits_the_query_key_value_and_gate_in_heads() -> None:
@@ -359,7 +362,7 @@ def test_gated_attention_splits_the_query_key_value_and_gate_in_heads() -> None:
             ModelContainer([attention]),
         )
 
-    assert optimizers[0].param_groups[0]["head_dim"] == 2
+    assert list(optimizers)[0].param_groups[0]["head_dim"] == 2
 
 
 def test_only_the_query_key_value_projection_is_split_in_heads() -> None:

@@ -100,6 +100,22 @@ def _match_by_module_class(
     return matched_params
 
 
+def claim_parameters(
+    model: nn.Module, remaining_params: dict, module_matches: list[ModuleParameterMatch], patterns: list[str]
+) -> dict:
+    """claims (pops) from remaining_params the parameters of the modules matched by module_matches, then the ones
+    whose name matches one of patterns (fnmatch)"""
+
+    matched_params = _match_by_module_class(model, remaining_params, module_matches) if module_matches else {}
+
+    # fall back to matching whatever module_matches didn't claim against patterns
+    for name in list(remaining_params.keys()):
+        if any(fnmatch.fnmatch(name, pattern) for pattern in patterns):
+            matched_params[name] = remaining_params.pop(name)
+
+    return matched_params
+
+
 def _infer_head_dim(model: nn.Module, module_matches: list[ModuleParameterMatch]) -> int | None:
     """the head_dim of the matched modules with heads (like the attention), None if no matched module has heads"""
 
@@ -133,21 +149,9 @@ def _get_param_groups_with_names(
 ) -> ParamsGroupsContainer:
     """claims (pops) the parameters matched by param_groups from remaining_params"""
 
-    matched_params_per_group = []
-
-    for group in param_groups:
-        matched_params = {}
-
-        if group.module_matches:
-            matched_params.update(_match_by_module_class(model, remaining_params, group.module_matches))
-
-        # fall back to matching whatever module_matches didn't claim against patterns
-        if group.patterns:
-            for name in list(remaining_params.keys()):
-                if any(fnmatch.fnmatch(name, pattern) for pattern in group.patterns):
-                    matched_params[name] = remaining_params.pop(name)
-
-        matched_params_per_group.append(matched_params)
+    matched_params_per_group = [
+        claim_parameters(model, remaining_params, group.module_matches, group.patterns) for group in param_groups
+    ]
 
     params_groups = []
     for group, matched_params in zip(param_groups, matched_params_per_group):

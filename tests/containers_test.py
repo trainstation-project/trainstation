@@ -50,7 +50,7 @@ def test_model_container_train_and_eval() -> None:
 
 
 def _optimizer_container(models: list[nn.Module], lr: float = 1.0) -> OptimizerContainer:
-    return OptimizerContainer([torch.optim.SGD(model.parameters(), lr=lr) for model in models])
+    return OptimizerContainer({str(i): torch.optim.SGD(model.parameters(), lr=lr) for i, model in enumerate(models)})
 
 
 def test_optimizer_container_steps_every_optimizer() -> None:
