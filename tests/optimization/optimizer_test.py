@@ -14,7 +14,7 @@ from trainstation.arguments import ModuleParameterMatch, OptimizerArgs
 from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import RMSNorm, Transformer
 from trainstation.optimization import OptimizerContainer, get_optimizer_container
-from trainstation.optimization.optimizer import SGD, AdamW, MuonW
+from trainstation.optimization.optimizer import SGD, AdamW, MuonW, Optimizer
 from trainstation.utils import load_yaml
 
 
@@ -65,9 +65,8 @@ def _optimizer_args(
     )
 
 
-def _param_names(optimizer: torch.optim.Optimizer) -> list[str]:
-    (group,) = optimizer.param_groups
-    return group["param_names"]
+def _param_names(optimizer: Optimizer) -> list[str]:
+    return optimizer.param_names
 
 
 def _two_optimizers() -> list[OptimizerArgs]:
@@ -88,9 +87,8 @@ def test_one_optimizer_trains_every_parameter(optimizer_class: type) -> None:
 
     optimizer = optimizers["normal"]
     assert isinstance(optimizer, optimizer_class)
-    (group,) = optimizer.param_groups
-    assert {id(param) for param in group["params"]} == {id(param) for param in model.parameters()}
-    assert group["lr"] == _LR
+    assert {id(param) for param in optimizer.params} == {id(param) for param in model.parameters()}
+    assert optimizer.lr == _LR
 
 
 def test_rejects_unknown_optimizer() -> None:
@@ -111,8 +109,8 @@ def test_every_optimizer_has_its_own_config() -> None:
     )
 
     assert list(optimizers.keys()) == ["no_weight_decay", "normal"]
-    assert optimizers["no_weight_decay"].param_groups[0]["weight_decay"] == 0
-    assert optimizers["normal"].param_groups[0]["weight_decay"] == 0.1
+    assert optimizers["no_weight_decay"].config.weight_decay == 0
+    assert optimizers["normal"].config.weight_decay == 0.1
     assert _param_names(optimizers["no_weight_decay"]) == [
         "block.linear.bias",
         "block.norm.bias",
@@ -206,7 +204,7 @@ def test_module_matches_match_the_parameters_of_submodules() -> None:
     assert _param_names(optimizers["router"]) == ["blocks.1.mlp_block.router.weight"]
 
 
-def test_param_groups_have_the_canonical_parameter_names() -> None:
+def test_optimizers_have_the_canonical_parameter_names() -> None:
     # torch compile and activation checkpointing add segments to the parameter names, the model's state dict doesn't
     # have them
     model = _Model()
@@ -262,7 +260,7 @@ def test_optimizer_container_state_dict_round_trip() -> None:
     state_dict = copy.deepcopy(optimizers.state_dict())
 
     # flattened and keyed by the parameter names, the optimizers don't collide
-    assert "param_groups.block.linear.weight.lr" in state_dict
+    assert state_dict["lr.block.linear.weight"] == _LR
     assert "state.head.bias.exp_avg" in state_dict
     assert "state.head.bias.step" in state_dict
 
@@ -272,7 +270,7 @@ def test_optimizer_container_state_dict_round_trip() -> None:
     new_optimizers.load_state_dict(state_dict)
 
     for optimizer, new_optimizer in zip(optimizers, new_optimizers):
-        for param, new_param in zip(optimizer.param_groups[0]["params"], new_optimizer.param_groups[0]["params"]):
+        for param, new_param in zip(optimizer.params, new_optimizer.params):
             for key, value in optimizer.state[param].items():
                 assert torch.equal(value, new_optimizer.state[new_param][key]), key
 
@@ -414,24 +412,17 @@ def _get_transformer(wrapper: str) -> nn.Module:
 
 
 def _get_optimizers_of_the_config(name: str, wrapper: str) -> dict[str, dict]:
-    """every argument (the optimizer's defaults included) and the (canonical) parameter names of every optimizer of
+    """the config (the defaults of the optimizer included) and the (canonical) parameter names of every optimizer of
     configs/optimizers/<name>.yml"""
 
     optimizer_args_list = [OptimizerArgs(**args) for args in load_yaml(os.path.join(_CONFIGS_DIR, f"{name}.yml"))]
     optimizers = get_optimizer_container(optimizer_args_list, ModelContainer([_get_transformer(wrapper)]))
 
-    result = {}
-    for optimizer_name, optimizer in optimizers.items():
-        (group,) = optimizer.param_groups
-        kwargs = {key: value for key, value in group.items() if key not in ["params", "param_names"]}
-        # like the JSON snapshot (the betas are a list)
-        result[optimizer_name] = {
-            "type": type(optimizer).__name__,
-            "kwargs": json.loads(json.dumps(kwargs)),
-            "params": group["param_names"],
-        }
-
-    return result
+    # like the JSON snapshot
+    return {
+        name: {"config": json.loads(json.dumps(optimizer.config.to_dict())), "params": optimizer.param_names}
+        for name, optimizer in optimizers.items()
+    }
 
 
 @pytest.mark.parametrize(

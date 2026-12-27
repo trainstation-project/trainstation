@@ -4,8 +4,8 @@ import pytest
 import torch
 import torch.nn as nn
 
+from tests.helpers import get_optimizer
 from trainstation.optimization.optimizer import AdamHyperball
-from trainstation.optimization.state_dict import get_flat_optimizer_state_dict, load_flat_optimizer_state_dict
 
 
 _LR = 0.01
@@ -13,13 +13,12 @@ _BETAS = (0.9, 0.95)
 _EPS = 1e-10
 
 
-def _optimizer(params: list[torch.Tensor], hyperball: bool = True, **kwargs) -> AdamHyperball:
-    # the optimizer has state only for the trainable parameters
+def _optimizer(params: list[torch.Tensor], **kwargs) -> AdamHyperball:
     for param in params:
         param.requires_grad_()
 
     return AdamHyperball.Config(lr=_LR, betas=_BETAS, eps=_EPS, **kwargs)(
-        params=[{"params": params, "hyperball": hyperball, "param_names": [f"p{i}" for i in range(len(params))]}]
+        params=params, param_names=[f"p{i}" for i in range(len(params))]
     )
 
 
@@ -72,13 +71,13 @@ def test_adam_hyperball_keeps_the_norm_the_parameter_had_when_the_optimizer_was_
     assert optimizer.state[W]["step"] == 20
 
 
-def test_param_groups_without_hyperball_are_trained_with_adamw() -> None:
+def test_without_hyperball_the_parameters_are_trained_with_adamw() -> None:
     torch.manual_seed(0)
     model = nn.Linear(4, 8)
     torch_model = copy.deepcopy(model)
 
-    optimizer = AdamHyperball.Config(lr=_LR, betas=_BETAS, eps=_EPS, weight_decay=0.1, hyperball=False)(
-        params=model.parameters()
+    optimizer = get_optimizer(
+        AdamHyperball.Config(lr=_LR, betas=_BETAS, eps=_EPS, weight_decay=0.1, hyperball=False), model
     )
     torch_optimizer = torch.optim.AdamW(
         torch_model.parameters(), lr=_LR, betas=_BETAS, eps=_EPS, weight_decay=0.1, foreach=True
@@ -97,11 +96,11 @@ def test_param_groups_without_hyperball_are_trained_with_adamw() -> None:
 
 
 def test_zero_learning_rate_leaves_the_parameters_unchanged() -> None:
-    # like the zero lr step of `init_optimizer_state`
+    # like the first step of a warmup
     W = torch.tensor([[3.0, 4.0], [1.0, 2.0]])
     expected = W.clone()
     optimizer = _optimizer([W])
-    optimizer.param_groups[0]["lr"] = 0
+    optimizer.lr = 0
 
     W.grad = torch.ones_like(W)
     optimizer.step()
@@ -147,23 +146,19 @@ def test_adam_hyperball_state_round_trips_through_the_flat_state_dict() -> None:
     W.grad = torch.ones_like(W)
     optimizer.step()
 
-    state_dict = copy.deepcopy(get_flat_optimizer_state_dict(optimizer))
+    state_dict = copy.deepcopy(optimizer.state_dict())
     assert torch.equal(state_dict["state.p0.radius"], W.norm())
 
     new_W = torch.zeros(2, 2, requires_grad=True)
     new_optimizer = _optimizer([new_W])
-    load_flat_optimizer_state_dict(new_optimizer, state_dict)
+    new_optimizer.load_state_dict(state_dict)
 
     for key in ["step", "exp_avg", "exp_avg_sq", "radius"]:
         assert torch.equal(new_optimizer.state[new_W][key], optimizer.state[W][key]), key
 
 
-def test_hyperball_is_set_per_param_group() -> None:
+def test_only_the_parameters_on_the_hyperball_have_a_radius() -> None:
     model = nn.Linear(4, 8)
-    optimizer = AdamHyperball.Config(lr=_LR)(
-        params=[{"params": [model.weight]}, {"params": [model.bias], "hyperball": False}]
-    )
 
-    assert [group["hyperball"] for group in optimizer.param_groups] == [True, False]
-    assert "radius" in optimizer.state[model.weight]
-    assert "radius" not in optimizer.state[model.bias]
+    assert "radius" in get_optimizer(AdamHyperball.Config(lr=_LR), model).state[model.weight]
+    assert "radius" not in get_optimizer(AdamHyperball.Config(lr=_LR, hyperball=False), model).state[model.weight]

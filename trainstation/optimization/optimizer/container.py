@@ -11,11 +11,6 @@ from torch.distributed.checkpoint.stateful import Stateful
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import log_rank_0
 from trainstation.optimization.optimizer.base import Optimizer
-from trainstation.optimization.state_dict import (
-    get_flat_optimizer_state_dict,
-    init_optimizer_state,
-    load_flat_optimizer_state_dict,
-)
 
 
 if TYPE_CHECKING:
@@ -62,22 +57,19 @@ class OptimizerContainer(Stateful):
 
         state_dict = {}
         for optimizer in self:
-            init_optimizer_state(optimizer)
-            state_dict.update(get_flat_optimizer_state_dict(optimizer))
+            state_dict.update(optimizer.state_dict())
 
         return state_dict
 
     def load_state_dict(self, state_dict: dict) -> None:
         for optimizer in self:
-            init_optimizer_state(optimizer)
-            load_flat_optimizer_state_dict(optimizer, state_dict)
+            optimizer.load_state_dict(state_dict)
 
     def __str__(self) -> str:
         lines = []
         for name, optimizer in self.items():
-            param_names = [param_name for group in optimizer.param_groups for param_name in group["param_names"]]
-            lines.append(f"{name} ({type(optimizer).__name__}, {len(param_names)} params):")
-            lines.extend(f"    {param_name}" for param_name in param_names)
+            lines.append(f"{name} ({type(optimizer).__name__}, {len(optimizer.param_names)} params):")
+            lines.extend(f"    {param_name}" for param_name in optimizer.param_names)
 
         return "\n".join(lines)
 
@@ -164,7 +156,7 @@ def get_optimizer_container(
 
         param_names = sorted(matched_params)
         optimizers[optimizer_args.name] = optimizer_args.config(
-            params=[{"params": [matched_params[name] for name in param_names], "param_names": param_names}]
+            params=[matched_params[name] for name in param_names], param_names=param_names
         )
 
     optimizer_container = OptimizerContainer(optimizers)

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, NoReturn, cast
@@ -20,7 +20,6 @@ import torch
 from torch import Tensor
 from torch.distributed.tensor import DTensor, Replicate, Shard
 from torch.distributed.tensor.placement_types import _StridedShard
-from torch.optim import Optimizer
 
 from trainstation.optimization.flex_shard._optimizer_reshard_runtime import _BucketedRedistributionRuntime
 from trainstation.optimization.flex_shard._optimizer_reshard_schedule import (
@@ -48,6 +47,7 @@ from trainstation.optimization.flex_shard.optimizer_reshard import (
     Owned,
     _BucketSpec,
 )
+from trainstation.optimization.optimizer.base import Optimizer
 
 
 __all__ = [
@@ -111,26 +111,19 @@ def _initialize_dist_compute_heavy_optimizer(
 ) -> None:
     """Initialize FlexShard for one newly constructed DistComputeHeavyOptimizer.
 
-    Every group must provide aligned ``params`` and ``param_names``. Every
-    local parameter FQN must have one entry in ``compute_sharding_by_fqn``;
+    Every local parameter FQN must have one entry in ``compute_sharding_by_fqn``;
     extra compute-sharding entries for parameters on other pipeline stages are
-    ignored. Parameter groups, compute layouts, and bucket configuration are
+    ignored. The parameters, compute layouts, and bucket configuration are
     frozen because optimizer state and collectives depend on them.
     """
     _validate_compute_sharding_configuration(compute_sharding_by_fqn)
 
     parameters_to_prepare = []
-    for param_group in optimizer.param_groups:
-        group_params = tuple(param_group["params"])
-        raw_param_names = param_group.get("param_names")
-        param_names = () if raw_param_names is None else tuple(raw_param_names)
-        if raw_param_names is None or len(group_params) != len(param_names):
-            raise ValueError("params and param_names must be aligned")
-        for param, fqn in zip(group_params, param_names, strict=True):
-            if fqn not in compute_sharding_by_fqn:
-                raise ValueError(f"missing compute sharding for parameter {fqn!r}")
-            compute_layout = compute_sharding_by_fqn[fqn]
-            parameters_to_prepare.append((param, fqn, compute_layout))
+    for param, fqn in zip(optimizer.params, optimizer.param_names, strict=True):
+        if fqn not in compute_sharding_by_fqn:
+            raise ValueError(f"missing compute sharding for parameter {fqn!r}")
+        compute_layout = compute_sharding_by_fqn[fqn]
+        parameters_to_prepare.append((param, fqn, compute_layout))
 
     prepared_compute_layouts = {}
     for param, fqn, compute_layout in parameters_to_prepare:
@@ -177,7 +170,6 @@ def _initialize_dist_compute_heavy_optimizer(
         optimizer._bucket_plans,
         local_tensor_spec=optimizer._local_tensor_spec,
     )
-    optimizer.register_load_state_dict_post_hook(_after_load_state_dict, prepend=True)
 
 
 class DistComputeHeavyOptimizer(Optimizer):
@@ -185,7 +177,7 @@ class DistComputeHeavyOptimizer(Optimizer):
     DTensors and FlexShard moves every matrix from its storage shards to the compute layout of the parameter (a whole
     matrix on one owner rank, whole blocks of rows or whole matrices of a batch on every rank) and the update back.
 
-    Parameter groups, FQNs, storage layouts, compute layouts, and bucket plans are frozen after resharding is applied.
+    The parameters, FQNs, storage layouts, compute layouts, and bucket plans are frozen after resharding is applied.
     Every configured parameter must have a layout-compatible DTensor gradient before each rank enters ``step()``.
 
     Subclasses implement the math, called on every parameter of a bucket:
@@ -193,29 +185,25 @@ class DistComputeHeavyOptimizer(Optimizer):
         - ``_compute_update``: on the compute layout, computes the update in place
         - ``_apply_update``: on the storage shards, applies the update to the parameter
         - ``_estimate_compute_cost``: the cost of the computation of a matrix, balances the owner ranks
-        - ``_group_signature``: the hyperparameters of a group, checked to be the same on every rank
-    and optionally ``_validate_groups`` (the hyperparameters, call super), ``_validate_state`` and
-    ``_initialize_state`` (the optimizer state).
+        - ``_hyperparameters_signature``: the hyperparameters, checked to be the same on every rank
+    and optionally ``_validate_state`` and ``_initialize_state`` (the optimizer state).
     """
 
     _prepared_compute_layouts: dict[str, _PreparedParameterComputeLayout]
     _specs: tuple[_BucketSpec, ...]
     _redistribution_runtime: _BucketedRedistributionRuntime[_ParameterComputeLayout]
-    _param_groups_frozen: bool
 
     def __init__(
         self,
-        params: Iterable[dict[str, Any]],
-        defaults: dict[str, Any],
+        config: Optimizer.Config,
+        params: list[DTensor],
+        param_names: list[str],
         *,
         compute_sharding_by_fqn: Mapping[str, ComputeLayout],
         bucket_configs: Sequence[BucketConfig],
     ) -> None:
         self._first_step_validated = False
-        self._param_groups_frozen = False
-        super().__init__(params, defaults)
-        self._validate_groups()
-        self._param_groups_frozen = True
+        super().__init__(config, params, param_names)
         _initialize_dist_compute_heavy_optimizer(
             self,
             compute_sharding_by_fqn=compute_sharding_by_fqn,
@@ -233,24 +221,18 @@ class DistComputeHeavyOptimizer(Optimizer):
             finalize=self._apply_update,
         )
 
-    def add_param_group(self, param_group: dict[str, Any]) -> None:
-        if self._param_groups_frozen:
-            raise RuntimeError("DistComputeHeavyOptimizer parameter groups are frozen")
-        super().add_param_group(param_group)
-
-    def _validate_groups(self) -> None:
-        for group_index, group in enumerate(self.param_groups):
-            if group.get("fused") or group.get("foreach"):
-                raise ValueError(f"unsupported DistComputeHeavyOptimizer group {group_index}")
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        super().load_state_dict(state_dict)
+        # the loaded state is validated again before the next step
+        self._first_step_validated = False
 
     def _validate_parameter_storage(self) -> torch.device:
         local_devices = set()
-        for group in self.param_groups:
-            for param in group["params"]:
-                if not isinstance(param, DTensor):
-                    raise TypeError("DistComputeHeavyOptimizer requires DTensor parameters")
-                local_device = param.to_local().device
-                local_devices.add(local_device)
+        for param in self.params:
+            if not isinstance(param, DTensor):
+                raise TypeError("DistComputeHeavyOptimizer requires DTensor parameters")
+            local_device = param.to_local().device
+            local_devices.add(local_device)
         if len(local_devices) != 1:
             raise ValueError("DistComputeHeavyOptimizer requires one device per process")
         return local_devices.pop()
@@ -261,18 +243,15 @@ class DistComputeHeavyOptimizer(Optimizer):
         parameters = []
         seen_names = set()
         seen_params = set()
-        for group_index, group in enumerate(self.param_groups):
-            params = group["params"]
-            names = group["param_names"]
-            for fqn, param in zip(names, params, strict=True):
-                if fqn in seen_names or id(param) in seen_params:
-                    raise ValueError(f"duplicate parameter {fqn!r}")
-                seen_names.add(fqn)
-                seen_params.add(id(param))
-                parameters.append((group_index, fqn, param))
+        for fqn, param in zip(self.param_names, self.params, strict=True):
+            if fqn in seen_names or id(param) in seen_params:
+                raise ValueError(f"duplicate parameter {fqn!r}")
+            seen_names.add(fqn)
+            seen_params.add(id(param))
+            parameters.append((fqn, param))
 
         compute_layouts = []
-        for group_index, fqn, param in parameters:
+        for fqn, param in parameters:
             prepared = self._prepared_compute_layouts[fqn]
             global_compute_shape = torch.Size(prepared.global_compute_shape)
             resolved_transition = _resolve_storage_to_compute_transition(
@@ -286,7 +265,6 @@ class DistComputeHeavyOptimizer(Optimizer):
                 _ParameterComputeLayout(
                     fqn=fqn,
                     param=param,
-                    group_index=group_index,
                     compute_view_key=prepared.compute_view_key,
                     global_compute_shape=global_compute_shape,
                     compute_view=prepared.compute_view,
@@ -339,14 +317,11 @@ class DistComputeHeavyOptimizer(Optimizer):
             compute_layout.resolved_compute_layout_signature,
             _device_mesh_ranks(compute_layout.param.device_mesh),
             tuple(map(str, compute_layout.param.placements)),
-            self._group_signature(compute_layout),
+            self._hyperparameters_signature(),
         )
 
-    def _group(self, compute_layout: _ParameterComputeLayout) -> dict[str, Any]:
-        return self.param_groups[compute_layout.group_index]
-
-    def _group_signature(self, compute_layout: _ParameterComputeLayout) -> tuple[Any, ...]:
-        """the hyperparameters of the group of a parameter, the plans of every rank are checked to have the same"""
+    def _hyperparameters_signature(self) -> tuple[Any, ...]:
+        """the hyperparameters of the optimizer, the plans of every rank are checked to have the same"""
         raise NotImplementedError
 
     def _preflight_step(self) -> None:
@@ -658,7 +633,6 @@ class _PreparedParameterComputeLayout:
 class _ParameterComputeLayout:
     fqn: str
     param: DTensor
-    group_index: int
     compute_view_key: tuple[Any, ...]
     global_compute_shape: torch.Size
     compute_view: _MatrixBatchView | None
@@ -1508,21 +1482,6 @@ def _normalize_dim(dim: int, ndim: int) -> int:
     if normalized < 0 or normalized >= ndim:
         raise ValueError(f"dimension {dim} is invalid for a rank-{ndim} tensor")
     return normalized
-
-
-def _after_load_state_dict(optimizer: Optimizer) -> None:
-    optimizer = cast(DistComputeHeavyOptimizer, optimizer)
-    # Optimizer.load_state_dict restores group values (like MuonW's ns_steps_and_coefficients) after
-    # construction, and those values affect compute planning and buffer sizes.
-    optimizer._validate_groups()
-    optimizer._initialize_plan(optimizer._parameter_compute_layouts)
-    optimizer._validate_plan_across_ranks()
-    optimizer._redistribution_runtime.reserve_buffers(
-        optimizer._bucket_plans,
-        local_tensor_spec=optimizer._local_tensor_spec,
-    )
-    # init_optim_state may have validated placeholder state before the load.
-    optimizer._first_step_validated = False
 
 
 def _local_storage_signature(tensor: Tensor) -> tuple[Any, ...]:

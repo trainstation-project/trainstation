@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
 
 import torch
 
@@ -27,65 +27,43 @@ class AdamW(Optimizer, Buildable):
             assert self.eps >= 0, f"invalid eps ({self.eps})"
             assert self.weight_decay >= 0, f"invalid weight_decay ({self.weight_decay})"
 
-    def __init__(self, config: Config, params: Iterable) -> AdamW:
-        self.config = config
-
-        super().__init__(
-            params,
-            dict(
-                lr=config.lr,
-                betas=config.betas,
-                eps=config.eps,
-                weight_decay=config.weight_decay,
-                amsgrad=config.amsgrad,
-                maximize=config.maximize,
-            ),
-        )
-
-        self.reset_parameters()
-
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        # the state of every trainable parameter exists from the start (the same state as torch's AdamW)
-        for group in self.param_groups:
-            for param in group["params"]:
-                if not param.requires_grad:
-                    continue
+        # the state of every parameter exists from the start (the same state as torch's AdamW)
+        for param in self.params:
+            state = self.state[param] = {}
+            # the step counts are on the CPU (like torch's AdamW), reading them for the bias corrections doesn't
+            # synchronize with the accelerator
+            state["step"] = torch.zeros((), dtype=torch.float32)
+            state["exp_avg"] = torch.zeros_like(param)
+            state["exp_avg_sq"] = torch.zeros_like(param)
 
-                state = self.state[param] = {}
-                # the step counts are on the CPU (like torch's AdamW), reading them for the bias corrections doesn't
-                # synchronize with the accelerator
-                state["step"] = torch.zeros((), dtype=torch.float32)
-                state["exp_avg"] = torch.zeros_like(param)
-                state["exp_avg_sq"] = torch.zeros_like(param)
-
-                if group["amsgrad"]:
-                    state["max_exp_avg_sq"] = torch.zeros_like(param)
+            if self.config.amsgrad:
+                state["max_exp_avg_sq"] = torch.zeros_like(param)
 
     @torch.no_grad()
     def step(self) -> None:
-        for group in self.param_groups:
-            params = [param for param in group["params"] if param.grad is not None]
-            if len(params) == 0:
-                continue
+        params = [param for param in self.params if param.grad is not None]
+        if len(params) == 0:
+            return
 
-            states = [self.state[param] for param in params]
-            beta1, beta2 = group["betas"]
+        states = [self.state[param] for param in params]
+        beta1, beta2 = self.config.betas
 
-            adamw(
-                params=params,
-                gradients=[param.grad for param in params],
-                steps=[state["step"] for state in states],
-                exp_avgs=[state["exp_avg"] for state in states],
-                exp_avg_sqs=[state["exp_avg_sq"] for state in states],
-                max_exp_avg_sqs=[state["max_exp_avg_sq"] for state in states] if group["amsgrad"] else None,
-                lr=group["lr"],
-                beta1=beta1,
-                beta2=beta2,
-                eps=group["eps"],
-                weight_decay=group["weight_decay"],
-                maximize=group["maximize"],
-            )
+        adamw(
+            params=params,
+            gradients=[param.grad for param in params],
+            steps=[state["step"] for state in states],
+            exp_avgs=[state["exp_avg"] for state in states],
+            exp_avg_sqs=[state["exp_avg_sq"] for state in states],
+            max_exp_avg_sqs=[state["max_exp_avg_sq"] for state in states] if config.amsgrad else None,
+            lr=self.lr,
+            beta1=beta1,
+            beta2=beta2,
+            eps=self.config.eps,
+            weight_decay=self.config.weight_decay,
+            maximize=self.config.maximize,
+        )
 
 
 @torch.no_grad()

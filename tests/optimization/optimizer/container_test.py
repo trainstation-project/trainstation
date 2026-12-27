@@ -30,8 +30,7 @@ def test_optimizers_are_keyed_by_name() -> None:
     assert [type(optimizer) for optimizer in optimizers] == [SGD, AdamW]
     assert [name for name, _ in optimizers.items()] == list(optimizers.keys())
 
-    (group,) = optimizers["head"].param_groups
-    assert group["params"] == [models[0].head.bias, models[0].head.weight]
+    assert optimizers["head"].params == [models[0].head.bias, models[0].head.weight]
 
 
 def test_steps_and_zeroes_the_gradients_of_every_optimizer() -> None:

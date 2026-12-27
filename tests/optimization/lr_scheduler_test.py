@@ -18,6 +18,7 @@ from trainstation.optimization import (
     get_optimizer_container,
     get_scheduler_container,
 )
+from trainstation.optimization.optimizer import SGD
 
 
 _LR = 1e-3
@@ -27,11 +28,11 @@ _CONSTANT = 2
 _TRAINING_STEPS = 16
 
 
-def _optimizer(lrs: tuple[float, ...] = (_LR,)) -> torch.optim.Optimizer:
-    return torch.optim.SGD([{"params": [nn.Parameter(torch.zeros(1))], "lr": lr} for lr in lrs])
+def _optimizer(lr: float = _LR) -> SGD:
+    return SGD.Config(lr=lr)(params=[nn.Parameter(torch.zeros(1))], param_names=["param"])
 
 
-def _scheduler(scheduler_class: type, optimizer: torch.optim.Optimizer | None = None, **kwargs):
+def _scheduler(scheduler_class: type, optimizer: SGD | None = None, **kwargs):
     args = {
         "num_warmup_steps": _WARMUP,
         "num_constant_steps": _CONSTANT,
@@ -45,7 +46,7 @@ def _scheduler(scheduler_class: type, optimizer: torch.optim.Optimizer | None = 
 
 
 def _factor(scheduler, step: int) -> float:
-    return scheduler.lr_lambdas[0](step)
+    return scheduler._lr_lambda(step)
 
 
 _WARMUP_SCHEDULERS = [ConstantScheduler, LinearScheduler, CosineScheduler, ExponentialScheduler]
@@ -199,13 +200,13 @@ def test_power_scheduler_rejects_constant_steps() -> None:
 
 
 @pytest.mark.parametrize("scheduler_class", _WARMUP_SCHEDULERS)
-def test_optimizer_lr_follows_schedule_for_every_param_group(scheduler_class: type) -> None:
-    optimizer = _optimizer(lrs=(_LR, 2 * _LR))
+def test_optimizer_lr_follows_schedule(scheduler_class: type) -> None:
+    optimizer = _optimizer(lr=2 * _LR)
     scheduler = _scheduler(scheduler_class, optimizer=optimizer)
 
     for step in range(_TRAINING_STEPS + 1):
-        factor = _factor(scheduler, step)
-        assert [group["lr"] for group in optimizer.param_groups] == pytest.approx([_LR * factor, 2 * _LR * factor])
+        assert optimizer.lr == pytest.approx(2 * _LR * _factor(scheduler, step))
+        assert scheduler.get_last_lr() == optimizer.lr
 
         optimizer.step()
         scheduler.step()

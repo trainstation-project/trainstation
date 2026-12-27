@@ -107,3 +107,10 @@ def distribute_like_fsdp(tensor: torch.Tensor, mesh: DeviceMesh) -> DTensor:
     """the tensor replicated on the `ddp` axis and sharded on the `fsdp` axis (the parameters with FSDP)"""
 
     return distribute_tensor(tensor, mesh, [Replicate(), Shard(0)])
+
+
+def get_optimizer(config, module: torch.nn.Module):
+    """the optimizer of the config for the parameters of the module, named like the module's state dict"""
+
+    named_parameters = list(module.named_parameters())
+    return config(params=[param for _, param in named_parameters], param_names=[name for name, _ in named_parameters])

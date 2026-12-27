@@ -4,6 +4,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from tests.helpers import get_optimizer
 from trainstation.optimization.optimizer import AdamW, adamw
 
 
@@ -12,7 +13,7 @@ def _model() -> nn.Module:
     return nn.Sequential(nn.Linear(4, 8), nn.LayerNorm(8), nn.Linear(8, 1))
 
 
-def _train(model: nn.Module, optimizer: torch.optim.Optimizer, num_steps: int) -> None:
+def _train(model: nn.Module, optimizer, num_steps: int) -> None:
     generator = torch.Generator().manual_seed(1)
     for _ in range(num_steps):
         x = torch.randn(16, 4, generator=generator)
@@ -35,7 +36,7 @@ def test_adamw_matches_torch_adamw(class_args: dict) -> None:
     model = _model()
     torch_model = copy.deepcopy(model)
 
-    optimizer = AdamW.Config(lr=0.01, **class_args)(params=model.parameters())
+    optimizer = get_optimizer(AdamW.Config(lr=0.01, **class_args), model)
     torch_optimizer = torch.optim.AdamW(torch_model.parameters(), lr=0.01, foreach=True, **class_args)
 
     _train(model, optimizer, num_steps=5)
@@ -54,7 +55,7 @@ def test_adamw_matches_torch_adamw(class_args: dict) -> None:
 
 def test_adamw_state_exists_before_the_first_step() -> None:
     model = _model()
-    optimizer = AdamW.Config(lr=0.01, amsgrad=True)(params=model.parameters())
+    optimizer = get_optimizer(AdamW.Config(lr=0.01, amsgrad=True), model)
 
     for param in model.parameters():
         state = optimizer.state[param]
@@ -66,7 +67,7 @@ def test_adamw_state_exists_before_the_first_step() -> None:
 
 def test_adamw_leaves_the_gradients_unchanged() -> None:
     model = _model()
-    optimizer = AdamW.Config(lr=0.01, maximize=True)(params=model.parameters())
+    optimizer = get_optimizer(AdamW.Config(lr=0.01, maximize=True), model)
 
     model(torch.ones(2, 4)).sum().backward()
     gradients = [param.grad.clone() for param in model.parameters()]
@@ -76,13 +77,13 @@ def test_adamw_leaves_the_gradients_unchanged() -> None:
         assert torch.equal(param.grad, gradient)
 
 
-def test_adamw_creates_the_state_of_trainable_parameters_only() -> None:
+def test_adamw_creates_the_state_with_the_optimizer() -> None:
     model = _model()
-    model[0].weight.requires_grad_(False)
-    optimizer = AdamW.Config(lr=0.01)(params=model.parameters())
+    optimizer = get_optimizer(AdamW.Config(lr=0.01), model)
 
-    assert len(optimizer.state[model[0].weight]) == 0
     assert optimizer.state[model[0].bias]["step"] == 0
+    assert torch.equal(optimizer.state[model[0].weight]["exp_avg"], torch.zeros_like(model[0].weight))
+    assert optimizer.state_dict()["lr.0.weight"] == 0.01
 
 
 def test_adamw_function_updates_the_state_in_place() -> None:

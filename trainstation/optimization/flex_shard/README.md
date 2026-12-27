@@ -4,11 +4,10 @@ Vendored from TorchTitan's `torchtitan/distributed/flex_shard` (commit `9c519e68
 changes:
 - TorchTitan's `DistMuon` is `DistComputeHeavyOptimizer` (`dist_compute_heavy_optimizer.py`), the redistribution
   without the math: the subclasses implement `_prepare_local`, `_compute_update`, `_apply_update` and
-  `_estimate_compute_cost` and `_group_signature` (and the validation of the hyperparameters and the optimizer
-  state). MuonW's math, hyperparameters and state are in `trainstation/optimization/optimizer/muonw.py` and
-  `build_dist_muon` is dropped
-- it accepts several parameter groups (the groups already carry their own hyperparameters through `group_index`, μP
-  param groups need a learning rate per group)
+  `_estimate_compute_cost` and `_hyperparameters_signature` (and the validation of the optimizer state). MuonW's math,
+  hyperparameters and state are in `trainstation/optimization/optimizer/muonw.py` and `build_dist_muon` is dropped
+- it subclasses trainstation's `Optimizer` (not `torch.optim.Optimizer`): a list of parameters with a single config,
+  no param groups, the loaded state is validated again before the next step (instead of a load state dict post hook)
 
 FlexShard provides PyTorch-native building blocks for running optimizer compute
 with layouts that differ from persistent DTensor parameter storage layouts. It

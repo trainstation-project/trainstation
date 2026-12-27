@@ -49,10 +49,14 @@ def test_resume_learning_rate_restarts_the_schedule_from_the_loaded_learning_rat
 
     # the optimizer is loaded but the lr scheduler isn't
     new_optimizers, new_schedulers = _optimizers_and_schedulers(args)
-    list(new_optimizers)[0].load_state_dict(list(optimizers)[0].state_dict())
-    _resume_learning_rate(args, optimizer=list(new_optimizers)[0], lr_scheduler=new_schedulers[0], iteration=5)
+    new_optimizer = list(new_optimizers)[0]
+    new_optimizer.load_state_dict(list(optimizers)[0].state_dict())
+    _resume_learning_rate(args, lr_scheduler=new_schedulers[0], iteration=5)
 
     # the schedule continues from the iteration with the loaded learning rate as the peak (to resume a new phase)
+    loaded_lr = get_learning_rate(schedulers)
     assert new_schedulers[0].last_epoch == 5
-    assert new_schedulers[0].base_lrs == [get_learning_rate(schedulers)]
-    assert list(new_optimizers)[0].param_groups[0]["initial_lr"] == args.optimizer_args[0].config.lr
+    assert new_schedulers[0].base_lr == loaded_lr
+    assert new_optimizer.lr == loaded_lr * new_schedulers[0]._lr_lambda(5)
+    # the optimizer's config is unchanged
+    assert new_optimizer.config.lr == args.optimizer_args[0].config.lr

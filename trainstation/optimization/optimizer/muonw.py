@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, Iterable, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import torch
 from torch.distributed.tensor import DTensor, Shard
@@ -27,41 +27,38 @@ _SHARDING_MESH_AXIS = "fsdp"
 
 
 def _get_compute_layouts_and_buckets(
-    param_groups: list[dict], default_head_dim: int | None
+    params: list[DTensor], param_names: list[str], head_dim: int | None
 ) -> tuple[dict[str, ComputeLayout], list[BucketConfig]]:
     """compute layout of every parameter and the buckets (a transformer block's parameters of a layout, in model
-    order) of the parameters of the param groups (keyed by their `param_names`)"""
+    order), keyed by the names of the parameters"""
 
     compute_sharding_by_fqn = {}
     bucket_fqns = {}
 
-    for group in param_groups:
-        head_dim = group.get("head_dim", default_head_dim)
+    for name, param in zip(param_names, params, strict=True):
+        assert isinstance(param, DTensor), f"MuonW needs DTensor parameters, {name} isn't one"
+        assert param.ndim in [2, 3], f"MuonW needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
 
-        for name, param in zip(group["param_names"], group["params"], strict=True):
-            assert isinstance(param, DTensor), f"MuonW needs DTensor parameters, {name} isn't one"
-            assert param.ndim in [2, 3], f"MuonW needs parameters with 2 or 3 dimensions ({name} has {param.ndim})"
+        if head_dim is not None:
+            assert param.ndim == 2, f"only 2D weights can be split in heads ({name} has {param.ndim} dimensions)"
+            assert param.size(0) % head_dim == 0, f"the rows of {name} should be divisible by head_dim"
+            layout = "heads"
+            sharding = BlockShard(dim=0, block_size=head_dim)
+        elif param.ndim == 3:
+            # the experts, whole experts on every rank
+            layout = "experts"
+            sharding = Shard(0)
+        else:
+            layout = "matrices"
+            sharding = Owned()
 
-            if head_dim is not None:
-                assert param.ndim == 2, f"only 2D weights can be split in heads ({name} has {param.ndim} dimensions)"
-                assert param.size(0) % head_dim == 0, f"the rows of {name} should be divisible by head_dim"
-                layout = "heads"
-                sharding = BlockShard(dim=0, block_size=head_dim)
-            elif param.ndim == 3:
-                # the experts, whole experts on every rank
-                layout = "experts"
-                sharding = Shard(0)
-            else:
-                layout = "matrices"
-                sharding = Owned()
+        compute_sharding_by_fqn[name] = ComputeLayout(shardings_by_mesh_axis={_SHARDING_MESH_AXIS: sharding})
 
-            compute_sharding_by_fqn[name] = ComputeLayout(shardings_by_mesh_axis={_SHARDING_MESH_AXIS: sharding})
-
-            # a bucket is a transformer block's parameters of one layout (the communication of a bucket is
-            # homogeneous), the parameters outside the blocks (like the LM head) have their own buckets
-            parts = name.split(".")
-            prefix = ".".join(parts[:2]) if parts[0] == "blocks" else "other"
-            bucket_fqns.setdefault((prefix, layout), []).append(name)
+        # a bucket is a transformer block's parameters of one layout (the communication of a bucket is homogeneous),
+        # the parameters outside the blocks (like the LM head) have their own buckets
+        parts = name.split(".")
+        prefix = ".".join(parts[:2]) if parts[0] == "blocks" else "other"
+        bucket_fqns.setdefault((prefix, layout), []).append(name)
 
     bucket_configs = [
         BucketConfig(name=f"{prefix}.{layout}", patterns=tuple(names))
@@ -144,8 +141,8 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
     transformer block that overlap the communication of one bucket with the computation of another:
         - a matrix is orthogonalized whole by a single owner rank
         - the experts (3D) are split on the expert dimension, every rank orthogonalizes whole experts
-        - the 2D weights of the param groups with a `head_dim` (like the query, key and value projection of the
-          attention) are split in blocks of `head_dim` rows (the heads), every rank orthogonalizes whole heads
+        - with a `head_dim` the 2D weights (like the query, key and value projection of the attention) are split in
+          blocks of `head_dim` rows (the heads), every rank orthogonalizes whole heads
 
     every parameter of the optimizer needs a gradient at every step
     """
@@ -174,62 +171,37 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
             super().model_post_init(__context)
             assert self.weight_decay >= 0, f"invalid weight_decay ({self.weight_decay})"
             assert self.momentum >= 0, f"invalid momentum ({self.momentum})"
+            assert self.eps >= 0, f"invalid eps ({self.eps})"
             assert _are_valid_ns_steps_and_coefficients(
                 self.ns_steps_and_coefficients
             ), f"invalid ns_steps_and_coefficients ({self.ns_steps_and_coefficients})"
 
-    def __init__(self, config: Config, params: Iterable[dict]) -> MuonW:
-        self.config = config
-
-        params = list(params)
-        compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(params, config.head_dim)
+    def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> MuonW:
+        compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(
+            params, param_names, config.head_dim
+        )
 
         super().__init__(
+            config,
             params,
-            defaults=dict(
-                lr=config.lr,
-                weight_decay=config.weight_decay,
-                momentum=config.momentum,
-                nesterov=config.nesterov,
-                ns_steps_and_coefficients=config.ns_steps_and_coefficients,
-                eps=config.eps,
-                adjust_lr_fn=config.adjust_lr_fn,
-            ),
+            param_names,
             compute_sharding_by_fqn=compute_sharding_by_fqn,
             bucket_configs=bucket_configs,
         )
 
-        self.reset_parameters()
+    def _hyperparameters_signature(self) -> tuple[Any, ...]:
+        """the hyperparameters, the plans of every rank are checked to have the same"""
 
-    def _validate_groups(self) -> None:
-        """the hyperparameters of every param group (overridden per group or restored by a checkpoint), checked when
-        the optimizer is built and after its state dict is loaded"""
-
-        super()._validate_groups()
-
-        for group_index, group in enumerate(self.param_groups):
-            if (
-                any(not 0 <= group[name] for name in ("lr", "weight_decay", "momentum", "eps"))
-                or not _are_valid_ns_steps_and_coefficients(group["ns_steps_and_coefficients"])
-                or group["adjust_lr_fn"] not in (None, "original", "match_rms_adamw", "spectral_unclamped")
-            ):
-                raise ValueError(f"unsupported MuonW group {group_index}")
-
-    def _group_signature(self, compute_layout: _ParameterComputeLayout) -> tuple[Any, ...]:
-        """the hyperparameters of the group of a parameter, the plans of every rank are checked to have the same"""
-
-        group = self._group(compute_layout)
-        return tuple(
-            group[key]
-            for key in (
-                "lr",
-                "weight_decay",
-                "momentum",
-                "nesterov",
-                "ns_steps_and_coefficients",
-                "eps",
-                "adjust_lr_fn",
-            )
+        config = self.config
+        return (
+            config.lr,
+            config.weight_decay,
+            config.momentum,
+            config.nesterov,
+            config.ns_steps_and_coefficients,
+            config.eps,
+            config.adjust_lr_fn,
+            config.head_dim,
         )
 
     def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
@@ -237,7 +209,7 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
         s^2 * l matmuls and one s^3 matmul (s and l are the short and the long side)"""
 
         short_side, long_side = sorted(compute_layout.global_compute_shape)
-        num_steps = sum(ns_steps for ns_steps, _ in self._group(compute_layout)["ns_steps_and_coefficients"])
+        num_steps = sum(ns_steps for ns_steps, _ in self.config.ns_steps_and_coefficients)
         return num_steps * short_side**2 * (2 * long_side + short_side)
 
     def _validate_state(self, compute_layout: _ParameterComputeLayout) -> None:
@@ -258,8 +230,7 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
     def _prepare_local(self, compute_layout: _ParameterComputeLayout, out: torch.Tensor) -> None:
         """updates the momentum of the shard and writes the input of the orthogonalization to out"""
 
-        group = self._group(compute_layout)
-        beta = group["momentum"]
+        beta = self.config.momentum
 
         param = compute_layout.param.to_local()
         if compute_layout.storage_is_compute_ready:
@@ -272,7 +243,7 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
         # the momentum is a running average of the gradient
         momentum.lerp_(gradient, 1 - beta)
 
-        if group["nesterov"]:
+        if self.config.nesterov:
             # the gradient interpolated towards the momentum
             torch.lerp(gradient, momentum, beta, out=out)
         else:
@@ -283,33 +254,29 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
     def _compute_update(self, compute_layout: _ParameterComputeLayout, compute: torch.Tensor) -> None:
         """orthogonalizes the input in place (a whole matrix, or a batch of heads or experts)"""
 
-        group = self._group(compute_layout)
-
         if compute_layout.compute_view is not None:
             compute = compute_layout.compute_view.view_as_matrix_batch(compute)
 
         compute.copy_(
-            _orthogonalize(compute, steps_and_coefficients=group["ns_steps_and_coefficients"], eps=group["eps"])
+            _orthogonalize(compute, steps_and_coefficients=self.config.ns_steps_and_coefficients, eps=self.config.eps)
         )
 
     def _apply_update(self, compute_layout: _ParameterComputeLayout, direction: torch.Tensor) -> None:
         """applies the decoupled weight decay and the orthogonalized direction to the shard of the parameter"""
 
-        group = self._group(compute_layout)
-        lr = group["lr"]
+        lr = self.lr
 
         param = compute_layout.param.to_local()
         if compute_layout.storage_is_compute_ready:
             param = param.detach()
 
-        param.mul_(1 - lr * group["weight_decay"])
-        param.add_(direction, alpha=-lr * _get_lr_ratio(group["adjust_lr_fn"], compute_layout.global_compute_shape))
+        param.mul_(1 - lr * self.config.weight_decay)
+        param.add_(direction, alpha=-lr * _get_lr_ratio(self.config.adjust_lr_fn, compute_layout.global_compute_shape))
 
         torch.autograd.graph.increment_version(compute_layout.param)
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
         # the momentum exists from the start (in the layout of the parameter, like the gradient)
-        for group in self.param_groups:
-            for param in group["params"]:
-                self.state[param] = {"momentum_buffer": torch.zeros_like(param)}
+        for param in self.params:
+            self.state[param] = {"momentum_buffer": torch.zeros_like(param)}

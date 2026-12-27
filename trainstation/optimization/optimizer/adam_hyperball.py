@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
 
 import torch
 from torch.distributed.tensor import DTensor, Replicate
@@ -33,71 +33,49 @@ class AdamHyperball(Optimizer, Buildable):
             assert self.eps >= 0, f"invalid eps ({self.eps})"
             assert self.weight_decay >= 0, f"invalid weight_decay ({self.weight_decay})"
 
-    def __init__(self, config: Config, params: Iterable) -> AdamHyperball:
-        self.config = config
-
-        super().__init__(
-            params,
-            dict(
-                lr=config.lr,
-                betas=config.betas,
-                eps=config.eps,
-                weight_decay=config.weight_decay,
-                hyperball=config.hyperball,
-                maximize=config.maximize,
-            ),
-        )
-
-        self.reset_parameters()
-
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        for group in self.param_groups:
-            for param in group["params"]:
-                if not param.requires_grad:
-                    continue
+        for param in self.params:
+            state = self.state[param] = {}
+            # the step counts are on the CPU (like torch's AdamW), reading them doesn't synchronize with the
+            # accelerator
+            state["step"] = torch.zeros((), dtype=torch.float32)
+            state["exp_avg"] = torch.zeros_like(param)
+            state["exp_avg_sq"] = torch.zeros_like(param)
 
-                state = self.state[param] = {}
-                # the step counts are on the CPU (like torch's AdamW), reading them doesn't synchronize with the
-                # accelerator
-                state["step"] = torch.zeros((), dtype=torch.float32)
-                state["exp_avg"] = torch.zeros_like(param)
-                state["exp_avg_sq"] = torch.zeros_like(param)
-
-                if group["hyperball"]:
-                    # the norm of the whole parameter (replicated on every rank when the parameter is sharded)
-                    R = _get_norms([param])[0]
-                    if isinstance(R, DTensor):
-                        R = R.full_tensor()
-                    state["radius"] = R
+            if self.config.hyperball:
+                # the norm of the whole parameter (replicated on every rank when the parameter is sharded)
+                R = _get_norms([param])[0]
+                if isinstance(R, DTensor):
+                    R = R.full_tensor()
+                state["radius"] = R
 
     @torch.no_grad()
     def step(self) -> None:
-        for group in self.param_groups:
-            params = [param for param in group["params"] if param.grad is not None]
-            if len(params) == 0:
-                continue
+        params = [param for param in self.params if param.grad is not None]
+        if len(params) == 0:
+            return
 
-            states = [self.state[param] for param in params]
-            beta1, beta2 = group["betas"]
+        states = [self.state[param] for param in params]
+        beta1, beta2 = self.config.betas
 
-            kwargs = dict(
-                params=params,
-                gradients=[param.grad for param in params],
-                steps=[state["step"] for state in states],
-                exp_avgs=[state["exp_avg"] for state in states],
-                exp_avg_sqs=[state["exp_avg_sq"] for state in states],
-                lr=group["lr"],
-                beta1=beta1,
-                beta2=beta2,
-                eps=group["eps"],
-                maximize=group["maximize"],
-            )
+        kwargs = dict(
+            params=params,
+            gradients=[param.grad for param in params],
+            steps=[state["step"] for state in states],
+            exp_avgs=[state["exp_avg"] for state in states],
+            exp_avg_sqs=[state["exp_avg_sq"] for state in states],
+            lr=self.lr,
+            beta1=beta1,
+            beta2=beta2,
+            eps=self.config.eps,
+            maximize=self.config.maximize,
+        )
 
-            if group["hyperball"]:
-                adam_hyperball(**kwargs, radii=[state["radius"] for state in states])
-            else:
-                adamw(**kwargs, max_exp_avg_sqs=None, weight_decay=group["weight_decay"])
+        if self.config.hyperball:
+            adam_hyperball(**kwargs, radii=[state["radius"] for state in states])
+        else:
+            adamw(**kwargs, max_exp_avg_sqs=None, weight_decay=self.config.weight_decay)
 
 
 @torch.no_grad()
@@ -162,7 +140,7 @@ def adam_hyperball(
     torch._foreach_add_(denominators, eps)
     torch._foreach_div_(updates, denominators)
 
-    # a zero learning rate (like `init_optimizer_state`) leaves the parameters as they are
+    # a zero learning rate (like the first step of a warmup) leaves the parameters as they are
     if lr == 0:
         return
 

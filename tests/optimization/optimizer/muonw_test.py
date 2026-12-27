@@ -9,7 +9,6 @@ from torch.distributed.device_mesh import DeviceMesh
 
 from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
 from trainstation.optimization.optimizer import MuonW
-from trainstation.optimization.state_dict import get_flat_optimizer_state_dict, load_flat_optimizer_state_dict
 
 
 @pytest.fixture(scope="module")
@@ -21,7 +20,7 @@ def mesh() -> Iterator[DeviceMesh]:
 
 def _muon(params: list[nn.Parameter], **config) -> MuonW:
     names = [f"param_{i}" for i in range(len(params))]
-    return MuonW.Config(lr=0.02, **config)(params=[{"params": params, "param_names": names}])
+    return MuonW.Config(lr=0.02, **config)(params=params, param_names=names)
 
 
 def _parameters(mesh: DeviceMesh, *tensors: torch.Tensor) -> list[nn.Parameter]:
@@ -151,6 +150,7 @@ def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
     [
         {"momentum": -1},
         {"eps": -1},
+        {"weight_decay": -1},
         {"ns_steps_and_coefficients": []},
         {"ns_steps_and_coefficients": [(2.5, (1, 2, 3))]},
         {"ns_steps_and_coefficients": [(0, (1, 2, 3))]},
@@ -158,19 +158,9 @@ def test_muon_needs_dtensor_matrices(mesh: DeviceMesh) -> None:
         {"adjust_lr_fn": "unknown"},
     ],
 )
-def test_muon_validates_the_hyperparameters_of_every_param_group(mesh: DeviceMesh, hyperparameters: dict) -> None:
-    # a param group can override the hyperparameters of the config
-    params = _parameters(mesh, *_matrices())
-    group = {"params": params, "param_names": [f"param_{i}" for i in range(len(params))], **hyperparameters}
-
-    with pytest.raises(ValueError, match="unsupported MuonW group 0"):
-        MuonW.Config(lr=0.02)(params=[group])
-
-
-@pytest.mark.parametrize("ns_steps_and_coefficients", [[], [(0, (1, 2, 3))], [(5, (1, 2))]])
-def test_muon_validates_the_newton_schulz_iterations_of_the_config(ns_steps_and_coefficients: list) -> None:
+def test_muon_validates_its_hyperparameters(hyperparameters: dict) -> None:
     with pytest.raises(ValidationError):
-        MuonW.Config(lr=0.02, ns_steps_and_coefficients=ns_steps_and_coefficients)
+        MuonW.Config(lr=0.02, **hyperparameters)
 
 
 def test_head_dim_needs_2d_weights_with_whole_heads(mesh: DeviceMesh) -> None:
@@ -187,11 +177,11 @@ def test_muon_state_round_trips_through_the_flat_state_dict(mesh: DeviceMesh) ->
     _set_gradients(params, [torch.randn_like(param.full_tensor()) for param in params], mesh)
     optimizer.step()
 
-    state_dict = copy.deepcopy(get_flat_optimizer_state_dict(optimizer))
+    state_dict = copy.deepcopy(optimizer.state_dict())
 
     new_params = _parameters(mesh, *_matrices())
     new_optimizer = _muon(new_params)
-    load_flat_optimizer_state_dict(new_optimizer, state_dict)
+    new_optimizer.load_state_dict(state_dict)
 
     for param, new_param in zip(params, new_params):
         assert torch.equal(

@@ -192,12 +192,9 @@ def load_checkpoint_for_training(
     if load_args.load_lr_scheduler:
         _load_lr_scheduler(load_path, lr_scheduler_container)
     elif load_args.resume_learning_rate:
-        for optimizer, lr_scheduler in zip(optimizer_container, lr_scheduler_container):
+        for lr_scheduler in lr_scheduler_container:
             _resume_learning_rate(
-                args,
-                optimizer=optimizer,
-                lr_scheduler=lr_scheduler,
-                iteration=iteration if load_args.load_starting_iteration else None,
+                args, lr_scheduler=lr_scheduler, iteration=iteration if load_args.load_starting_iteration else None
             )
 
     metadata = json.load(open(_get_metadata_path(load_path), "r"))

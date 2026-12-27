@@ -1,7 +1,7 @@
 {
     "no_weight_decay": {
-        "type": "AdamW",
-        "kwargs": {
+        "config": {
+            "type": "AdamW",
             "lr": 0.01,
             "betas": [
                 0.9,
@@ -29,8 +29,8 @@
         ]
     },
     "normal": {
-        "type": "AdamW",
-        "kwargs": {
+        "config": {
+            "type": "AdamW",
             "lr": 0.01,
             "betas": [
                 0.9,
