@@ -11,18 +11,18 @@ from trainstation.optimization.optimizer.base import Optimizer
 
 
 class AdamHyperball(Optimizer, Buildable):
-    """Adam on the hyperball: the parameters of the param groups with `hyperball` keep the norm they had at their first
-    step, every step moves them by lr * R along the normalized Adam update and projects them back on the sphere of
-    radius R (the weight decay isn't used), the other param groups are trained with AdamW"""
+    """Adam on the hyperball: with `hyperball` the parameters keep the norm they had at their first step, every step
+    moves them by lr * R along the normalized Adam update and projects them back on the sphere of radius R (the weight
+    decay isn't used), without it the parameters are trained with AdamW"""
 
     class Config(Optimizer.Config):
         # coefficients of the running averages of the gradient and its square
         betas: tuple[float, float] = (0.9, 0.95)
         # added to the denominators for numerical stability
         eps: float = 1e-10
-        # decoupled weight decay of the param groups without hyperball
+        # decoupled weight decay without hyperball
         weight_decay: float = 0.1
-        # whether the param groups use the hyperball update, set per param group with `params_group_kwargs`
+        # whether the parameters use the hyperball update
         hyperball: bool = True
         # whether to maximize the objective instead of minimizing it
         maximize: bool = False

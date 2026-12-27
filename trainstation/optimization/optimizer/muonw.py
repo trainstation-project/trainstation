@@ -136,8 +136,8 @@ def _are_valid_ns_steps_and_coefficients(steps_and_coefficients: Any) -> bool:
 class MuonW(DistComputeHeavyOptimizer, Buildable):
     """MuonW (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
     of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
-    (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer (like
-    AdamW) through the param groups of `optimizer_args`
+    (a batch of matrices like the experts of a MoE), the other parameters are trained with another optimizer of
+    `optimizer_args` (like AdamW)
 
     the parameters are DTensors sharded on the data parallel `fsdp` axis, FlexShard moves every matrix to the rank
     that orthogonalizes it (the work is balanced across the ranks) and the update back to the shards, in buckets of a
@@ -166,8 +166,8 @@ class MuonW(DistComputeHeavyOptimizer, Buildable):
         #   match_rms_adamw: 0.2 * sqrt(max(rows, columns)), the update has the RMS of AdamW's update
         #   spectral_unclamped: sqrt(rows / columns)
         adjust_lr_fn: Literal["original", "match_rms_adamw", "spectral_unclamped"] | None = None
-        # number of rows of the blocks (the heads) the 2D weights are split in, set per param group with
-        # `split_heads: true` in `params_group_kwargs` (inferred from the attention of the group's module_matches)
+        # number of rows of the blocks (the heads) the 2D weights are split in (like the head_dim of the query, key and
+        # value projection of the attention), None keeps the matrices whole
         head_dim: int | None = None
 
         def model_post_init(self, __context: Any) -> None:

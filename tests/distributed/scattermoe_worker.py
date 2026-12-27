@@ -54,7 +54,7 @@ labels = torch.randint(0, _VOCAB_SIZE, (2 * world_size, 24), device="cuda")
 
 args = TrainingArgs(
     model_args={"pretrained_config": {"model_type": "transformer"}},
-    optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
+    optimizer_args={"name": "normal", "patterns": ["*"], "config": {"type": "AdamW", "lr": 1e-5}},
     datasets=[{"class_name": "MegatronDataset"}],
     save_args={"save_path": "unused", "save_interval": 1},
     training_parameters={

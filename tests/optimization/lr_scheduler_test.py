@@ -233,13 +233,12 @@ def test_resume_from_state_dict(scheduler_class: type) -> None:
             sched.step()
 
 
-def _optimizers(num_models: int = 2):
-    optimizer_args = OptimizerArgs(
-        config={"type": "AdamW", "lr": 1.0}, param_groups=[{"name": "normal", "patterns": ["*"]}]
-    )
-    return get_optimizer_container(
-        [optimizer_args], ModelContainer([torch.nn.Linear(2, 2) for _ in range(num_models)])
-    )
+def _optimizers():
+    # an optimizer for the weight and one for the bias
+    optimizer_args_list = [
+        OptimizerArgs(name=name, patterns=[name], config={"type": "AdamW", "lr": 1.0}) for name in ["weight", "bias"]
+    ]
+    return get_optimizer_container(optimizer_args_list, ModelContainer([torch.nn.Linear(2, 2)]))
 
 
 def test_get_scheduler_container_creates_one_scheduler_per_optimizer() -> None:

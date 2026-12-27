@@ -2,19 +2,15 @@ import copy
 
 import torch
 
-from tests.optimization.optimizer_test import _CATCH_ALL, _Model, _optimizer_args
-from trainstation.arguments import ParamsGroup
+from tests.optimization.optimizer_test import _Model, _optimizer_args, _Tail
 from trainstation.containers import ModelContainer
 from trainstation.optimization.optimizer import SGD, AdamW, OptimizerContainer, get_optimizer_container
-
-
-_HEAD = ParamsGroup(name="head", patterns=["head.*"])
 
 
 def _two_optimizers(models: list[_Model]) -> OptimizerContainer:
     # SGD trains the heads and AdamW the rest
     return get_optimizer_container(
-        [_optimizer_args([_HEAD], momentum=0.9), _optimizer_args([_CATCH_ALL], type="AdamW")], ModelContainer(models)
+        [_optimizer_args("head", ["head.*"], momentum=0.9), _optimizer_args(type="AdamW")], ModelContainer(models)
     )
 
 
@@ -25,17 +21,17 @@ def _step(models: list[_Model], optimizers: OptimizerContainer, x: torch.Tensor)
     optimizers.step()
 
 
-def test_optimizers_are_keyed_by_model_and_optimizer() -> None:
-    models = [_Model(), _Model()]
+def test_optimizers_are_keyed_by_name() -> None:
+    models = [_Model(), _Tail()]
     optimizers = _two_optimizers(models)
 
-    assert list(optimizers.keys()) == ["0.0", "0.1", "1.0", "1.1"]
-    assert len(optimizers) == 4
-    assert [type(optimizer) for optimizer in optimizers] == [SGD, AdamW, SGD, AdamW]
+    assert list(optimizers.keys()) == ["head", "normal"]
+    assert len(optimizers) == 2
+    assert [type(optimizer) for optimizer in optimizers] == [SGD, AdamW]
     assert [name for name, _ in optimizers.items()] == list(optimizers.keys())
 
-    (group,) = optimizers["1.0"].param_groups
-    assert group["params"] == [models[1].head.bias, models[1].head.weight]
+    (group,) = optimizers["head"].param_groups
+    assert group["params"] == [models[0].head.bias, models[0].head.weight]
 
 
 def test_steps_and_zeroes_the_gradients_of_every_optimizer() -> None:
@@ -74,7 +70,7 @@ def test_state_dict_round_trip() -> None:
 
 def test_str_lists_the_parameters_of_every_optimizer() -> None:
     assert str(_two_optimizers([_Model()])).splitlines()[:3] == [
-        "0.0 (SGD, 2 params):",
+        "head (SGD, 2 params):",
         "    head.bias",
         "    head.weight",
     ]

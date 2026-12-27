@@ -29,10 +29,7 @@ _VOCAB_SIZE = 16
 def _training_config(tmp_path, **training_parameters) -> dict:
     return {
         "model_args": {"pretrained_config": get_toy_transformer_config(_VOCAB_SIZE)},
-        "optimizer_args": {
-            "config": {"type": "AdamW", "lr": 1e-2},
-            "param_groups": [{"name": "normal", "patterns": ["*"]}],
-        },
+        "optimizer_args": {"name": "normal", "patterns": ["*"], "config": {"type": "AdamW", "lr": 1e-2}},
         "lr_scheduler_args": {"type": "CosineScheduler", "num_warmup_steps": 2},
         "dataset": {
             "train_data_path": [f"{tmp_path}/dataset"],

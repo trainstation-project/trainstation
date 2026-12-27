@@ -40,7 +40,10 @@ def _base_config() -> dict:
     return {
         "logging_args": {"wandb_args": {"project": "sweep-project", "entity": "sweep-entity"}},
         "save_args": {"save_path": "checkpoints/base", "save_interval": 100},
-        "optimizer_args": {"config": {"type": "AdamW", "lr": 0.01}},
+        "optimizer_args": [
+            {"name": "no_weight_decay", "patterns": ["*.bias"], "config": {"type": "AdamW", "lr": 0.01}},
+            {"name": "normal", "patterns": ["*"], "config": {"type": "AdamW", "lr": 0.01}},
+        ],
     }
 
 
@@ -126,12 +129,28 @@ def test_set_creates_the_missing_parents() -> None:
     assert yaml.safe_load(yaml.serialize(config)) == {"a": {"b": [3], "c": {"d": 2}}, "e": 4}
 
 
+def test_set_an_item_of_a_list() -> None:
+    config = yaml.compose(_base_config_yaml())
+    wandb_sweep._set(config, "optimizer_args.1.config.lr", 0.5)
+    assert [args["config"]["lr"] for args in yaml.safe_load(yaml.serialize(config))["optimizer_args"]] == [0.01, 0.5]
+
+
+def test_set_inlines_a_yaml_file(tmp_path) -> None:
+    path = tmp_path / "optimizers.yml"
+    path.write_text(yaml.safe_dump(_base_config()["optimizer_args"]))
+    config = yaml.compose(f"optimizer_args: {path}\n")
+
+    wandb_sweep._set(config, "optimizer_args.*.config.lr", 0.5)
+    assert [args["config"]["lr"] for args in yaml.safe_load(yaml.serialize(config))["optimizer_args"]] == [0.5, 0.5]
+
+
 def test_trial_config_fills_the_params() -> None:
-    params = {"optimizer_args.config.lr": 0.002, "training_parameters.micro_batch_size": 8}
+    params = {"optimizer_args.*.config.lr": 0.002, "training_parameters.micro_batch_size": 8}
     config = yaml.safe_load(wandb_sweep._get_trial_config(_base_config_yaml(), "run1", params))
 
     expected = _base_config()
-    expected["optimizer_args"]["config"]["lr"] = 0.002
+    for optimizer_args in expected["optimizer_args"]:
+        optimizer_args["config"]["lr"] = 0.002
     expected["training_parameters"] = {"micro_batch_size": 8}
     # the checkpoints of every trial are apart
     expected["save_args"]["save_path"] = os.path.join("checkpoints/base", "run1")
@@ -194,10 +213,14 @@ def test_trial_config_of_a_real_config() -> None:
         base_config = f.read()
     base_config = base_config.replace("logging_args:\n", "logging_args:\n  wandb_args:\n    project: p\n", 1)
 
-    config = wandb_sweep._get_trial_config(base_config, "run1", {"optimizer_args.config.lr": 0.002})
+    config = wandb_sweep._get_trial_config(base_config, "run1", {"optimizer_args.*.config.lr": 0.002})
 
+    # the optimizers file of the config is inlined
     expected = yaml.safe_load(base_config)
-    expected["optimizer_args"]["config"]["lr"] = 0.002
+    with open(os.path.join(wandb_sweep._REPO_ROOT, expected["optimizer_args"])) as f:
+        expected["optimizer_args"] = yaml.safe_load(f)
+    for optimizer_args in expected["optimizer_args"]:
+        optimizer_args["config"]["lr"] = 0.002
     expected["save_args"]["save_path"] = os.path.join(expected["save_args"]["save_path"], "run1")
     assert yaml.safe_load(config) == expected
 
@@ -207,13 +230,13 @@ def test_trial_config_of_a_real_config() -> None:
 
 
 def test_next_trial_unwraps_the_params(monkeypatch: pytest.MonkeyPatch) -> None:
-    run = {"type": "run", "run_id": "run1", "args": {"optimizer_args.config.lr": {"value": 0.002}}}
+    run = {"type": "run", "run_id": "run1", "args": {"optimizer_args.*.config.lr": {"value": 0.002}}}
     graphql, queries = _fake_graphql([_heartbeat(run)])
     monkeypatch.setattr(wandb_sweep, "_graphql", graphql)
 
     assert wandb_sweep._next_trial("key", "sweep-entity", "sweep-project", "sweep1") == (
         "run1",
-        {"optimizer_args.config.lr": 0.002},
+        {"optimizer_args.*.config.lr": 0.002},
     )
     registration = queries[0][1]["input"]
     assert (registration["sweep"], registration["projectName"], registration["entityName"]) == (
@@ -494,7 +517,7 @@ def test_submit_kubernetes_full_job(monkeypatch: pytest.MonkeyPatch, tmp_path) -
     run = _Recorder()
     monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
 
-    config = wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {"optimizer_args.config.lr": 0.002})
+    config = wandb_sweep._get_trial_config(_base_config_yaml(), "run1", {"optimizer_args.*.config.lr": 0.002})
     env = {"WANDB_RUN_ID": "run1", "WANDB_RESUME": "allow", "WANDB_SWEEP_ID": "sweep1"}
     wandb_sweep._submit_kubernetes(config, env, "run1", "abc", {"type": "kubernetes", "job": str(template_path)})
 
@@ -518,6 +541,15 @@ save_args:
   save_path: checkpoints/base/run1
   save_interval: 100
 optimizer_args:
+- name: no_weight_decay
+  patterns:
+  - '*.bias'
+  config:
+    type: AdamW
+    lr: 0.002
+- name: normal
+  patterns:
+  - '*'
   config:
     type: AdamW
     lr: 0.002
@@ -571,7 +603,7 @@ def test_main_submits_a_kubernetes_job_per_trial(
     monkeypatch.setenv("WANDB_API_KEY", "key")
     monkeypatch.setattr(wandb_sweep, "_get_pushed_commit", lambda: "abc")
 
-    trials = [("run1", {"optimizer_args.config.lr": 0.001}), ("run2", {"optimizer_args.config.lr": 0.002})]
+    trials = [("run1", {"optimizer_args.*.config.lr": 0.001}), ("run2", {"optimizer_args.*.config.lr": 0.002})]
     next_trials = trials + [(None, {})]
     monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: next_trials.pop(0))
 
@@ -614,7 +646,7 @@ def test_main_dry_run_launches_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.setattr(wandb_sweep, "_get_pushed_commit", lambda: pytest.fail("a dry run needs no pushed commit"))
     monkeypatch.setattr(wandb_sweep, "_get_head_commit", lambda: "abc")
 
-    trials = [("run1", {"optimizer_args.config.lr": 0.001}), ("run2", {"optimizer_args.config.lr": 0.002})]
+    trials = [("run1", {"optimizer_args.*.config.lr": 0.001}), ("run2", {"optimizer_args.*.config.lr": 0.002})]
     next_trials = trials + [(None, {})]
     monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: next_trials.pop(0))
 
@@ -670,7 +702,7 @@ def test_main_creates_a_sweep_and_runs_the_trials(
     config_path = tmp_path / "config.yml"
     config_path.write_text(_base_config_yaml())
     sweep_path = tmp_path / "sweep.yml"
-    sweep_path.write_text(yaml.safe_dump({"method": "grid", "parameters": {"optimizer_args.config.lr": {}}}))
+    sweep_path.write_text(yaml.safe_dump({"method": "grid", "parameters": {"optimizer_args.*.config.lr": {}}}))
     output_dir = tmp_path / "trials"
 
     sweeps = []
@@ -683,7 +715,7 @@ def test_main_creates_a_sweep_and_runs_the_trials(
     monkeypatch.setenv("WANDB_API_KEY", "key")
     monkeypatch.setenv("WANDB_BASE_URL", "https://wandb.example.com")
 
-    trials = [("run1", {"optimizer_args.config.lr": 0.001}), ("run2", {"optimizer_args.config.lr": 0.002})]
+    trials = [("run1", {"optimizer_args.*.config.lr": 0.001}), ("run2", {"optimizer_args.*.config.lr": 0.002})]
     next_trials = trials + [(None, {})]
     monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: next_trials.pop(0))
     monkeypatch.setattr(wandb_sweep, "_get_pushed_commit", lambda: "abc")
@@ -750,7 +782,7 @@ def test_main_joins_an_existing_sweep(monkeypatch: pytest.MonkeyPatch, tmp_path)
 
 def test_get_grid_size() -> None:
     parameters = {
-        "optimizer_args.config.lr": {"values": [0.001, 0.002, 0.004]},
+        "optimizer_args.*.config.lr": {"values": [0.001, 0.002, 0.004]},
         "optimizer_args.config.weight_decay": {"values": [0, 0.1]},
         "training_parameters.micro_batch_size": {"value": 4},
         "nested": {"parameters": {"a": {"values": [1, 2]}}},
@@ -759,8 +791,8 @@ def test_get_grid_size() -> None:
 
 
 def test_get_grid_size_needs_values() -> None:
-    with pytest.raises(AssertionError, match="optimizer_args.config.lr"):
-        wandb_sweep._get_grid_size({"optimizer_args.config.lr": {"min": 0.001, "max": 0.01}})
+    with pytest.raises(AssertionError, match="optimizer_args.*.config.lr"):
+        wandb_sweep._get_grid_size({"optimizer_args.*.config.lr": {"min": 0.001, "max": 0.01}})
 
 
 def _run_main_without_count(monkeypatch: pytest.MonkeyPatch, tmp_path, sweep_args: list[str], api_sweep=None) -> int:
@@ -792,7 +824,7 @@ def _run_main_without_count(monkeypatch: pytest.MonkeyPatch, tmp_path, sweep_arg
     return len(num_trials)
 
 
-_GRID = {"method": "grid", "parameters": {"optimizer_args.config.lr": {"values": [0.001, 0.002, 0.004]}}}
+_GRID = {"method": "grid", "parameters": {"optimizer_args.*.config.lr": {"values": [0.001, 0.002, 0.004]}}}
 
 
 def test_main_runs_the_whole_grid_without_count(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

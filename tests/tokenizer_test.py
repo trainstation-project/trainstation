@@ -35,7 +35,7 @@ def test_tokenizer_is_built_by_its_config(tmp_path) -> None:
 def test_training_args_parse_the_tokenizer_config() -> None:
     args = TrainingArgs(
         model_args={"pretrained_config": {"model_type": "gpt_base"}},
-        optimizer_args={"param_groups": [{"name": "normal", "patterns": ["*"]}]},
+        optimizer_args={"name": "normal", "patterns": ["*"], "config": {"type": "AdamW", "lr": 1e-5}},
         dataset={"train_data_path": ["data_text"], "sequence_length": 8},
         save_args={"save_path": "checkpoints", "save_interval": 10},
         training_parameters={
