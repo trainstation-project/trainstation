@@ -10,7 +10,7 @@ from trainstation.utils import load_yaml
 
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_CONFIG = os.path.join(_REPO_ROOT, "configs", "scaling", "hyperparams", "122m-559m.yml")
+_CONFIG = os.path.join(_REPO_ROOT, "configs", "scaling", "hyperparams", "30b-3b.yml")
 
 
 def _toy_moe_config() -> dict:
@@ -33,7 +33,7 @@ def _toy_moe_config() -> dict:
     return {"model_args": {"pretrained_config": config}}
 
 
-def test_num_parameters_of_the_115m_552m_config_matches_the_model() -> None:
+def test_num_parameters_of_the_30b_3b_config_matches_the_model() -> None:
     model_config = get_model_config(load_yaml(_CONFIG))
 
     with torch.device("meta"):
@@ -61,7 +61,7 @@ def test_active_parameters_count_only_the_experts_a_token_goes_through() -> None
 
 def test_moe_shapes() -> None:
     # (num_experts_per_tok, num_experts, hidden_size, intermediate_width): number of MoE blocks
-    assert get_moe_shapes(get_model_config(load_yaml(_CONFIG))) == {(8, 128, 256, 128): 37}
+    assert get_moe_shapes(get_model_config(load_yaml(_CONFIG))) == {(8, 128, 2048, 768): 45}
     # the GLU halves the up projection's 32 outputs
     assert get_moe_shapes(get_model_config(_toy_moe_config())) == {(2, 8, 16, 16): 1}
 
@@ -72,8 +72,8 @@ def test_moe_shapes() -> None:
 def test_main_prints_sparsity_and_granularity(capsys: pytest.CaptureFixture) -> None:
     main(["--config", _CONFIG])
 
-    (moe_line,) = [line for line in capsys.readouterr().out.splitlines() if line.startswith("│ 37 ")]
-    assert moe_line.replace("│", "").split() == ["37", "8/128", "256/128"]
+    (moe_line,) = [line for line in capsys.readouterr().out.splitlines() if line.startswith("│ 45 ")]
+    assert moe_line.replace("│", "").split() == ["45", "8/128", "2048/768"]
 
 
 def test_main_without_moe_prints_no_moe_table(tmp_path, capsys: pytest.CaptureFixture) -> None:
