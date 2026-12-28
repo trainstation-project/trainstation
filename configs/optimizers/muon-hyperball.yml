@@ -50,6 +50,7 @@
         - input_projection.weight
   config:
     type: Muon
+    coefficient_type: quintic
     hyperball: true
     lr: 0.01
     weight_decay: 0
@@ -62,6 +63,7 @@
         - weight
   config:
     type: Muon
+    coefficient_type: quintic
     lr: 0.01
     weight_decay: 0
     batched_tensors: true
@@ -72,6 +74,7 @@
     - "*"
   config:
     type: Muon
+    coefficient_type: quintic
     hyperball: true
     lr: 0.01
     weight_decay: 0

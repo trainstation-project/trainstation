@@ -321,7 +321,11 @@ def test_optimizer_names_are_unique() -> None:
 
 
 def test_muon_max_grad_norm_is_rejected_with_pipeline_parallel() -> None:
-    muon = {"name": "muon", "patterns": ["*"], "config": {"type": "Muon", "lr": 0.02, "max_grad_norm": 1}}
+    muon = {
+        "name": "muon",
+        "patterns": ["*"],
+        "config": {"type": "Muon", "lr": 0.02, "coefficient_type": "quintic", "max_grad_norm": 1},
+    }
     distributed_args = {
         "pipeline_parallel_world_size": 2,
         "num_pipeline_stages": 2,
