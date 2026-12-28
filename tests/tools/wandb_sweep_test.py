@@ -635,47 +635,74 @@ def test_main_submits_a_kubernetes_job_per_trial(
         assert env["SWEEP_TRIAL_CONFIG"] == trial_config
 
 
+class _NoWandb:
+    def __getattr__(self, name: str):
+        pytest.fail(f"a dry run doesn't use W&B (wandb.{name})")
+
+
 @pytest.mark.parametrize("cluster", ["national-compute", "local"])
-def test_main_dry_run_launches_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path, cluster: str) -> None:
+@pytest.mark.parametrize("count,num_trials", [(None, 2), (1, 1)])
+def test_main_dry_run_only_writes_the_configs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, cluster: str, count: int | None, num_trials: int
+) -> None:
     config_path = tmp_path / "config.yml"
     config_path.write_text(_base_config_yaml())
+    sweep_path = tmp_path / "sweep.yml"
+    sweep_path.write_text(
+        yaml.safe_dump({"method": "grid", "parameters": {"optimizer_args.*.config.lr": {"values": [0.001, 0.002]}}})
+    )
 
-    monkeypatch.setattr(wandb_sweep, "wandb", SimpleNamespace(), raising=False)
-    monkeypatch.setenv("WANDB_API_KEY", "key")
-    # a dry run does not need the commit on GitHub
-    monkeypatch.setattr(wandb_sweep, "_get_pushed_commit", lambda: pytest.fail("a dry run needs no pushed commit"))
-    monkeypatch.setattr(wandb_sweep, "_get_head_commit", lambda: "abc")
-
-    trials = [("run1", {"optimizer_args.*.config.lr": 0.001}), ("run2", {"optimizer_args.*.config.lr": 0.002})]
-    next_trials = trials + [(None, {})]
-    monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: next_trials.pop(0))
-
+    # no W&B (no sweep, no run, no API key), no commit and nothing launched
+    monkeypatch.setattr(wandb_sweep, "wandb", _NoWandb(), raising=False)
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.setattr(wandb_sweep, "_next_trial", lambda *args: pytest.fail("a dry run takes no trial from W&B"))
+    monkeypatch.setattr(wandb_sweep, "_get_pushed_commit", lambda: pytest.fail("a dry run needs no commit"))
     run = _Recorder()
     monkeypatch.setattr(wandb_sweep.subprocess, "run", run)
 
     output_dir = tmp_path / "trials"
-    argv = ["--cluster", cluster, "--config", str(config_path), "--sweep_id", "sweep1", "--count", "5"]
-    monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv + ["--output_dir", str(output_dir), "--dry_run"])
+    argv = ["--cluster", cluster, "--config", str(config_path), "--sweep", str(sweep_path)]
+    argv += ["--output_dir", str(output_dir), "--dry_run"] + ([] if count is None else ["--count", str(count)])
+    monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv)
     wandb_sweep.main()
 
-    # nothing is launched, every trial still gets its config (and its job on kubernetes)
     assert run.calls == []
-    for run_id, params in trials:
-        trial_config = wandb_sweep._get_trial_config(_base_config_yaml(), run_id, params)
-        assert (output_dir / f"{run_id}.yml").read_text() == trial_config
+    # the config of every trial of the grid (the first --count), named dry-run-<i>, and nothing else
+    assert sorted(path.name for path in output_dir.iterdir()) == [f"dry-run-{i}.yml" for i in range(num_trials)]
+    for index, lr in enumerate([0.001, 0.002][:num_trials]):
+        trial_config = wandb_sweep._get_trial_config(
+            _base_config_yaml(), f"dry-run-{index}", {"optimizer_args.*.config.lr": lr}
+        )
+        assert (output_dir / f"dry-run-{index}.yml").read_text() == trial_config
 
-        job_path = output_dir / f"{run_id}.job.yml"
-        if cluster == "local":
-            assert not job_path.exists()
-            continue
 
-        job = yaml.safe_load(job_path.read_text())
-        assert job["metadata"]["name"].endswith(f"-sweep-{run_id}")
-        env = {
-            variable["name"]: variable.get("value")
-            for variable in job["spec"]["template"]["spec"]["containers"][0]["env"]
-        }
-        assert env["SWEEP_TRIAL_CONFIG"] == trial_config
+def test_main_dry_run_needs_a_sweep_config(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    argv = ["--cluster", "local", "--config", str(tmp_path / "config.yml"), "--sweep_id", "sweep1", "--dry_run"]
+    monkeypatch.setattr(sys, "argv", ["wandb_sweep"] + argv)
+    with pytest.raises(SystemExit):
+        wandb_sweep.main()
+
+
+def test_dry_run_needs_a_grid_sweep(tmp_path) -> None:
+    with pytest.raises(AssertionError, match="a dry run needs a grid sweep"):
+        wandb_sweep._dry_run(_base_config_yaml(), {"method": "bayes", "parameters": {}}, None, str(tmp_path))
+
+
+def test_get_grid_trials() -> None:
+    parameters = {
+        "a": {"values": [1, 2]},
+        "b": {"value": "x"},
+        "c": {"parameters": {"d": {"values": [3, 4]}}},
+    }
+
+    # every combination, in the order of the parameters, as many as the size of the grid
+    assert wandb_sweep._get_grid_trials(parameters) == [
+        {"a": 1, "b": "x", "c": {"d": 3}},
+        {"a": 1, "b": "x", "c": {"d": 4}},
+        {"a": 2, "b": "x", "c": {"d": 3}},
+        {"a": 2, "b": "x", "c": {"d": 4}},
+    ]
+    assert len(wandb_sweep._get_grid_trials(parameters)) == wandb_sweep._get_grid_size(parameters)
 
 
 @pytest.mark.parametrize("sweep_args", [[], ["--sweep", "sweep.yml", "--sweep_id", "sweep1"]])

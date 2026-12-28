@@ -12,10 +12,14 @@ every trial takes the next parameters from the sweep server, fills them into the
 optimizer_args.*.config.lr, `*` sets every item of a list) and is attached to its W&B run through WANDB_RUN_ID. Every trial keeps the name W&B gives
 the runs of a sweep (<adjective>-sweep-<N>). Pass --sweep_id to add trials to an existing sweep. A grid sweep runs all of its remaining trials, --count
 is needed for a random or bayes sweep.
+
+--dry_run only writes the config of every trial of a grid sweep (--sweep) to --output_dir, without W&B: no sweep or
+run is created and nothing is launched.
 """
 
 import argparse
 import io
+import itertools
 import json
 import os
 import shlex
@@ -163,6 +167,44 @@ def _get_grid_size(parameters: dict) -> int:
             assert "value" in parameter, f"a grid sweep needs `values` or `value` for {name}"
 
     return size
+
+
+def _get_grid_trials(parameters: dict) -> list[dict]:
+    """the params of every trial of a grid sweep (every combination of the values of the parameters, a nested
+    parameter's `parameters` give a dict), in the order of the parameters"""
+
+    names, choices = [], []
+    for name, parameter in parameters.items():
+        names.append(name)
+        if "values" in parameter:
+            choices.append(parameter["values"])
+        elif "parameters" in parameter:
+            choices.append(_get_grid_trials(parameter["parameters"]))
+        else:
+            assert "value" in parameter, f"a grid sweep needs `values` or `value` for {name}"
+            choices.append([parameter["value"]])
+
+    return [dict(zip(names, values)) for values in itertools.product(*choices)]
+
+
+def _dry_run(base_config: str, sweep_config: dict, count: int | None, output_dir: str) -> None:
+    """writes the config of every trial of a grid sweep to output_dir (dry-run-<i>.yml, the trials are named
+    dry-run-<i> instead of their W&B run ids), without W&B"""
+
+    assert sweep_config["method"] == "grid", f"a dry run needs a grid sweep, got {sweep_config['method']}"
+
+    trials = _get_grid_trials(sweep_config["parameters"])
+    if count is not None:
+        trials = trials[:count]
+
+    os.makedirs(output_dir, exist_ok=True)
+    for index, params in enumerate(trials):
+        run_id = f"dry-run-{index}"
+        config_path = os.path.join(output_dir, f"{run_id}.yml")
+        with open(config_path, "w") as f:
+            f.write(_get_trial_config(base_config, run_id, params))
+
+        print(f"trial {run_id}: {params} -> {config_path}")
 
 
 def _next_trial(
@@ -457,8 +499,8 @@ def main() -> None:
     parser.add_argument(
         "--dry_run",
         action="store_true",
-        help="creates the sweep and takes its trials from W&B, writes their configs (and kubernetes jobs) but "
-        "launches nothing",
+        help="writes the config of every trial of a grid sweep (--sweep) to --output_dir without W&B, launches "
+        "nothing",
     )
     args = parser.parse_args()
 
@@ -470,13 +512,20 @@ def main() -> None:
         parser.error(f"--cluster should be one of {list(clusters)}")
     cluster = clusters[args.cluster]
 
+    if args.dry_run:
+        if args.sweep is None:
+            parser.error("--dry_run needs a sweep config (--sweep), it doesn't read an existing sweep from W&B")
+
+        with open(args.config) as f, open(args.sweep) as g:
+            _dry_run(f.read(), yaml.safe_load(g), args.count, args.output_dir)
+        return
+
     api_key = os.environ.get("WANDB_API_KEY") or wandb.Api().api_key
     assert api_key, "log in with `wandb login` or set WANDB_API_KEY"
 
     commit = None
     if cluster["type"] == "kubernetes":
-        # a dry run launches nothing, so its commit does not need to be on GitHub yet
-        commit = _get_head_commit() if args.dry_run else _get_pushed_commit()
+        commit = _get_pushed_commit()
 
     with open(args.config) as f:
         base_config = f.read()
@@ -528,15 +577,7 @@ def main() -> None:
             f.write(config)
 
         env = _get_trial_env(run_id, sweep_id, project, entity)
-        if args.dry_run:
-            if cluster["type"] == "kubernetes":
-                job_path = os.path.join(args.output_dir, f"{run_id}.job.yml")
-                with open(job_path, "w") as f:
-                    f.write(_get_kubernetes_job(config, env, run_id, commit, cluster))
-                print(f"dry run, the job of trial {run_id} is in {job_path}")
-            else:
-                print(f"dry run, the config of trial {run_id} is in {config_path}")
-        elif cluster["type"] == "local":
+        if cluster["type"] == "local":
             _run_local(config_path, env, args)
         elif cluster["type"] == "slurm":
             _submit_slurm(config, env, run_id, args, cluster, api_key)
