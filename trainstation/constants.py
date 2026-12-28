@@ -6,8 +6,10 @@ THROUGHPUT = "throughput"
 MEMORY = "memory"
 TRAIN = "train"
 TOKENS = "tokens"
-# the model FLOPs of the training so far
-FLOPS = "flops"
+# the model FLOPs of the training so far (the backward counted as twice the forward)
+MODEL_FLOPS = "model_flops"
+# the FLOPs computed in the training so far (the recomputation of activation checkpointing and the optimizers' included)
+HARDWARE_FLOPS = "hardware_flops"
 LEARNING_RATE = "learning_rate"
 MOE_ROUTER_AUX_LOSS = "moe_router_aux_loss"
 MOE_Z_LOSS = "moe_z_loss"
