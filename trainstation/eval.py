@@ -6,7 +6,7 @@ import torch
 from torch.distributed.fsdp import FSDPModule
 
 from trainstation.accelerator import Accelerator
-from trainstation.constants import FLOPS, TOKENS
+from trainstation.constants import HARDWARE_FLOPS, MODEL_FLOPS, TOKENS
 from trainstation.containers import ModelContainer
 from trainstation.data import MegatronDataLoader
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_rank_0
@@ -73,7 +73,8 @@ def evaluate(
     model_container: ModelContainer,
     global_step: int,
     global_step_in_tokens: int,
-    global_step_in_flops: float,
+    global_step_in_model_flops: float,
+    global_step_in_hardware_flops: float,
     experiments_tracker: ExperimentsTracker,
     context: str,
     torch_compile: bool,
@@ -89,7 +90,8 @@ def evaluate(
         model_container (ModelContainer): container of models
         global_step (int): global step during training
         global_step_in_tokens (int): global step during training in number of tokens
-        global_step_in_flops (float): model FLOPs of the training so far
+        global_step_in_model_flops (float): model FLOPs of the training so far
+        global_step_in_hardware_flops (float): FLOPs computed in the training so far
         experiments_tracker (ExperimentsTracker): metrics tracker
         context (str): context
         torch_compile (bool): compile the loss
@@ -171,10 +173,16 @@ def evaluate(
     if num_evaluated > 1:
         track_val_metrics(metrics_tracker=get_metrics(all_totals), group_name=None, **track_kwargs)
 
-    # the progress of the training at the evaluation (like train/tokens and train/flops), once for all the groups
+    # the progress of the training at the evaluation (like train/tokens and train/model_flops), once for all the groups
     if num_evaluated > 0:
         experiments_tracker.track(
-            {TOKENS: global_step_in_tokens, FLOPS: global_step_in_flops}, step=global_step, context=context
+            {
+                TOKENS: global_step_in_tokens,
+                MODEL_FLOPS: global_step_in_model_flops,
+                HARDWARE_FLOPS: global_step_in_hardware_flops,
+            },
+            step=global_step,
+            context=context,
         )
 
     # the forward of an FSDP unit that isn't resharded after forward (the root) leaves its parameters gathered, which

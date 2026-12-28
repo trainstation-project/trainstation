@@ -8,10 +8,11 @@ from trainstation.arguments import TrainingArgs
 from trainstation.config_utils import BuildableArgs
 from trainstation.constants import (
     EXTRA_METRICS,
-    FLOPS,
     GRAD_NORM,
+    HARDWARE_FLOPS,
     LEARNING_RATE,
     MEMORY,
+    MODEL_FLOPS,
     MOE_ROUTER_AUX_LOSS,
     MOE_Z_LOSS,
     PARAM_NORM,
@@ -174,8 +175,13 @@ def track_metrics(
                 )
         else:
             for key in metrics_tracker:
-                # the statistics of every parameter are only tracked
-                if context in [PARAM_NORM, GRAD_NORM] or key in [TOKENS, FLOPS]:
+                # the statistics of every parameter are only tracked, the tokens are printed with the step
+                if context in [PARAM_NORM, GRAD_NORM] or key == TOKENS:
+                    continue
+
+                # the FLOPs of the training so far, after the tokens
+                if key in [MODEL_FLOPS, HARDWARE_FLOPS]:
+                    message += f", {color.yellow}{key} = {metrics_tracker[key]:.2e}"
                     continue
 
                 # the MoE losses summed across the layers are printed, the metrics of every layer are only tracked

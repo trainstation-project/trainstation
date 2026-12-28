@@ -50,7 +50,8 @@ def test_evaluate_tracks_the_progress_of_the_training_once() -> None:
             model_container=model_container,
             global_step=20,
             global_step_in_tokens=1280,
-            global_step_in_flops=3.5e12,
+            global_step_in_model_flops=3.5e12,
+            global_step_in_hardware_flops=4.5e12,
             experiments_tracker=experiments_tracker,
             context="val",
             torch_compile=False,
@@ -70,5 +71,6 @@ def test_evaluate_tracks_the_progress_of_the_training_once() -> None:
     }
     # the progress once, not for every group
     assert tracked["tokens"] == 1280
-    assert tracked["flops"] == 3.5e12
-    assert not any(key.endswith("-tokens") or key.endswith("-flops") for key in tracked)
+    assert tracked["model_flops"] == 3.5e12
+    assert tracked["hardware_flops"] == 4.5e12
+    assert not any(key.endswith(("-tokens", "-model_flops", "-hardware_flops")) for key in tracked)

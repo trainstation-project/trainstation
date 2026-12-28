@@ -11,10 +11,11 @@ from trainstation import train_utils
 from trainstation.arguments import TrainingArgs
 from trainstation.constants import (
     EXTRA_METRICS,
-    FLOPS,
     GRAD_NORM,
+    HARDWARE_FLOPS,
     LEARNING_RATE,
     MEMORY,
+    MODEL_FLOPS,
     PARAM_NORM,
     THROUGHPUT,
     TOKENS,
@@ -66,7 +67,16 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
         experiments_tracker=experiments_tracker,
         metrics_trackers=[
             (
-                MetricsTrackingDict({"loss": 7.5, "lm_loss": 7.25, LEARNING_RATE: 3e-4, TOKENS: 1000, FLOPS: 6.4e18}),
+                MetricsTrackingDict(
+                    {
+                        "loss": 7.5,
+                        "lm_loss": 7.25,
+                        LEARNING_RATE: 3e-4,
+                        TOKENS: 1000,
+                        MODEL_FLOPS: 6.4e18,
+                        HARDWARE_FLOPS: 7.2e18,
+                    }
+                ),
                 TRAIN,
             ),
             (
@@ -91,7 +101,8 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     assert experiments_tracker.tracked["throughput/data_loading (%)"] == 0.44
     assert experiments_tracker.tracked["memory/num_ooms"] == 0
     assert experiments_tracker.tracked["extra_metrics/moe_z_loss"] == 3.0
-    assert experiments_tracker.tracked["train/flops"] == 6.4e18
+    assert experiments_tracker.tracked["train/model_flops"] == 6.4e18
+    assert experiments_tracker.tracked["train/hardware_flops"] == 7.2e18
 
     # only the headline metrics are printed
     message = re.sub(r"\x1b\[[0-9;]*m", "", messages[0])
@@ -109,8 +120,10 @@ def test_track_metrics_prints_the_headline_metrics(monkeypatch: pytest.MonkeyPat
     assert "hfu (%) = 55.12" in message
     assert "step_time (sec) = 2.2758" in message
     assert "billion_tokens_per_day" not in message and "max_active" not in message
-    # the step and its tokens head the message, the FLOPs so far are only tracked
-    assert "train-flops" not in message and "train-tokens" not in message
+    # the FLOPs of the training so far, without the context
+    assert "model_flops = 6.40e+18" in message and "hardware_flops = 7.20e+18" in message
+    assert "train-model_flops" not in message and "train-hardware_flops" not in message
+    assert "train-tokens" not in message
 
 
 def _models_with_grads(grads: list[list[float]]) -> ModelContainer:
