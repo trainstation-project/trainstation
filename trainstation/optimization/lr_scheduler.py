@@ -256,7 +256,3 @@ def get_scheduler_container(
     return LRSchedulerContainer(
         [config(optimizer=optimizer, last_epoch=last_epoch) for optimizer in optimizer_container]
     )
-
-
-def get_learning_rate(lr_scheduler_container: LRSchedulerContainer) -> float:
-    return lr_scheduler_container[0].get_last_lr()

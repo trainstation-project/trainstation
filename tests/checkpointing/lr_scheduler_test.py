@@ -4,7 +4,7 @@ from tests.train_test import _training_config
 from trainstation.arguments import TrainingArgs
 from trainstation.checkpointing.lr_scheduler import _resume_learning_rate
 from trainstation.modeling_utils import get_model_container
-from trainstation.optimization import get_learning_rate, get_optimizer_container, get_scheduler_container
+from trainstation.optimization import get_optimizer_container, get_scheduler_container
 
 
 def _scheduler(args: TrainingArgs, optimizers):
@@ -31,14 +31,18 @@ def test_lr_scheduler_saver_round_trip(tmp_path) -> None:
     new_optimizers, new_schedulers = _optimizers_and_schedulers(args)
     new_schedulers.load_state_dict(schedulers.state_dict())
 
-    assert get_learning_rate(new_schedulers) == get_learning_rate(schedulers)
+    assert [scheduler.get_last_lr() for scheduler in new_schedulers] == [
+        scheduler.get_last_lr() for scheduler in schedulers
+    ]
 
     optimizers.step()
     schedulers.step()
     new_optimizers.step()
     new_schedulers.step()
 
-    assert get_learning_rate(new_schedulers) == get_learning_rate(schedulers)
+    assert [scheduler.get_last_lr() for scheduler in new_schedulers] == [
+        scheduler.get_last_lr() for scheduler in schedulers
+    ]
 
 
 def _resume(args: TrainingArgs, iteration: int | None):
@@ -63,7 +67,7 @@ def test_resume_learning_rate_restarts_the_schedule_from_the_loaded_learning_rat
     new_optimizer = list(new_optimizers)[0]
 
     # the schedule continues from the iteration with the loaded learning rate as the peak (to resume a new phase)
-    loaded_lr = get_learning_rate(schedulers)
+    loaded_lr = schedulers[0].get_last_lr()
     assert new_schedulers[0].last_epoch == 5
     assert new_schedulers[0].base_lr == loaded_lr
     assert new_optimizer.lr == loaded_lr * new_schedulers[0]._lr_lambda(5)
@@ -77,14 +81,14 @@ def test_resume_learning_rate_without_the_starting_iteration_restarts_from_the_f
 
     # the warmup starts again (from 0) up to the loaded learning rate
     assert new_schedulers[0].last_epoch == 0
-    assert new_schedulers[0].base_lr == get_learning_rate(schedulers)
+    assert new_schedulers[0].base_lr == schedulers[0].get_last_lr()
     assert list(new_optimizers)[0].lr == 0
 
 
 def test_the_resumed_schedule_is_the_schedule_scaled_by_the_loaded_learning_rate(tmp_path) -> None:
     args = TrainingArgs(**_training_config(tmp_path))
     optimizers, schedulers, new_optimizers, new_schedulers = _resume(args, iteration=5)
-    scale = get_learning_rate(schedulers) / args.optimizer_args[0].config.lr
+    scale = schedulers[0].get_last_lr() / args.optimizer_args[0].config.lr
 
     for _ in range(3):
         for optimizer_container, scheduler_container in [(optimizers, schedulers), (new_optimizers, new_schedulers)]:
@@ -92,7 +96,7 @@ def test_the_resumed_schedule_is_the_schedule_scaled_by_the_loaded_learning_rate
             scheduler_container.step()
 
         assert new_schedulers[0].last_epoch == schedulers[0].last_epoch
-        assert get_learning_rate(new_schedulers) == pytest.approx(scale * get_learning_rate(schedulers))
+        assert new_schedulers[0].get_last_lr() == pytest.approx(scale * schedulers[0].get_last_lr())
 
 
 def test_the_power_scheduler_resumes_on_its_power_law(tmp_path) -> None:
@@ -103,7 +107,7 @@ def test_the_power_scheduler_resumes_on_its_power_law(tmp_path) -> None:
     assert args.optimizer_args[0].config.lr == 1e-2
 
     optimizers, schedulers, new_optimizers, new_schedulers = _resume(args, iteration=5)
-    assert get_learning_rate(new_schedulers) == pytest.approx(get_learning_rate(schedulers))
+    assert new_schedulers[0].get_last_lr() == pytest.approx(schedulers[0].get_last_lr())
 
     for _ in range(3):
         for optimizer_container, scheduler_container in [(optimizers, schedulers), (new_optimizers, new_schedulers)]:
@@ -111,5 +115,5 @@ def test_the_power_scheduler_resumes_on_its_power_law(tmp_path) -> None:
             scheduler_container.step()
 
         step = schedulers[0].last_epoch
-        assert get_learning_rate(new_schedulers) == pytest.approx(get_learning_rate(schedulers))
-        assert get_learning_rate(schedulers) == pytest.approx(0.02 * step**-0.5)
+        assert new_schedulers[0].get_last_lr() == pytest.approx(schedulers[0].get_last_lr())
+        assert schedulers[0].get_last_lr() == pytest.approx(0.02 * step**-0.5)
