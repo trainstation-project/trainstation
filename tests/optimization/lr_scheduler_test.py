@@ -14,7 +14,6 @@ from trainstation.optimization import (
     LinearScheduler,
     LRScheduler,
     PowerScheduler,
-    get_learning_rate,
     get_optimizer_container,
     get_scheduler_container,
 )
@@ -252,10 +251,10 @@ def test_get_scheduler_container_creates_one_scheduler_per_optimizer() -> None:
     assert all(type(scheduler) is CosineScheduler for scheduler in schedulers)
     assert [scheduler.optimizer for scheduler in schedulers] == list(optimizers)
 
-    assert get_learning_rate(schedulers) == 0
+    assert schedulers[0].get_last_lr() == 0
     optimizers.step()
     schedulers.step()
-    assert get_learning_rate(schedulers) == pytest.approx(0.5)
+    assert schedulers[0].get_last_lr() == pytest.approx(0.5)
 
 
 def test_get_scheduler_container_decays_until_the_end_of_the_training() -> None:

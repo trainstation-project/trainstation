@@ -55,7 +55,6 @@ from trainstation.modeling_utils import (
 )
 from trainstation.optimization import (
     OptimizerContainer,
-    get_learning_rate,
     get_optimizer_container,
     get_scheduler_container,
 )
@@ -364,7 +363,8 @@ def train(
             step_time = time_elapsed / steps_since_start_time
 
             train_metrics_tracker = train_metrics_tracker / log_interval
-            train_metrics_tracker[LEARNING_RATE] = get_learning_rate(lr_scheduler_container)
+            for name, lr_scheduler in zip(optimizer_container.keys(), lr_scheduler_container):
+                train_metrics_tracker[f"{LEARNING_RATE}/{name}"] = lr_scheduler.get_last_lr()
             train_metrics_tracker[TOKENS] = global_step_in_tokens
             train_metrics_tracker[MODEL_FLOPS] = global_step_in_model_flops
             train_metrics_tracker[HARDWARE_FLOPS] = global_step_in_hardware_flops
