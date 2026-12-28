@@ -35,7 +35,6 @@ _needs_gpu = pytest.mark.skipif(
 
 def _moe(
     bias: bool = False,
-    normalized_topk: bool = True,
     activation: GLU.Config | None = None,
     sizes: tuple[int, int, int, int] = (_HIDDEN_SIZE, _INTERMEDIATE_SIZE, _NUM_EXPERTS, 2),
     std: float = 0.1,
@@ -54,7 +53,6 @@ def _moe(
         activation=GLU.Config(activation=SiLU.Config()) if activation is None else activation,
         num_experts_per_tok=K,
         load_balancer=SwitchLossLoadBalancer.Config(),
-        normalized_topk=normalized_topk,
     ).with_inferred(layer_idx=0)()
 
 
@@ -84,12 +82,11 @@ def _highest_float32_matmul_precision() -> Iterator[None]:
 
 @_needs_gpu
 @pytest.mark.usefixtures("_highest_float32_matmul_precision")
-@pytest.mark.parametrize("normalized_topk", [True, False])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_scattermoe_matches_the_experts_loop(dtype: torch.dtype, normalized_topk: bool) -> None:
+def test_scattermoe_matches_the_experts_loop(dtype: torch.dtype) -> None:
 
     torch.manual_seed(0)
-    moe = _moe(normalized_topk=normalized_topk).to(device="cuda", dtype=dtype)
+    moe = _moe().to(device="cuda", dtype=dtype)
     x = torch.randn(4, 96, _HIDDEN_SIZE, device="cuda", dtype=dtype)
 
     y, gradients = _forward_backward(moe, x)
@@ -502,13 +499,12 @@ def test_scattermoe_router_weight_gradient_of_cancelling_units() -> None:
 
 
 @_needs_gpu
-@pytest.mark.parametrize("normalized_topk", [True, False])
-def test_compiled_moe_with_scattermoe_matches_fp64_oracle(normalized_topk: bool) -> None:
+def test_compiled_moe_with_scattermoe_matches_fp64_oracle() -> None:
     """the whole MoE in one compiled graph, the gradient of the router projection included"""
 
     T, D, F, E, K = 1024, 512, 256, 32, 4
     torch.manual_seed(0)
-    moe = _moe(normalized_topk=normalized_topk, sizes=(D, F, E, K), std=0.02).to(device="cuda", dtype=torch.bfloat16)
+    moe = _moe(sizes=(D, F, E, K), std=0.02).to(device="cuda", dtype=torch.bfloat16)
     generator = torch.Generator(device="cuda").manual_seed(1)
     x = torch.randn(T, D, device="cuda", generator=generator).bfloat16()
     grad_output = torch.randn(T, D, device="cuda", generator=generator).bfloat16()
