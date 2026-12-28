@@ -93,12 +93,24 @@ def test_state_dict_round_trip() -> None:
         torch.testing.assert_close(param, other_param)
 
 
-def test_str_lists_the_parameters_of_every_optimizer() -> None:
-    assert str(_two_optimizers([_Model()])).splitlines()[:3] == [
-        "head (SGD, 2 params):",
+def test_str_lists_the_hyperparameters_and_the_parameters_of_every_optimizer() -> None:
+    optimizers = _two_optimizers([_Model()])
+    head = optimizers["head"]
+
+    # an optimizer prints its hyperparameters (not the default object repr) and its parameters
+    assert repr(head).splitlines() == [
+        f"SGD(lr={head.config.lr}, momentum=0.9, dampening={head.config.dampening}, "
+        f"weight_decay={head.config.weight_decay}, nesterov={head.config.nesterov}, "
+        f"maximize={head.config.maximize}), 2 params:",
         "    head.bias",
         "    head.weight",
     ]
+    assert str(head) == repr(head)
+
+    # the container prints every optimizer with its name
+    lines = str(optimizers).splitlines()
+    assert lines[:3] == [f"head: {repr(head).splitlines()[0]}", "    head.bias", "    head.weight"]
+    assert lines[3].startswith("normal: Adam(lr=")
 
 
 def test_modules_sharded_by_fsdp_are_matched_by_their_class() -> None:
