@@ -25,7 +25,12 @@ from trainstation.containers import ModelContainer
 from trainstation.logging_utils import MetricsTrackingDict
 from trainstation.modeling_utils import Transformer
 from trainstation.parallel import ProcessGroupManager
-from trainstation.train_utils import clip_grad_norm_, get_num_flops_per_step, normalize_per_accelerator_per_second
+from trainstation.train_utils import (
+    clip_grad_norm_,
+    get_num_flops_per_step,
+    move_metrics_to_cpu,
+    normalize_per_accelerator_per_second,
+)
 
 
 class _Tracker:
@@ -219,3 +224,33 @@ def test_num_flops_per_step(
 def test_normalize_per_accelerator_per_second() -> None:
     # 8,000 tokens in a 2 second step on 4 accelerators
     assert normalize_per_accelerator_per_second(8000, step_time=2, num_accelerators=4) == 1000
+
+
+def test_move_metrics_to_cpu_copies_every_tensor_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # every value read on its own is a synchronization, the values are copied to the CPU together
+    num_copies = []
+    cpu = torch.Tensor.cpu
+    monkeypatch.setattr(torch.Tensor, "cpu", lambda tensor, *args, **kwargs: num_copies.append(1) or cpu(tensor))
+
+    train = MetricsTrackingDict({"loss": torch.tensor(2.5), "lm_loss": torch.tensor(2.25, dtype=torch.bfloat16)})
+    extra = MetricsTrackingDict(
+        {"moe_expert_frequency/layer-0": torch.tensor([3, 5], dtype=torch.int64), "learning_rate": 3e-4}
+    )
+    move_metrics_to_cpu([(train, TRAIN), (extra, EXTRA_METRICS)])
+
+    # a single copy of every tensor (of a device)
+    assert len(num_copies) == 1
+
+    # a scalar is a Python number, the other tensors are CPU tensors of their dtype, the other values are unchanged
+    assert train.get_dict() == {"loss": 2.5, "lm_loss": 2.25}
+    assert type(train["loss"]) is float and type(train["lm_loss"]) is float
+    assert extra["moe_expert_frequency/layer-0"].device.type == "cpu"
+    assert extra["moe_expert_frequency/layer-0"].dtype == torch.int64
+    assert extra["moe_expert_frequency/layer-0"].tolist() == [3, 5]
+    assert extra["learning_rate"] == 3e-4
+
+
+def test_move_metrics_to_cpu_without_tensors() -> None:
+    train = MetricsTrackingDict({"loss": 2.5})
+    move_metrics_to_cpu([(train, TRAIN), (MetricsTrackingDict({}), EXTRA_METRICS)])
+    assert train.get_dict() == {"loss": 2.5}
