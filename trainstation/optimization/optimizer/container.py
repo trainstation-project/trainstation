@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import torch.nn as nn
 from torch.distributed.checkpoint.stateful import Stateful
+from torch.distributed.fsdp import FSDPModule
 
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import log_rank_0
@@ -85,15 +86,24 @@ def _get_canonical_parameter_name(name: str) -> str:
     return ".".join(segment for segment in name.split(".") if segment not in _WRAPPER_NAME_SEGMENTS)
 
 
+def _get_module_class_name(module: nn.Module) -> str:
+    """the name of the class of the module, FSDP's fully_shard replaces the class of a module it shards with a
+    subclass of FSDPModule and of the class (FSDPRMSNorm for RMSNorm), its own class is the first one of the MRO that
+    isn't an FSDPModule"""
+
+    return next(cls for cls in type(module).__mro__ if not issubclass(cls, FSDPModule)).__name__
+
+
 def _claim_parameters(model: nn.Module, remaining_params: dict, optimizer_args: OptimizerArgs) -> dict:
     """claims (pops) from remaining_params the parameters of the modules matched by the module_matches of the
-    optimizer (the exact class name), then the ones whose name matches one of its patterns (fnmatch)"""
+    optimizer (the exact class name, of the module before it's sharded by FSDP), then the ones whose name matches one of
+    its patterns (fnmatch)"""
 
     matched_params = {}
 
     for module_name, module in model.named_modules():
         for match in optimizer_args.module_matches:
-            if type(module).__name__ != match.class_name:
+            if _get_module_class_name(module) != match.class_name:
                 continue
 
             for local_name, _ in module.named_parameters(recurse=True):

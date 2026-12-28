@@ -1,8 +1,11 @@
 import copy
 
 import torch
+from torch.distributed.fsdp import fully_shard
 
+from tests.helpers import single_rank_data_parallel_mesh
 from tests.optimization.optimizer_test import _Model, _optimizer_args, _Tail
+from trainstation.arguments import ModuleParameterMatch
 from trainstation.containers import ModelContainer
 from trainstation.optimization.optimizer import (
     SGD,
@@ -96,3 +99,27 @@ def test_str_lists_the_parameters_of_every_optimizer() -> None:
         "    head.bias",
         "    head.weight",
     ]
+
+
+def test_modules_sharded_by_fsdp_are_matched_by_their_class() -> None:
+    # fully_shard replaces the class of a module with FSDPLayerNorm (FSDPLinear), like the last norm and the LM head
+    # sharded together, module_matches compares the class of the module
+    with single_rank_data_parallel_mesh() as mesh:
+        model = _Model()
+        fully_shard([model.block.norm, model.head], mesh=mesh["fsdp"])
+        fully_shard(model, mesh=mesh["fsdp"])
+        assert type(model.block.norm).__name__ == "FSDPLayerNorm"
+
+        optimizers = get_optimizer_container(
+            [
+                _optimizer_args(
+                    "norms", [], [ModuleParameterMatch(class_name="LayerNorm", parameter_names=["weight"])]
+                ),
+                _optimizer_args("heads", [], [ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])]),
+                _optimizer_args(),
+            ],
+            ModelContainer([model]),
+        )
+
+    assert optimizers["norms"].param_names == ["block.norm.weight"]
+    assert optimizers["heads"].param_names == ["block.linear.weight", "head.weight"]
