@@ -8,9 +8,8 @@ from pydantic import ValidationError
 from torch.distributed.device_mesh import DeviceMesh
 
 from tests.helpers import distribute_like_fsdp, single_rank_data_parallel_mesh
-from trainstation.optimization.optimizer import Muon
-from trainstation.optimization.optimizer import muon as muon_module
-from trainstation.optimization.optimizer.muon import _NS_COEFFICIENTS
+from trainstation.optimization.optimizer import NS_COEFFICIENTS, Muon
+from trainstation.optimization.optimizer.muon import optimizer as muon_module
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +60,7 @@ def _set_gradients(params: list[nn.Parameter], gradients: list[torch.Tensor], me
         {},
         {"nesterov": False},
         {"weight_decay": 0},
-        {"momentum": 0.9, "ns_steps_and_coefficients": [(3, _NS_COEFFICIENTS["simple"][0][1])]},
+        {"momentum": 0.9, "ns_steps_and_coefficients": [(3, NS_COEFFICIENTS["simple"][0][1])]},
         {"ns_steps_and_coefficients": [(4, (3, -4, 2))]},
         {"adjust_lr_fn": "match_rms_adamw"},
         {"adjust_lr_fn": "spectral_unclamped"},
@@ -72,7 +71,7 @@ def test_muon_matches_torch_muon(mesh: DeviceMesh, config: dict) -> None:
     params = _parameters(mesh, *matrices)
     torch_params = [nn.Parameter(matrix.clone()) for matrix in matrices]
 
-    config = {"ns_steps_and_coefficients": _NS_COEFFICIENTS["simple"], **config}
+    config = {"ns_steps_and_coefficients": NS_COEFFICIENTS["simple"], **config}
     optimizer = _muon(params, **config)
 
     # torch's Muon has a single (number of steps, coefficients)
@@ -104,7 +103,7 @@ def test_batched_matrices_are_orthogonalized_independently(mesh: DeviceMesh) -> 
     (param,) = _parameters(mesh, W)
     references = [nn.Parameter(W[i].clone()) for i in range(3)]
 
-    optimizer = _muon([param], batched_tensors=True, ns_steps_and_coefficients=_NS_COEFFICIENTS["simple"])
+    optimizer = _muon([param], batched_tensors=True, ns_steps_and_coefficients=NS_COEFFICIENTS["simple"])
     torch_optimizer = torch.optim.Muon(references, lr=0.02)
 
     for _ in range(3):
@@ -127,7 +126,7 @@ def test_heads_are_orthogonalized_independently(mesh: DeviceMesh) -> None:
     (param,) = _parameters(mesh, W)
     heads = [nn.Parameter(head.clone()) for head in W.split(4)]
 
-    optimizer = _muon([param], head_dim=4, ns_steps_and_coefficients=_NS_COEFFICIENTS["simple"])
+    optimizer = _muon([param], head_dim=4, ns_steps_and_coefficients=NS_COEFFICIENTS["simple"])
     torch_optimizer = torch.optim.Muon(heads, lr=0.02)
 
     for _ in range(3):
@@ -384,7 +383,7 @@ def _check_against_the_reference(
 @pytest.mark.parametrize("shape", [(16, 8), (4, 16)])
 def test_muon_hyperball_matches_lm_engine(mesh: DeviceMesh, fp64_newton_schulz: None, shape: tuple[int, int]) -> None:
     torch.manual_seed(0)
-    _check_against_the_reference(mesh, torch.randn(shape), lambda W: W, _NS_COEFFICIENTS["simple"])
+    _check_against_the_reference(mesh, torch.randn(shape), lambda W: W, NS_COEFFICIENTS["simple"])
 
 
 def test_several_newton_schulz_iterations(mesh: DeviceMesh, fp64_newton_schulz: None) -> None:
@@ -394,7 +393,7 @@ def test_several_newton_schulz_iterations(mesh: DeviceMesh, fp64_newton_schulz: 
         mesh,
         torch.randn(16, 8),
         lambda W: W,
-        _NS_COEFFICIENTS["deepseekv4"],
+        NS_COEFFICIENTS["deepseekv4"],
     )
 
 
@@ -402,19 +401,19 @@ def test_exactly_one_of_coefficient_type_or_ns_steps_and_coefficients() -> None:
     match = "exactly one of coefficient_type or ns_steps_and_coefficients should be specified"
 
     with pytest.raises(ValidationError, match=match):
-        Muon.Config(lr=0.02, coefficient_type="simple", ns_steps_and_coefficients=_NS_COEFFICIENTS["simple"])
+        Muon.Config(lr=0.02, coefficient_type="simple", ns_steps_and_coefficients=NS_COEFFICIENTS["simple"])
 
     with pytest.raises(ValidationError, match=match):
         Muon.Config(lr=0.02)
 
     Muon.Config(lr=0.02, coefficient_type="simple")
-    Muon.Config(lr=0.02, ns_steps_and_coefficients=_NS_COEFFICIENTS["simple"])
+    Muon.Config(lr=0.02, ns_steps_and_coefficients=NS_COEFFICIENTS["simple"])
 
 
-@pytest.mark.parametrize("coefficient_type", list(_NS_COEFFICIENTS))
+@pytest.mark.parametrize("coefficient_type", list(NS_COEFFICIENTS))
 def test_coefficient_type_picks_its_newton_schulz_iterations(mesh: DeviceMesh, coefficient_type: str) -> None:
     optimizer = _muon(_parameters(mesh, torch.randn(16, 8)), coefficient_type=coefficient_type)
-    assert optimizer._ns_steps_and_coefficients == _NS_COEFFICIENTS[coefficient_type]
+    assert optimizer._ns_steps_and_coefficients == NS_COEFFICIENTS[coefficient_type]
 
 
 def test_ns_steps_and_coefficients_are_its_newton_schulz_iterations(mesh: DeviceMesh) -> None:
@@ -429,13 +428,13 @@ def test_cubic_iterations_skip_the_square_of_the_gram_matrix() -> None:
 
     X = G.double().transpose(-2, -1)
     X = X / X.norm(dim=(-2, -1), keepdim=True)
-    for steps, (a, b, _) in _NS_COEFFICIENTS["cubic5"]:
+    for steps, (a, b, _) in NS_COEFFICIENTS["cubic5"]:
         for _ in range(steps):
             X = a * X + b * (X @ X.transpose(-2, -1)) @ X
     expected = X.transpose(-2, -1)
 
     for update in [G, G[0]]:
-        orthogonalized = muon_module._orthogonalize(update, _NS_COEFFICIENTS["cubic5"], eps=1e-7)
+        orthogonalized = muon_module._orthogonalize(update, NS_COEFFICIENTS["cubic5"], eps=1e-7)
         # bf16 iterations
         torch.testing.assert_close(
             orthogonalized.double(), expected if update.dim() == 3 else expected[0], rtol=0, atol=3e-2
@@ -444,21 +443,21 @@ def test_cubic_iterations_skip_the_square_of_the_gram_matrix() -> None:
 
 def test_quintic_newton_schulz_iterations(mesh: DeviceMesh, fp64_newton_schulz: None) -> None:
     torch.manual_seed(0)
-    _check_against_the_reference(mesh, torch.randn(16, 8), lambda W: W, _NS_COEFFICIENTS["quintic"])
+    _check_against_the_reference(mesh, torch.randn(16, 8), lambda W: W, NS_COEFFICIENTS["quintic"])
 
 
 def test_every_head_is_on_its_own_sphere(mesh: DeviceMesh, fp64_newton_schulz: None) -> None:
     # like the query, key and value projection of the attention: 3 heads of 4 rows
     torch.manual_seed(0)
     _check_against_the_reference(
-        mesh, torch.randn(12, 8), lambda W: W.view(-1, 4, 8), _NS_COEFFICIENTS["simple"], head_dim=4
+        mesh, torch.randn(12, 8), lambda W: W.view(-1, 4, 8), NS_COEFFICIENTS["simple"], head_dim=4
     )
 
 
 def test_every_expert_is_on_its_own_sphere(mesh: DeviceMesh, fp64_newton_schulz: None) -> None:
     torch.manual_seed(0)
     _check_against_the_reference(
-        mesh, torch.randn(3, 16, 8), lambda W: W, _NS_COEFFICIENTS["simple"], batched_tensors=True
+        mesh, torch.randn(3, 16, 8), lambda W: W, NS_COEFFICIENTS["simple"], batched_tensors=True
     )
 
 

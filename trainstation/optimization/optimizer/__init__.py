@@ -4,5 +4,5 @@ from trainstation.optimization.optimizer.container import (
     OptimizerContainer,
     get_optimizer_container,
 )
-from trainstation.optimization.optimizer.muon import Muon
+from trainstation.optimization.optimizer.muon import NS_COEFFICIENTS, Muon
 from trainstation.optimization.optimizer.sgd import SGD, sgd
