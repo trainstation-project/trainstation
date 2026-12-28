@@ -10,7 +10,7 @@ from trainstation.kernels import Kernel
 from trainstation.logging_utils import set_logger
 from trainstation.math import divide_if_divisible
 from trainstation.optimization import CosineScheduler, LRScheduler
-from trainstation.optimization.optimizer import Optimizer
+from trainstation.optimization.optimizer import Muon, Optimizer
 from trainstation.parallel import ContextParallelLoadBalancerMethod
 from trainstation.tokenizer import Tokenizer
 from trainstation.utils import load_yaml, normalize_dtype_string
@@ -381,6 +381,15 @@ class TrainingArgs(BaseArgs):
         assert len(self.optimizer_args) != 0, "optimizer_args cannot be an empty list"
         names = [optimizer_args.name for optimizer_args in self.optimizer_args]
         assert len(set(names)) == len(names), f"the names of the optimizers should be unique ({names})"
+
+        # the optimizer of a pipeline rank only has the parameters of its stages, the norm of its gradients isn't the
+        # norm of the whole group
+        if self.distributed_args.pipeline_parallel_world_size > 1:
+            for optimizer_args in self.optimizer_args:
+                if isinstance(optimizer_args.config, Muon.Config) and optimizer_args.config.max_grad_norm is not None:
+                    raise NotImplementedError(
+                        f"max_grad_norm of {optimizer_args.name} is not supported with pipeline parallel"
+                    )
 
         if self.distributed_args.num_pipeline_stages > 1 and self.training_parameters.eval_during_training:
             raise NotImplementedError("evaluation is not supported with pipeline parallel")

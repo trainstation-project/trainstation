@@ -50,6 +50,7 @@
         - input_projection.weight
   config:
     type: Muon
+    coefficient_type: quintic
     lr: 0.01
     weight_decay: 0
     head_dim: 128
@@ -61,6 +62,7 @@
         - weight
   config:
     type: Muon
+    coefficient_type: quintic
     lr: 0.01
     weight_decay: 0
     batched_tensors: true
@@ -70,5 +72,6 @@
     - "*"
   config:
     type: Muon
+    coefficient_type: quintic
     lr: 0.01
     weight_decay: 0

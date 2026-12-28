@@ -320,6 +320,38 @@ def test_optimizer_names_are_unique() -> None:
         TrainingArgs(**config)
 
 
+def test_muon_max_grad_norm_is_rejected_with_pipeline_parallel() -> None:
+    muon = {
+        "name": "muon",
+        "patterns": ["*"],
+        "config": {"type": "Muon", "lr": 0.02, "coefficient_type": "quintic", "max_grad_norm": 1},
+    }
+    distributed_args = {
+        "pipeline_parallel_world_size": 2,
+        "num_pipeline_stages": 2,
+        "pipeline_parallel_schedule": "1F1B",
+    }
+    training_parameters = {**_TRAINING_CONFIG["training_parameters"], "eval_during_training": False}
+
+    # every pipeline rank has a single stage, the norm of an optimizer's gradients would only be of its stage
+    with pytest.raises(NotImplementedError, match="max_grad_norm of muon is not supported with pipeline parallel"):
+        TrainingArgs(
+            **_training_config(
+                optimizer_args=[muon], distributed_args=distributed_args, training_parameters=training_parameters
+            )
+        )
+
+    # without pipeline parallel or without clipping
+    TrainingArgs(**_training_config(optimizer_args=[muon]))
+    no_clipping = deepcopy(muon)
+    del no_clipping["config"]["max_grad_norm"]
+    TrainingArgs(
+        **_training_config(
+            optimizer_args=[no_clipping], distributed_args=distributed_args, training_parameters=training_parameters
+        )
+    )
+
+
 @pytest.mark.parametrize(
     "dtype, expected",
     [("fp32", "fp32"), ("float32", "fp32"), ("float16", "fp16"), ("bfloat16", "bf16"), ("float8", "fp8")],

@@ -1,7 +1,6 @@
 import logging
 
 import torch
-from torch.distributed.tensor import DTensor
 
 from trainstation.activation_checkpointing import get_num_recomputed_flops
 from trainstation.arguments import TrainingArgs
@@ -22,6 +21,7 @@ from trainstation.constants import (
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics, log_rank_0
 from trainstation.parallel import ProcessGroupManager
+from trainstation.utils import get_gradient_norm
 
 
 def clip_grad_norm_(model_container: ModelContainer, max_norm: float | None) -> torch.Tensor:
@@ -42,11 +42,7 @@ def clip_grad_norm_(model_container: ModelContainer, max_norm: float | None) -> 
     """
 
     parameters = [param for model in model_container for param in model.parameters() if param.grad is not None]
-    total_norm = torch.nn.utils.get_total_norm([param.grad for param in parameters], foreach=True)
-
-    # the gradients are DTensors so this reduces the norm across the data parallel ranks
-    if isinstance(total_norm, DTensor):
-        total_norm = total_norm.full_tensor()
+    total_norm = get_gradient_norm([param.grad for param in parameters])
 
     if ProcessGroupManager.get_pipeline_parallel_world_size() > 1:
         total_norm = total_norm**2

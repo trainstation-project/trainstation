@@ -314,7 +314,11 @@ def test_muon_trains_the_matrices_and_adam_the_rest() -> None:
     with single_rank_data_parallel_mesh() as mesh:
         model = _distribute_parameters(_Model(), mesh)
         matrices = _optimizer_args(
-            "muon", [], [ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])], type="Muon"
+            "muon",
+            [],
+            [ModuleParameterMatch(class_name="Linear", parameter_names=["weight"])],
+            type="Muon",
+            coefficient_type="quintic",
         )
         optimizers = get_optimizer_container([matrices, _optimizer_args(type="Adam")], ModelContainer([model]))
 

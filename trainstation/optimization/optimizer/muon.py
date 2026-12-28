@@ -18,6 +18,7 @@ from trainstation.optimization.flex_shard import (
     Owned,
 )
 from trainstation.optimization.optimizer.base import Optimizer
+from trainstation.utils import get_gradient_norm
 
 
 if TYPE_CHECKING:
@@ -27,6 +28,55 @@ if TYPE_CHECKING:
 # the data parallel axis the parameters are sharded on (the mesh of `ProcessGroupManager`), the optimizer's compute
 # layouts redistribute on it, the parameters are replicated on the other axes
 _SHARDING_MESH_AXIS = "fsdp"
+_NS_COEFFICIENTS = {
+    # Keller Jordan's (torch's Muon)
+    "simple": [(5, (3.4445, -4.7750, 2.0315))],
+    # optimized for a quintic iteration, https://leloykun.github.io/ponder/muon-opt-coeffs
+    "quintic": [
+        (1, (4.0848, -6.8946, 2.9270)),
+        (1, (3.9505, -6.3029, 2.6377)),
+        (1, (3.7418, -5.5913, 2.3037)),
+        (1, (2.8769, -3.1427, 1.2046)),
+        (1, (2.8366, -3.0525, 1.2012)),
+    ],
+    # Polar Express (https://arxiv.org/abs/2505.16932) with its safety factor (the division by 1.01^degree), the
+    # penultimate (guarded) coefficients fill the extra iterations before the unguarded last one
+    "polar_express": [
+        (1, (8.2051, -22.9019, 16.4607)),
+        (1, (4.0664, -2.8612, 0.5184)),
+        (1, (3.9096, -2.8234, 0.5250)),
+        (1, (3.2856, -2.4153, 0.4853)),
+        (1, (2.2779, -1.6198, 0.3985)),
+        (1, (1.8726, -1.2307, 0.3585)),
+        (2, (1.8564, -1.2132, 0.3568)),
+        (1, (1.8750, -1.2500, 0.3750)),
+    ],
+    # CANS (http://arxiv.org/abs/2506.10935)
+    "cans": [
+        (1, (8.4703, -25.1081, 18.6293)),
+        (1, (4.1828, -3.1087, 0.5806)),
+        (1, (3.9619, -2.9541, 0.5630)),
+        (1, (3.2866, -2.4647, 0.5074)),
+        (1, (2.2737, -1.6447, 0.4162)),
+    ],
+    # https://github.com/thib-s/flash-newton-schulz
+    "aol": [
+        (1, (4.0098, -7.0585, 2.4635)),
+        (1, (3.4585, -5.5479, 2.5959)),
+        (1, (2.7573, -3.2939, 1.4254)),
+        (1, (2.7215, -3.0494, 1.3169)),
+    ],
+    # DeepSeek-V4 (lm-engine's hybrid_ns with 10 iterations)
+    "deepseekv4": [(8, (3.4445, -4.7750, 2.0315)), (2, (2.0, -1.5, 0.5))],
+    # relaxed cubic iterations (https://arxiv.org/abs/2606.00371), c = 0 skips the A^2 matmul, exactly 5 iterations
+    "cubic5": [
+        (1, (3.3656576, -3.3420992, 0.0)),
+        (1, (2.5744352, -1.4957376, 0.0)),
+        (1, (2.5368962, -1.4312570, 0.0)),
+        (1, (2.4418906, -1.2764040, 0.0)),
+        (1, (2.2230472, -0.9630650, 0.0)),
+    ],
+}
 
 
 def _get_compute_layouts_and_buckets(
@@ -114,16 +164,18 @@ def _orthogonalize(
 
     # X <- aX + (bA + cA^2)X with A = XX^T, pushes every singular value towards 1, with the fused kernels of torch's
     # Muon (addmm, bitwise like it for a single matrix, the batched kernel can round differently in bf16)
+    matmul_add = torch.addmm if X.dim() == 2 else torch.baddbmm
+
     for ns_steps, (a, b, c) in steps_and_coefficients:
         for _ in range(ns_steps):
             A = X @ X.transpose(-2, -1)
 
-            if X.dim() == 2:
-                B = torch.addmm(A, A, A, beta=b, alpha=c)
-                X = torch.addmm(X, B, X, beta=a)
+            if c == 0:
+                # a cubic iteration X <- aX + bAX
+                X = matmul_add(X, A, X, beta=a, alpha=b)
             else:
-                B = torch.baddbmm(A, A, A, beta=b, alpha=c)
-                X = torch.baddbmm(X, B, X, beta=a)
+                B = matmul_add(A, A, A, beta=b, alpha=c)
+                X = matmul_add(X, B, X, beta=a)
 
     return X.transpose(-2, -1) if is_tall else X
 
@@ -176,8 +228,8 @@ def _check_storage_placements(param: Any) -> None:
 
 
 class Muon(DistComputeHeavyOptimizer, Buildable):
-    """Muon (torch's Muon update) with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum of the gradient
-    of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
+    """Muon with TorchTitan's FlexShard redistribution (`DistComputeHeavyOptimizer`): the momentum
+    of the gradient of every matrix is orthogonalized with Newton-Schulz iterations, the parameters need 2 dimensions (a matrix) or 3
     with `batched_tensors` (a batch of matrices on the first dimension like the experts of a MoE), the other
     parameters are trained with another optimizer of `optimizer_args` (like Adam)
 
@@ -199,18 +251,29 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
     the radii are reduced over the shards of the parameters, the norms of the updated matrices are reduced together
     (one all-reduce) after the matrices are updated
 
+    the momentum sums the gradients (Moonlight and lm-engine, torch's Muon averages them, the input of the
+    Newton-Schulz iterations is (1 - momentum) times this one, the iterations normalize it so only eps differs):
+        m <- momentum * m + g
+        NS input: g + momentum * m (nesterov) or m
+    with `max_grad_norm` the gradients of the optimizer are clipped by their norm (the norm of every gradient of the
+    optimizer together, in place) before the momentum
+
     every parameter of the optimizer needs a gradient at every step
     """
 
     class Config(Optimizer.Config):
         # decoupled weight decay (scaled by the lr)
         weight_decay: float = 0.1
-        # coefficient of the running average of the gradient
+        # decay of the momentum (the sum of the gradients)
         momentum: float = 0.95
-        # whether the orthogonalized update interpolates the gradient towards the momentum
+        # whether the input of the orthogonalization looks ahead (g + momentum * m) or is the momentum
         nesterov: bool = True
-        # the quintic Newton-Schulz iterations, (number of steps, coefficients)
-        ns_steps_and_coefficients: list[tuple[int, tuple[float, float, float]]] = [(5, (3.4445, -4.7750, 2.0315))]
+        # the Newton-Schulz iterations, (number of steps, coefficients)
+        ns_steps_and_coefficients: list[tuple[int, tuple[float, float, float]]] | None = None
+        # the Newton-Schulz coefficients from the pre-defined mapping
+        coefficient_type: (
+            Literal["simple", "quintic", "polar_express", "cans", "aol", "deepseekv4", "cubic5"] | None
+        ) = None
         # added to the norm the update is divided by before the Newton-Schulz iterations
         eps: float = 1e-7
         # scale of the lr with the shape (rows, columns) of the matrices, None is "original"
@@ -227,20 +290,37 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         # Muon on the hyperball (lm-engine's MuonHyperball): every matrix (every head with a head_dim and every expert)
         # keeps the norm it had at the start, the weight decay and adjust_lr_fn aren't used
         hyperball: bool = False
+        # the gradients of the optimizer are clipped by their norm before the momentum
+        max_grad_norm: float | None = None
 
         def model_post_init(self, __context: Any) -> None:
             super().model_post_init(__context)
             assert self.weight_decay >= 0, f"invalid weight_decay ({self.weight_decay})"
             assert self.momentum >= 0, f"invalid momentum ({self.momentum})"
             assert self.eps >= 0, f"invalid eps ({self.eps})"
-            assert _are_valid_ns_steps_and_coefficients(
+
+            assert (self.coefficient_type is None) != (
+                self.ns_steps_and_coefficients is None
+            ), "exactly one of coefficient_type or ns_steps_and_coefficients should be specified"
+
+            assert self.ns_steps_and_coefficients is None or _are_valid_ns_steps_and_coefficients(
                 self.ns_steps_and_coefficients
             ), f"invalid ns_steps_and_coefficients ({self.ns_steps_and_coefficients})"
+
             assert (
                 not self.batched_tensors or self.head_dim is None
             ), "batched_tensors can't be split in heads (head_dim)"
 
+            assert (
+                self.max_grad_norm is None or self.max_grad_norm > 0
+            ), f"invalid max_grad_norm ({self.max_grad_norm})"
+
     def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> Muon:
+        if config.ns_steps_and_coefficients is None:
+            self._ns_steps_and_coefficients = _NS_COEFFICIENTS[config.coefficient_type]
+        else:
+            self._ns_steps_and_coefficients = config.ns_steps_and_coefficients
+
         compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(
             params, param_names, head_dim=config.head_dim, batched_tensors=config.batched_tensors
         )
@@ -262,12 +342,13 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             config.weight_decay,
             config.momentum,
             config.nesterov,
-            config.ns_steps_and_coefficients,
+            self._ns_steps_and_coefficients,
             config.eps,
             config.adjust_lr_fn,
             config.head_dim,
             config.batched_tensors,
             config.hyperball,
+            config.max_grad_norm,
         )
 
     def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
@@ -275,7 +356,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         s^2 * l matmuls and one s^3 matmul (s and l are the short and the long side)"""
 
         short_side, long_side = sorted(compute_layout.global_compute_shape)
-        num_steps = sum(ns_steps for ns_steps, _ in self.config.ns_steps_and_coefficients)
+        num_steps = sum(ns_steps for ns_steps, _ in self._ns_steps_and_coefficients)
         return num_steps * short_side**2 * (2 * long_side + short_side)
 
     def _validate_state(self, compute_layout: _ParameterComputeLayout) -> None:
@@ -306,12 +387,10 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         gradient = compute_layout.param.grad.to_local().view_as(param)
         momentum = momentum_state.to_local().view_as(param)
 
-        # the momentum is a running average of the gradient
-        momentum.lerp_(gradient, 1 - beta)
+        momentum.mul_(beta).add_(gradient)
 
         if self.config.nesterov:
-            # the gradient interpolated towards the momentum
-            torch.lerp(gradient, momentum, beta, out=out)
+            torch.add(gradient, momentum, alpha=beta, out=out)
         else:
             out.copy_(momentum)
 
@@ -324,7 +403,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             compute = compute_layout.compute_view.view_as_matrix_batch(compute)
 
         compute.copy_(
-            _orthogonalize(compute, steps_and_coefficients=self.config.ns_steps_and_coefficients, eps=self.config.eps)
+            _orthogonalize(compute, steps_and_coefficients=self._ns_steps_and_coefficients, eps=self.config.eps)
         )
 
         if self.config.hyperball:
@@ -355,6 +434,10 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
 
     @torch.no_grad()
     def step(self) -> None:
+        if self.config.max_grad_norm is not None:
+            norm = get_gradient_norm([param.grad for param in self.params])
+            torch.nn.utils.clip_grads_with_norm_(self.params, self.config.max_grad_norm, norm, foreach=True)
+
         super().step()
 
         if self.config.hyperball:
