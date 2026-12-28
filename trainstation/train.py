@@ -21,6 +21,7 @@ from trainstation.constants import (
     LEARNING_RATE,
     MEMORY,
     MODEL_FLOPS,
+    MOE_EXPERT_FREQUENCY,
     PARAM_NORM,
     THROUGHPUT,
     TOKENS,
@@ -172,6 +173,12 @@ def train_step(
 
         # the MoE metrics are of a micro batch, they are averaged across the micro batches and the ranks
         extra_metrics_tracker = (extra_metrics_tracker / gradient_accumulation_steps).all_reduce(average=True)
+        # Expert frequencies are counts, so restore the sum across micro batches and data-parallel ranks.
+        # Other MoE metrics (for example router losses) remain averages.
+        frequency_scale = gradient_accumulation_steps * ProcessGroupManager.get_data_parallel_world_size()
+        for key in extra_metrics_tracker:
+            if key.startswith(f"{MOE_EXPERT_FREQUENCY}/"):
+                extra_metrics_tracker[key] *= frequency_scale
 
     return train_metrics_tracker, extra_metrics_tracker, param_norm_tracker, grad_norm_tracker, data_loading_time
 
