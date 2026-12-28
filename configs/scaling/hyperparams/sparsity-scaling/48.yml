@@ -528,7 +528,7 @@ training_parameters:
   gradient_accumulation_steps: 1
   eval_during_training: true
 
-optimizer_args: configs/optimizers/adam-hyperball.yml
+optimizer_args: configs/optimizers/muon-hyperball.yml
 
 lr_scheduler_args:
   type: LinearScheduler
