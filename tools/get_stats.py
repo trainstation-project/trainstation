@@ -1,16 +1,26 @@
 """
-number of parameters of the model of a training config, counted from the config without building the model:
-    python -m tools.num_parameters --config configs/scaling/hyperparams/122m-559m.yml
+statistics of a training config, counted from the config (the model is only built on the meta device for the shapes
+of its parameters):
+    python -m tools.get_stats --config configs/scaling/hyperparams/30b-3b.yml
 
-the active parameters are the ones a token goes through (a MoE's token goes through only some of its experts), for
-the MoE blocks it also prints
+the parameters of the model, the active parameters are the ones a token goes through (a MoE's token goes through only
+some of its experts), for the MoE blocks it also prints
     sparsity     num_experts_per_tok / num_experts
     granularity  hidden_size / intermediate_width (of an expert)
+
+with the training parameters, the dataset and the optimizers in the config, it also prints the training steps and the
+tokens, model FLOPs (the backward counted as twice the forward, like the MFU) and optimizer FLOPs (Muon's Newton-Schulz
+iterations) of a step and of the whole training
 """
 
 from argparse import ArgumentParser
 
+import torch
+
+from trainstation.arguments import OptimizerArgs, TrainingParameters
+from trainstation.containers import ModelContainer
 from trainstation.modeling_utils import MoE, Transformer
+from trainstation.optimization.optimizer import get_num_optimizer_flops
 from trainstation.utils import load_yaml
 
 
@@ -71,6 +81,60 @@ def get_moe_shapes(model_config: Transformer.Config) -> dict[tuple[int, int, int
     return shapes
 
 
+def get_optimizer_args_list(config: dict) -> list[OptimizerArgs]:
+    """the optimizers of a training config (its `optimizer_args`, a list, a single optimizer or a path to a YAML file
+    with the list, like TrainingArgs)"""
+
+    optimizer_args = config["optimizer_args"]
+    if isinstance(optimizer_args, str):
+        optimizer_args = load_yaml(optimizer_args)
+    if isinstance(optimizer_args, dict):
+        optimizer_args = [optimizer_args]
+
+    return [OptimizerArgs(**args) for args in optimizer_args]
+
+
+def get_training_stats(
+    config: dict, model_config: Transformer.Config, data_parallel_size: int | None = None
+) -> dict[str, int] | None:
+    """the training steps, and the tokens, model FLOPs and optimizer FLOPs of a step, None without the training
+    parameters, the dataset or the optimizers in the config
+
+    Args:
+        config (dict): training config
+        model_config (Transformer.Config): config of the model
+        data_parallel_size (int | None): data parallel size, for the global batch size when the config doesn't have it
+
+    Returns:
+        dict[str, int] | None: num_training_steps, tokens_per_step, model_flops_per_step and optimizer_flops_per_step
+    """
+
+    if any(key not in config for key in ["training_parameters", "dataset", "optimizer_args"]):
+        return None
+
+    training_parameters = TrainingParameters(**config["training_parameters"])
+    if training_parameters.global_batch_size is None:
+        assert data_parallel_size is not None, "the config has no global_batch_size, pass --data-parallel-size"
+        training_parameters.reset_training_parameters(data_parallel_size)
+
+    global_batch_size = training_parameters.global_batch_size
+    sequence_length = config["dataset"]["sequence_length"]
+
+    # the shapes of the parameters the optimizers claim, without allocating them
+    with torch.device("meta"):
+        model = model_config()
+
+    return {
+        "num_training_steps": training_parameters.num_training_steps,
+        "tokens_per_step": global_batch_size * sequence_length,
+        # like the model FLOPs of `get_num_flops_per_step`
+        "model_flops_per_step": round(
+            3 * model_config.get_num_flops(sequence_length, backward=False) * global_batch_size
+        ),
+        "optimizer_flops_per_step": get_num_optimizer_flops(get_optimizer_args_list(config), ModelContainer([model])),
+    }
+
+
 def _get_table(header: list[str], rows: list[list[str]], footer: list[str] | None = None) -> str:
     """a text table with a border, the first column is left aligned and the numbers are right aligned"""
 
@@ -93,11 +157,15 @@ def _get_table(header: list[str], rows: list[list[str]], footer: list[str] | Non
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = ArgumentParser(description="number of parameters of the model of a training config")
+    parser = ArgumentParser(description="statistics of a training config")
     parser.add_argument("--config", required=True, help="training config")
+    parser.add_argument(
+        "--data-parallel-size", type=int, help="data parallel size, for a config without a global_batch_size"
+    )
     args = parser.parse_args(argv)
 
-    model_config = get_model_config(load_yaml(args.config))
+    config = load_yaml(args.config)
+    model_config = get_model_config(config)
 
     total = get_num_parameters_per_component(model_config, active=False)
     active = get_num_parameters_per_component(model_config, active=True)
@@ -121,6 +189,19 @@ def main(argv: list[str] | None = None) -> None:
             for (top_k, num_experts, hidden_size, intermediate_width), num_blocks in moe_shapes.items()
         ]
         print(_get_table(["MoE blocks", "sparsity", "granularity"], rows))
+
+    training_stats = get_training_stats(config, model_config, args.data_parallel_size)
+    if training_stats is not None:
+        num_steps = training_stats["num_training_steps"]
+        rows = [
+            ["training steps", "", f"{num_steps:,}"],
+            ["tokens", f"{training_stats['tokens_per_step']:,}", f"{training_stats['tokens_per_step'] * num_steps:,}"],
+        ]
+        for name in ["model", "optimizer"]:
+            flops = training_stats[f"{name}_flops_per_step"]
+            rows.append([f"{name} FLOPs", f"{flops:.3e}", f"{flops * num_steps:.3e}"])
+
+        print(_get_table(["training", "per step", "total"], rows))
 
 
 if __name__ == "__main__":

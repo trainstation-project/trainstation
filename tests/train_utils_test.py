@@ -158,19 +158,24 @@ def test_clip_grad_norm_fails_on_non_finite_gradients(bad_value: float) -> None:
             clip_grad_norm_(model_container, 1.0)
 
 
-class _Optimizers:
-    # like Muon's Newton-Schulz iterations
-    def get_num_flops(self) -> int:
-        return 12
-
-
 @pytest.mark.parametrize(
     "activation_checkpointing_method,activation_checkpointing_args,num_recomputed_blocks",
     [(None, {}, 0), ("block", {}, 3), ("block", {"num_blocks": 2}, 2), ("selective", {}, 0)],
 )
 def test_num_flops_per_step(
-    activation_checkpointing_method: str | None, activation_checkpointing_args: dict, num_recomputed_blocks: int
+    monkeypatch: pytest.MonkeyPatch,
+    activation_checkpointing_method: str | None,
+    activation_checkpointing_args: dict,
+    num_recomputed_blocks: int,
 ) -> None:
+    # the optimizers' FLOPs of the model container (like Muon's Newton-Schulz iterations)
+    model_container = object()
+    monkeypatch.setattr(
+        train_utils,
+        "get_num_optimizer_flops",
+        lambda optimizer_args, container: 12 if container is model_container else None,
+    )
+
     config = get_toy_transformer_config(vocab_size=16, num_layers=3)
     config.pop("model_type")
     model_config = Transformer.Config(**config)
@@ -193,7 +198,7 @@ def test_num_flops_per_step(
 
     with ProcessGroupManager.set_dummy_pipeline_parallel_world_size(1):
         num_model_flops, num_hardware_flops, num_optimizer_flops = get_num_flops_per_step(
-            args, model_config, _Optimizers()
+            args, model_config, model_container
         )
 
     num_forward_flops = model_config.get_num_flops(8, backward=False)

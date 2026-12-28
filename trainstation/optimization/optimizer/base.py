@@ -16,6 +16,9 @@ class Optimizer:
         def model_post_init(self, __context: Any) -> None:
             assert self.lr >= 0, f"invalid learning rate ({self.lr})"
 
+        def get_num_flops(self, shapes: list[torch.Size]) -> int:
+            return 0
+
     def __init__(self, config: Config, params: list[nn.Parameter], param_names: list[str]) -> Optimizer:
         """
         Args:
@@ -40,10 +43,6 @@ class Optimizer:
 
     def reset_parameters(self) -> None:
         raise NotImplementedError()
-
-    def get_num_flops(self) -> int:
-        """FLOPs of a step of the optimizer over every rank (for the HFU), 0 for the elementwise optimizers"""
-        return 0
 
     def zero_grad(self, set_to_none: bool = True) -> None:
         for param in self.params:

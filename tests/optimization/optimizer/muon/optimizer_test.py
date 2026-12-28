@@ -439,10 +439,10 @@ _HEAD_FLOPS = 2 * (2 * 4**2 * 8 + 4**3)
     ],
 )
 def test_the_flops_of_the_newton_schulz_iterations(
-    mesh: DeviceMesh, shapes: list[tuple[int, ...]], config: dict, num_flops: int
+    shapes: list[tuple[int, ...]], config: dict, num_flops: int
 ) -> None:
-    optimizer = _muon(_parameters(mesh, *[torch.randn(shape) for shape in shapes]), **config)
-    assert optimizer.get_num_flops() == num_flops
+    # from the shapes of the parameters, without building the optimizer
+    assert Muon.Config(lr=0.02, **config).get_num_flops([torch.Size(shape) for shape in shapes]) == num_flops
 
 
 def test_ns_steps_and_coefficients_are_its_newton_schulz_iterations(mesh: DeviceMesh) -> None:

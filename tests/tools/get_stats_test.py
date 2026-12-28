@@ -5,7 +5,14 @@ import torch
 import yaml
 
 from tests.helpers import get_toy_transformer_config
-from tools.num_parameters import get_model_config, get_moe_shapes, get_num_parameters_per_component, main
+from tools.get_stats import (
+    get_model_config,
+    get_moe_shapes,
+    get_num_parameters_per_component,
+    get_training_stats,
+    main,
+)
+from trainstation.optimization.optimizer import Muon
 from trainstation.utils import load_yaml
 
 
@@ -111,3 +118,95 @@ def test_main_prints_the_table(tmp_path, capsys: pytest.CaptureFixture) -> None:
         "│",
     ]
     assert "the LM head is tied to the embedding" in output
+
+
+def _toy_training_config(optimizer_args: list[dict]) -> dict:
+    config = _toy_moe_config()
+    config["dataset"] = {"train_data_path": ["data"], "sequence_length": 8}
+    config["training_parameters"] = {
+        "num_training_steps": 100,
+        "global_batch_size": 4,
+        "gradient_accumulation_steps": 1,
+        "eval_during_training": False,
+    }
+    config["optimizer_args"] = optimizer_args
+    return config
+
+
+def test_training_stats_with_adam() -> None:
+    config = _toy_training_config([{"name": "adam", "patterns": ["*"], "config": {"type": "Adam", "lr": 1e-3}}])
+    model_config = get_model_config(config)
+
+    assert get_training_stats(config, model_config) == {
+        "num_training_steps": 100,
+        "tokens_per_step": 4 * 8,
+        # the backward counted as twice the forward
+        "model_flops_per_step": round(3 * model_config.get_num_flops(8, backward=False) * 4),
+        # Adam has no FLOPs
+        "optimizer_flops_per_step": 0,
+    }
+
+
+def test_training_stats_count_the_flops_of_muon() -> None:
+    muon = {"type": "Muon", "lr": 0.02, "coefficient_type": "quintic"}
+    config = _toy_training_config(
+        [
+            # the experts and the other matrices of the blocks, Adam for the rest
+            {
+                "name": "experts",
+                "module_matches": [{"class_name": "Experts", "parameter_names": ["weight"]}],
+                "config": {**muon, "batched_tensors": True},
+            },
+            {"name": "muon", "patterns": ["blocks.*_projection.weight", "blocks.*.router.weight"], "config": muon},
+            {"name": "adam", "patterns": ["*"], "config": {"type": "Adam", "lr": 1e-3}},
+        ]
+    )
+    model_config = get_model_config(config)
+
+    with torch.device("meta"):
+        model = model_config()
+
+    params = dict(model.named_parameters())
+    experts = [param.shape for param in params.values() if param.ndim == 3]
+    matrices = [param.shape for name, param in params.items() if name.startswith("blocks.") and param.ndim == 2]
+    expected = Muon.Config(**muon, batched_tensors=True).get_num_flops(experts) + Muon.Config(**muon).get_num_flops(
+        matrices
+    )
+
+    stats = get_training_stats(config, model_config)
+    assert stats["optimizer_flops_per_step"] == expected > 0
+
+
+def test_training_stats_need_the_training_parameters() -> None:
+    config = _toy_moe_config()
+    assert get_training_stats(config, get_model_config(config)) is None
+
+
+def test_training_stats_without_a_global_batch_size() -> None:
+    config = _toy_training_config([{"name": "adam", "patterns": ["*"], "config": {"type": "Adam", "lr": 1e-3}}])
+    config["training_parameters"] = {
+        "num_training_steps": 100,
+        "micro_batch_size": 2,
+        "gradient_accumulation_steps": 3,
+        "eval_during_training": False,
+    }
+
+    with pytest.raises(AssertionError, match="pass --data-parallel-size"):
+        get_training_stats(config, get_model_config(config))
+
+    # 2 * 3 * 4 sequences of 8 tokens
+    assert (
+        get_training_stats(config, get_model_config(config), data_parallel_size=4)["tokens_per_step"] == 2 * 3 * 4 * 8
+    )
+
+
+def test_main_prints_the_training_stats(capsys: pytest.CaptureFixture) -> None:
+    main(["--config", _CONFIG])
+
+    output = capsys.readouterr().out
+    (steps_line,) = [line for line in output.splitlines() if line.startswith("│ training steps")]
+    (tokens_line,) = [line for line in output.splitlines() if line.startswith("│ tokens")]
+    # 15,000 steps of 384 sequences of 4,096 tokens
+    assert steps_line.replace("│", "").split() == ["training", "steps", "15,000"]
+    assert tokens_line.replace("│", "").split() == ["tokens", f"{384 * 4096:,}", f"{384 * 4096 * 15000:,}"]
+    assert "│ model FLOPs" in output and "│ optimizer FLOPs" in output
