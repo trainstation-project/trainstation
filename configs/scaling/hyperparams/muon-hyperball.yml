@@ -54,7 +54,7 @@
     hyperball: true
     lr: 0.01
     weight_decay: 0
-    head_dim: 128
+    split_heads: true
 # the experts of the MoEs (num_experts, out_features, in_features), every expert is orthogonalized on its own
 - name: experts
   module_matches:

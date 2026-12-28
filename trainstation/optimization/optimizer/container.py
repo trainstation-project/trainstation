@@ -12,6 +12,7 @@ from torch.distributed.fsdp import FSDPModule
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import log_rank_0
 from trainstation.optimization.optimizer.base import Optimizer
+from trainstation.optimization.optimizer.muon import Muon
 
 
 if TYPE_CHECKING:
@@ -89,12 +90,16 @@ def _get_module_class_name(module: nn.Module) -> str:
     return next(cls for cls in type(module).__mro__ if not issubclass(cls, FSDPModule)).__name__
 
 
-def _claim_parameters(model: nn.Module, remaining_params: dict, optimizer_args: OptimizerArgs) -> dict:
+def _claim_parameters(
+    model: nn.Module, remaining_params: dict, optimizer_args: OptimizerArgs
+) -> tuple[dict[str, nn.Parameter], dict[str, nn.Module]]:
     """claims (pops) from remaining_params the parameters of the modules matched by the module_matches of the
     optimizer (the exact class name, of the module before it's sharded by FSDP), then the ones whose name matches one of
-    its patterns (fnmatch)"""
+    its patterns (fnmatch), returns the claimed parameters and the matched module of every parameter claimed by
+    module_matches"""
 
     matched_params = {}
+    matched_modules = {}
 
     for module_name, module in model.named_modules():
         for match in optimizer_args.module_matches:
@@ -106,38 +111,71 @@ def _claim_parameters(model: nn.Module, remaining_params: dict, optimizer_args: 
 
                 if local_name in match.parameter_names and full_name in remaining_params:
                     matched_params[full_name] = remaining_params.pop(full_name)
+                    matched_modules[full_name] = module
 
     # fall back to matching whatever module_matches didn't claim against patterns
     for name in list(remaining_params.keys()):
         if any(fnmatch.fnmatch(name, pattern) for pattern in optimizer_args.patterns):
             matched_params[name] = remaining_params.pop(name)
 
-    return matched_params
+    return matched_params, matched_modules
+
+
+def _get_config(
+    optimizer_args: OptimizerArgs, matched_params: dict[str, nn.Parameter], matched_modules: dict[str, nn.Module]
+) -> Optimizer.Config:
+    """the config of the optimizer, with split_heads (Muon) the head_dim is the one of the modules matched by
+    module_matches (like the head_dim of the attention for its query, key and value projection)"""
+
+    config = optimizer_args.config
+    if not isinstance(config, Muon.Config) or not config.split_heads or len(matched_params) == 0:
+        return config
+
+    unmatched = sorted(set(matched_params) - set(matched_modules))
+    assert not unmatched, (
+        f"split_heads of {optimizer_args.name} takes the head_dim of the modules matched by module_matches, "
+        f"{unmatched} are matched by patterns"
+    )
+
+    head_dims = {getattr(module, "head_dim", None) for module in matched_modules.values()}
+    assert None not in head_dims, f"split_heads of {optimizer_args.name} needs modules with a head_dim"
+    assert len(head_dims) == 1, f"the modules of {optimizer_args.name} have different head_dims ({sorted(head_dims)})"
+
+    (head_dim,) = head_dims
+    return config.with_head_dim(head_dim)
 
 
 def _get_matched_parameters(
     optimizer_args_list: list[OptimizerArgs], model_container: ModelContainer
-) -> list[dict[str, nn.Parameter]]:
-    """the parameters every optimizer claims (keyed by their canonical names), the trainable parameters (requires_grad)
-    of every model are claimed in list order"""
+) -> tuple[list[dict[str, nn.Parameter]], list[Optimizer.Config]]:
+    """the parameters every optimizer claims (keyed by their canonical names) and its config (`_get_config`), the
+    trainable parameters (requires_grad) of every model are claimed in list order"""
 
     names = [optimizer_args.name for optimizer_args in optimizer_args_list]
     assert len(set(names)) == len(names), f"the names of the optimizers should be unique ({names})"
 
     matched_params_list = [{} for _ in optimizer_args_list]
+    matched_modules_list = [{} for _ in optimizer_args_list]
     seen_param_names = set()
 
     for model in model_container:
         remaining_params = {name: param for name, param in model.named_parameters() if param.requires_grad}
 
-        for optimizer_args, matched_params in zip(optimizer_args_list, matched_params_list):
-            for name, param in _claim_parameters(model, remaining_params, optimizer_args).items():
+        for optimizer_args, matched_params, matched_modules in zip(
+            optimizer_args_list, matched_params_list, matched_modules_list
+        ):
+            params, modules = _claim_parameters(model, remaining_params, optimizer_args)
+            for name, param in params.items():
                 # the optimizer's state dict is keyed by the parameter names (like the model's state dict)
-                name = _get_canonical_parameter_name(name)
-                assert name not in seen_param_names, f"the parameter names should be unique across the models ({name})"
+                canonical_name = _get_canonical_parameter_name(name)
+                assert (
+                    canonical_name not in seen_param_names
+                ), f"the parameter names should be unique across the models ({canonical_name})"
 
-                seen_param_names.add(name)
-                matched_params[name] = param
+                seen_param_names.add(canonical_name)
+                matched_params[canonical_name] = param
+                if name in modules:
+                    matched_modules[canonical_name] = modules[name]
 
         if remaining_params:
             raise ValueError(
@@ -145,7 +183,14 @@ def _get_matched_parameters(
                 f"patterns: ['*'], if this is intended): {sorted(remaining_params.keys())}"
             )
 
-    return matched_params_list
+    configs = [
+        _get_config(optimizer_args, matched_params, matched_modules)
+        for optimizer_args, matched_params, matched_modules in zip(
+            optimizer_args_list, matched_params_list, matched_modules_list
+        )
+    ]
+
+    return matched_params_list, configs
 
 
 def get_num_optimizer_flops(optimizer_args_list: list[OptimizerArgs], model_container: ModelContainer) -> int:
@@ -160,11 +205,11 @@ def get_num_optimizer_flops(optimizer_args_list: list[OptimizerArgs], model_cont
         int: FLOPs of a step of the optimizers
     """
 
-    matched_params_list = _get_matched_parameters(optimizer_args_list, model_container)
+    matched_params_list, configs = _get_matched_parameters(optimizer_args_list, model_container)
 
     return sum(
-        optimizer_args.config.get_num_flops([param.shape for param in matched_params.values()])
-        for optimizer_args, matched_params in zip(optimizer_args_list, matched_params_list)
+        config.get_num_flops([param.shape for param in matched_params.values()])
+        for config, matched_params in zip(configs, matched_params_list)
     )
 
 
@@ -183,15 +228,15 @@ def get_optimizer_container(
         OptimizerContainer: the optimizers keyed by their names (in list order)
     """
 
-    matched_params_list = _get_matched_parameters(optimizer_args_list, model_container)
+    matched_params_list, configs = _get_matched_parameters(optimizer_args_list, model_container)
 
     optimizers = {}
-    for optimizer_args, matched_params in zip(optimizer_args_list, matched_params_list):
+    for optimizer_args, matched_params, config in zip(optimizer_args_list, matched_params_list, configs):
         if len(matched_params) == 0:
             continue
 
         param_names = sorted(matched_params)
-        optimizers[optimizer_args.name] = optimizer_args.config(
+        optimizers[optimizer_args.name] = config(
             params=[matched_params[name] for name in param_names], param_names=param_names
         )
 

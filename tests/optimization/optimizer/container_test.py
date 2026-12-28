@@ -1,6 +1,8 @@
 import copy
 
+import pytest
 import torch
+import torch.nn as nn
 from torch.distributed.fsdp import fully_shard
 
 from tests.helpers import single_rank_data_parallel_mesh
@@ -135,3 +137,58 @@ def test_modules_sharded_by_fsdp_are_matched_by_their_class() -> None:
 
     assert optimizers["norms"].param_names == ["block.norm.weight"]
     assert optimizers["heads"].param_names == ["block.linear.weight", "head.weight"]
+
+
+class _Heads(nn.Module):
+    # like the attention: the query, key and value projection is split in heads of head_dim rows
+    def __init__(self, head_dim: int) -> None:
+        super().__init__()
+        self.head_dim = head_dim
+        self.input_projection = nn.Linear(4, 4 * head_dim, bias=False)
+
+
+class _TwoAttentions(nn.Module):
+    def __init__(self, head_dims: tuple[int, int] = (2, 2)) -> None:
+        super().__init__()
+        self.first = _Heads(head_dims[0])
+        self.second = _Heads(head_dims[1])
+
+
+def _split_heads(**config) -> list:
+    heads = ModuleParameterMatch(class_name="_Heads", parameter_names=["input_projection.weight"])
+    return [
+        _optimizer_args("heads", [], [heads], type="Muon", coefficient_type="simple", split_heads=True, **config),
+        _optimizer_args(type="Adam"),
+    ]
+
+
+def test_split_heads_takes_the_head_dim_of_the_matched_modules() -> None:
+    models = ModelContainer([_TwoAttentions()])
+    optimizer_args_list = _split_heads()
+
+    # 2 projections of 4 heads of 2 rows each, the FLOPs of the optimizer are the ones of its heads
+    heads = Muon.Config(lr=0.01, coefficient_type="simple", split_heads=True).with_head_dim(2)
+    expected = heads.get_num_flops([torch.Size([8, 4])] * 2)
+    assert get_num_optimizer_flops(optimizer_args_list, models) == expected
+    assert expected != Muon.Config(lr=0.01, coefficient_type="simple").get_num_flops([torch.Size([8, 4])] * 2)
+
+
+def test_split_heads_needs_one_head_dim_of_the_matched_modules() -> None:
+    with pytest.raises(AssertionError, match="have different head_dims"):
+        get_num_optimizer_flops(_split_heads(), ModelContainer([_TwoAttentions(head_dims=(2, 1))]))
+
+
+def test_split_heads_needs_the_parameters_matched_by_module_matches() -> None:
+    # a parameter matched by a pattern has no module to take the head_dim from
+    optimizer_args_list = [
+        _optimizer_args("heads", ["first.*"], type="Muon", coefficient_type="simple", split_heads=True),
+        _optimizer_args(type="Adam"),
+    ]
+    with pytest.raises(AssertionError, match="are matched by patterns"):
+        get_num_optimizer_flops(optimizer_args_list, ModelContainer([_TwoAttentions()]))
+
+
+def test_muon_with_split_heads_needs_the_head_dim() -> None:
+    # built without get_optimizer_container, nothing sets the head_dim
+    with pytest.raises(AssertionError, match="split_heads takes the head_dim"):
+        Muon.Config(lr=0.01, coefficient_type="simple", split_heads=True)(params=[], param_names=[])

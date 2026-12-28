@@ -293,6 +293,28 @@ class _AnchorKeepingDumper(yaml.SafeDumper):
         return self.anchor_names.get(node) or super().generate_anchor(node)
 
 
+def _compose(stream, anchor_names: dict[yaml.Node, str]) -> yaml.Node:
+    """the YAML nodes of a document, the names of its anchors are added to anchor_names (a name the document shares
+    with another one of anchor_names gets a suffix, so an alias never refers to the wrong node)"""
+
+    loader = _AnchorKeepingLoader(stream)
+    try:
+        node = loader.get_single_node()
+        names = loader.anchor_names
+    finally:
+        loader.dispose()
+
+    used = set(anchor_names.values())
+    for anchor_node, name in names.items():
+        unique_name, suffix = name, 2
+        while unique_name in used:
+            unique_name, suffix = f"{name}_{suffix}", suffix + 1
+        anchor_names[anchor_node] = unique_name
+        used.add(unique_name)
+
+    return node
+
+
 def _get_value_index(mapping: yaml.MappingNode, key: str) -> int | None:
     for index, (key_node, _) in enumerate(mapping.value):
         if key_node.value == key:
@@ -304,7 +326,7 @@ def _is_yaml_path(node: yaml.Node) -> bool:
     return isinstance(node, yaml.ScalarNode) and node.value.endswith((".yml", ".yaml"))
 
 
-def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
+def _set(mapping: yaml.MappingNode, dotted_key: str, value, anchor_names: dict[yaml.Node, str] | None = None) -> None:
     """sets the value at the dotted key, a part of the key is a mapping key, the index of an item of a list or `*`
     (every item of a list, like `optimizer_args.*.config.lr` for the lr of every optimizer)"""
 
@@ -314,7 +336,7 @@ def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
 
         items = mapping.value if part == "*" else [mapping.value[int(part)]]
         for item in items:
-            _set(item, rest, value)
+            _set(item, rest, value, anchor_names)
         return
 
     *parents, key = dotted_key.split(".")
@@ -325,13 +347,11 @@ def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
         # the file is inlined in the config of the trial
         if index is not None and _is_yaml_path(mapping.value[index][1]):
             key_node, path_node = mapping.value[index]
-            mapping.value[index] = (
-                key_node,
-                yaml.compose(open(os.path.join(_REPO_ROOT, path_node.value)), Loader=yaml.SafeLoader),
-            )
+            with open(os.path.join(_REPO_ROOT, path_node.value)) as f:
+                mapping.value[index] = (key_node, _compose(f, {} if anchor_names is None else anchor_names))
 
         if index is not None and isinstance(mapping.value[index][1], yaml.SequenceNode):
-            _set(mapping.value[index][1], ".".join([*parents[depth + 1 :], key]), value)
+            _set(mapping.value[index][1], ".".join([*parents[depth + 1 :], key]), value, anchor_names)
             return
 
         if index is None:
@@ -351,23 +371,20 @@ def _set(mapping: yaml.MappingNode, dotted_key: str, value) -> None:
 
 def _get_trial_config(base_config: str, run_id: str, params: dict) -> str:
     """the YAML of the base config with the params of the trial filled in, it keeps the anchors and aliases of
-    the base config with their names (comments are dropped)"""
+    the base config and of the YAML files it inlines with their names (comments are dropped)"""
 
-    loader = _AnchorKeepingLoader(base_config)
-    try:
-        config = loader.get_single_node()
-        anchor_names = loader.anchor_names
-    finally:
-        loader.dispose()
+    # the anchors of the config and of the YAML files the params inline keep their names
+    anchor_names = {}
+    config = _compose(base_config, anchor_names)
 
     for dotted_key, value in params.items():
-        _set(config, dotted_key, value)
+        _set(config, dotted_key, value, anchor_names)
 
     # the checkpoints of every trial are kept apart
     save_path = yaml.safe_load(base_config).get("save_args", {}).get("save_path")
     save_path = params.get("save_args.save_path", save_path)
     if save_path is not None:
-        _set(config, "save_args.save_path", os.path.join(save_path, run_id))
+        _set(config, "save_args.save_path", os.path.join(save_path, run_id), anchor_names)
 
     stream = io.StringIO()
     dumper = _AnchorKeepingDumper(stream)

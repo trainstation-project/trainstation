@@ -227,6 +227,30 @@ def test_trial_config_of_a_real_config() -> None:
     # written with the anchors of the config, not as id001, id002, ...
     assert "&id0" not in config and "*id0" not in config
     assert "&dense_block" in config and "*dense_block" in config
+    # and of the optimizers file it inlines (the lr of every optimizer is the swept value, not the alias of one)
+    assert "&weight" in config and "*weight" in config
+    assert "&betas" in config and "*betas" in config
+
+
+def test_trial_config_renames_an_anchor_of_an_inlined_file_used_by_the_config(tmp_path) -> None:
+    # the optimizers file and the config both have an anchor named lr, for different values
+    path = tmp_path / "optimizers.yml"
+    path.write_text(
+        "- name: a\n  patterns: ['*']\n  config: {type: SGD, lr: &lr 0.1}\n"
+        "- name: b\n  patterns: ['*']\n  config: {type: SGD, lr: *lr}\n"
+    )
+    base_config = (
+        f"optimizer_args: {path}\nlogging_args:\n  wandb_args:\n    project: p\n"
+        "lr_scheduler_args: {num_warmup_steps: &lr 100, num_decay_steps: *lr}\n"
+    )
+
+    config = wandb_sweep._get_trial_config(base_config, "run1", {"optimizer_args.0.config.momentum": 0.9})
+
+    # every alias keeps its value: the anchor of the file gets a name of its own
+    trial = yaml.safe_load(config)
+    assert [args["config"]["lr"] for args in trial["optimizer_args"]] == [0.1, 0.1]
+    assert trial["lr_scheduler_args"] == {"num_warmup_steps": 100, "num_decay_steps": 100}
+    assert "&lr_2" in config and "&id0" not in config
 
 
 def test_next_trial_unwraps_the_params(monkeypatch: pytest.MonkeyPatch) -> None:
