@@ -26,9 +26,17 @@ def _with_coefficients(config: dict) -> dict:
     return {**config, "coefficient_type": "quintic"}
 
 
+def _muon_config(head_dim: int | None = None, **config) -> Muon.Config:
+    """a config of Muon, with a head_dim the 2D weights are split in heads (split_heads with the head_dim the
+    optimizer container takes from the modules)"""
+
+    config = Muon.Config(**_with_coefficients(config), split_heads=head_dim is not None)
+    return config if head_dim is None else config.with_head_dim(head_dim)
+
+
 def _muon(params: list[nn.Parameter], **config) -> Muon:
     names = [f"param_{i}" for i in range(len(params))]
-    return Muon.Config(lr=0.02, **_with_coefficients(config))(params=params, param_names=names)
+    return _muon_config(lr=0.02, **config)(params=params, param_names=names)
 
 
 def _parameters(mesh: DeviceMesh, *tensors: torch.Tensor) -> list[nn.Parameter]:
@@ -242,7 +250,11 @@ def test_head_dim_needs_2d_weights_with_whole_heads(mesh: DeviceMesh) -> None:
         _muon(_parameters(mesh, torch.randn(2, 12, 8)), head_dim=4)
 
     with pytest.raises(ValidationError, match="can't be split in heads"):
-        Muon.Config(lr=0.02, coefficient_type="quintic", head_dim=4, batched_tensors=True)
+        Muon.Config(lr=0.02, coefficient_type="quintic", split_heads=True, batched_tensors=True)
+
+    # the head_dim isn't part of the config, split_heads takes it from the modules
+    with pytest.raises(ValidationError, match="head_dim"):
+        Muon.Config(lr=0.02, coefficient_type="quintic", head_dim=4)
 
 
 def test_3d_parameters_need_batched_tensors(mesh: DeviceMesh) -> None:
@@ -293,10 +305,8 @@ _EPS = 1e-7
 
 
 def _muon_hyperball(params: list[nn.Parameter], head_dim: int | None = None, **config) -> Muon:
-    config = _with_coefficients(config)
-    return Muon.Config(lr=_LR, momentum=_MOMENTUM, eps=_EPS, head_dim=head_dim, hyperball=True, **config)(
-        params=params, param_names=[f"param_{i}" for i in range(len(params))]
-    )
+    config = _muon_config(head_dim=head_dim, lr=_LR, momentum=_MOMENTUM, eps=_EPS, hyperball=True, **config)
+    return config(params=params, param_names=[f"param_{i}" for i in range(len(params))])
 
 
 def _newton_schulz(G: torch.Tensor, steps_and_coefficients: list) -> torch.Tensor:
@@ -442,7 +452,7 @@ def test_the_flops_of_the_newton_schulz_iterations(
     shapes: list[tuple[int, ...]], config: dict, num_flops: int
 ) -> None:
     # from the shapes of the parameters, without building the optimizer
-    assert Muon.Config(lr=0.02, **config).get_num_flops([torch.Size(shape) for shape in shapes]) == num_flops
+    assert _muon_config(lr=0.02, **config).get_num_flops([torch.Size(shape) for shape in shapes]) == num_flops
 
 
 def test_ns_steps_and_coefficients_are_its_newton_schulz_iterations(mesh: DeviceMesh) -> None:

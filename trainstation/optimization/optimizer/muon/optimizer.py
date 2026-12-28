@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import torch
 import torch.distributed as dist
+from pydantic import PrivateAttr
 from torch.distributed.tensor import DTensor, Replicate, Shard
 from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
 
@@ -206,7 +207,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         - a matrix is orthogonalized whole by a single owner rank
         - with `batched_tensors` the batches (like the experts) are split on the first dimension, every rank
           orthogonalizes whole matrices of the batch
-        - with a `head_dim` the 2D weights (like the query, key and value projection of the attention) are split in
+        - with `split_heads` the 2D weights (like the query, key and value projection of the attention) are split in
           blocks of `head_dim` rows (the heads), every rank orthogonalizes whole heads
 
     with `hyperball` (lm-engine's MuonHyperball) every matrix (every head with a `head_dim` and every expert) keeps the
@@ -248,9 +249,10 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         #   match_rms_adamw: 0.2 * sqrt(max(rows, columns)), the update has the RMS of AdamW's update
         #   spectral_unclamped: sqrt(rows / columns)
         adjust_lr_fn: Literal["original", "match_rms_adamw", "spectral_unclamped"] | None = None
-        # number of rows of the blocks (the heads) the 2D weights are split in (like the head_dim of the query, key and
-        # value projection of the attention), None keeps the matrices whole
-        head_dim: int | None = None
+        # the 2D weights are split in heads of the head_dim of the modules matched by the module_matches of the
+        # optimizer (like the head_dim of the attention for its query, key and value projection),
+        # get_optimizer_container sets the head_dim from them (with_head_dim)
+        split_heads: bool = False
         # the parameters are batches of matrices on their first dimension (3D, like the experts of a MoE), every matrix
         # of the batch is orthogonalized on its own, without it the parameters need to be 2D
         batched_tensors: bool = False
@@ -259,6 +261,24 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         hyperball: bool = False
         # the gradients of the optimizer are clipped by their norm before the momentum
         max_grad_norm: float | None = None
+
+        # number of rows of the blocks (the heads) the 2D weights are split in with split_heads, None keeps the
+        # matrices whole, private: it's the head_dim of the modules of the parameters (with_head_dim)
+        _head_dim: int | None = PrivateAttr(default=None)
+
+        @property
+        def head_dim(self) -> int | None:
+            return self._head_dim
+
+        def with_head_dim(self, head_dim: int) -> Muon.Config:
+            """a copy of the config that splits the 2D weights in heads of head_dim rows (split_heads)"""
+
+            assert self.split_heads, "the head_dim is only for split_heads"
+            assert head_dim > 0, f"invalid head_dim ({head_dim})"
+
+            config = self.model_copy()
+            config._head_dim = head_dim
+            return config
 
         def get_ns_steps_and_coefficients(self) -> list[tuple[int, tuple[float, float, float]]]:
             if self.ns_steps_and_coefficients is None:
@@ -296,15 +316,20 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
                 self.ns_steps_and_coefficients
             ), f"invalid ns_steps_and_coefficients ({self.ns_steps_and_coefficients})"
 
-            assert (
-                not self.batched_tensors or self.head_dim is None
-            ), "batched_tensors can't be split in heads (head_dim)"
+            assert not (
+                self.batched_tensors and self.split_heads
+            ), "batched_tensors can't be split in heads (split_heads)"
 
             assert (
                 self.max_grad_norm is None or self.max_grad_norm > 0
             ), f"invalid max_grad_norm ({self.max_grad_norm})"
 
     def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> Muon:
+        assert not config.split_heads or config.head_dim is not None, (
+            "split_heads takes the head_dim of the modules of the parameters, build the optimizer with "
+            "get_optimizer_container (or a config of with_head_dim)"
+        )
+
         self._ns_steps_and_coefficients = config.get_ns_steps_and_coefficients()
 
         compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(

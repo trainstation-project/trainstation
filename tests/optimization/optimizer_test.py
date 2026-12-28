@@ -444,10 +444,6 @@ def test_the_muon_configs_train_every_parameter(name: str, muon_class: type) -> 
     # Adam trains the norms, the biases, the embeddings and the router, Muon the heads of the attention, the experts
     # (batched_tensors) and the other matrices of the blocks
     optimizer_args_list = load_yaml(os.path.join(_CONFIGS_DIR, f"{name}.yml"))
-    for optimizer_args in optimizer_args_list:
-        if optimizer_args["name"] == "attention_heads":
-            # the head_dim of the toy transformer
-            optimizer_args["config"]["head_dim"] = 4
 
     with single_rank_data_parallel_mesh() as mesh:
         model = _distribute_parameters(_get_transformer("none"), mesh)
@@ -460,6 +456,8 @@ def test_the_muon_configs_train_every_parameter(name: str, muon_class: type) -> 
             name.endswith("sequence_mixer.input_projection.weight")
             for name in _param_names(optimizers["attention_heads"])
         )
+        # split_heads takes the head_dim of the attention of the toy transformer
+        assert optimizers["attention_heads"].config.head_dim == _HIDDEN_SIZE // 4
         assert all(param.ndim == 3 for param in optimizers["experts"].params)
         assert all(
             param.ndim == 2
