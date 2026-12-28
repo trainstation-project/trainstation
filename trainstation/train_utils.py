@@ -121,6 +121,21 @@ def get_num_flops_per_step(
     )
 
 
+def normalize_per_accelerator_per_second(value: float, step_time: float, num_accelerators: int) -> float:
+    """a quantity of a training step (like its tokens or FLOPs) per second and per accelerator
+
+    Args:
+        value (float): quantity of a training step on the global batch
+        step_time (float): time of a training step in seconds
+        num_accelerators (int): number of accelerators
+
+    Returns:
+        float: the quantity per second and per accelerator
+    """
+
+    return value / step_time / num_accelerators
+
+
 def track_metrics(
     global_step: int,
     global_step_in_tokens: int,

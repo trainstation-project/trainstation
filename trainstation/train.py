@@ -61,7 +61,12 @@ from trainstation.optimization import (
 from trainstation.optimization.lr_scheduler import LRSchedulerContainer
 from trainstation.parallel import ProcessGroupManager
 from trainstation.tokenizer import Tokenizer
-from trainstation.train_utils import clip_grad_norm_, get_num_flops_per_step, track_metrics
+from trainstation.train_utils import (
+    clip_grad_norm_,
+    get_num_flops_per_step,
+    normalize_per_accelerator_per_second,
+    track_metrics,
+)
 from trainstation.utils import GarbageCollection
 
 
@@ -311,6 +316,7 @@ def train(
     extra_metrics_tracker = MetricsTrackingDict({})
     param_norm_tracker = MetricsTrackingDict({})
     grad_norm_tracker = MetricsTrackingDict({})
+
     stopped_by_killswitch = False
     garbage_collection = GarbageCollection(args.garbage_collection_args.interval)
 
@@ -364,10 +370,13 @@ def train(
             extra_metrics_tracker = extra_metrics_tracker + get_moe_load_metrics(extra_metrics_tracker)
             extra_metrics_tracker = split_expert_frequencies(extra_metrics_tracker)
 
-            tokens_per_second = tokens_per_batch / step_time / num_accelerators
-            model_flops_per_second = num_model_flops_per_step / step_time / num_accelerators
-            hardware_flops_per_second = num_hardware_flops_per_step / step_time / num_accelerators
-            optimizer_flops_per_second = num_optimizer_flops_per_step / step_time / num_accelerators
+            normalize = partial(
+                normalize_per_accelerator_per_second, step_time=step_time, num_accelerators=num_accelerators
+            )
+            tokens_per_second = normalize(tokens_per_batch)
+            model_flops_per_second = normalize(num_model_flops_per_step)
+            hardware_flops_per_second = normalize(num_hardware_flops_per_step)
+            optimizer_flops_per_second = normalize(num_optimizer_flops_per_step)
 
             throughput_tracker = MetricsTrackingDict(
                 {

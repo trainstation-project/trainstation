@@ -25,7 +25,7 @@ from trainstation.containers import ModelContainer
 from trainstation.logging_utils import MetricsTrackingDict
 from trainstation.modeling_utils import Transformer
 from trainstation.parallel import ProcessGroupManager
-from trainstation.train_utils import clip_grad_norm_, get_num_flops_per_step
+from trainstation.train_utils import clip_grad_norm_, get_num_flops_per_step, normalize_per_accelerator_per_second
 
 
 class _Tracker:
@@ -209,3 +209,8 @@ def test_num_flops_per_step(
     # FLOPs are counts
     assert all(type(flops) is int for flops in [num_model_flops, num_hardware_flops, num_optimizer_flops])
     assert num_hardware_flops > num_model_flops
+
+
+def test_normalize_per_accelerator_per_second() -> None:
+    # 8,000 tokens in a 2 second step on 4 accelerators
+    assert normalize_per_accelerator_per_second(8000, step_time=2, num_accelerators=4) == 1000
