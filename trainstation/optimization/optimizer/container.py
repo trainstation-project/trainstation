@@ -67,12 +67,7 @@ class OptimizerContainer(Stateful):
             optimizer.load_state_dict(state_dict)
 
     def __str__(self) -> str:
-        lines = []
-        for name, optimizer in self.items():
-            lines.append(f"{name} ({type(optimizer).__name__}, {len(optimizer.param_names)} params):")
-            lines.extend(f"    {param_name}" for param_name in optimizer.param_names)
-
-        return "\n".join(lines)
+        return "\n".join(f"{name}: {optimizer}" for name, optimizer in self.items())
 
     __repr__ = __str__
 

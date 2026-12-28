@@ -44,6 +44,16 @@ class Optimizer:
     def reset_parameters(self) -> None:
         raise NotImplementedError()
 
+    def __repr__(self) -> str:
+        """the optimizer with its hyperparameters (its config) and the names of its parameters"""
+
+        hyperparameters = ", ".join(f"{key}={value}" for key, value in self.config.to_dict().items() if key != "type")
+
+        lines = [f"{type(self).__name__}({hyperparameters}), {len(self.param_names)} params:"]
+        lines.extend(f"    {param_name}" for param_name in self.param_names)
+
+        return "\n".join(lines)
+
     def zero_grad(self, set_to_none: bool = True) -> None:
         for param in self.params:
             if param.grad is None:
