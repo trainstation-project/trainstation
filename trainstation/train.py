@@ -373,17 +373,16 @@ def train(
             normalize = partial(
                 normalize_per_accelerator_per_second, step_time=step_time, num_accelerators=num_accelerators
             )
-            tokens_per_second = normalize(tokens_per_batch)
+
             model_flops_per_second = normalize(num_model_flops_per_step)
             hardware_flops_per_second = normalize(num_hardware_flops_per_step)
-            optimizer_flops_per_second = normalize(num_optimizer_flops_per_step)
 
             throughput_tracker = MetricsTrackingDict(
                 {
-                    "tps": tokens_per_second,
+                    "tps": normalize(tokens_per_batch),
                     "model_tflops": model_flops_per_second / 1e12,
                     "hardware_tflops": hardware_flops_per_second / 1e12,
-                    "optimizer_tflops": optimizer_flops_per_second / 1e12,
+                    "optimizer_tflops": normalize(num_optimizer_flops_per_step) / 1e12,
                     "billion_tokens_per_day": tokens_per_batch * 86400 / step_time / 1e9,
                     "step_time (sec)": step_time,
                     "data_loading (sec)": data_loading_time / steps_since_start_time,
