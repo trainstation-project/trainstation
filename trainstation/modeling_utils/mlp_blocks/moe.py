@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
@@ -21,6 +21,7 @@ from trainstation.modeling_utils.mlp_blocks.load_balancing import (
     LoadBalancer,
     QBLoadBalancer,
     SMEBULoadBalancer,
+    SwitchLossLoadBalancer,
 )
 from trainstation.modeling_utils.mlp_blocks.mlp import MLP
 from trainstation.packages import is_cute_dsl_available, is_sonicmoe_available, is_triton_available
@@ -125,7 +126,7 @@ class MoE(BaseModule):
         # the `type` key picks the load balancing method
         load_balancer: LoadBalancer.Config
         z_loss_coefficient: float = 0.0001
-        normalized_topk: bool = True
+        scoring_func: Literal["softmax", "sigmoid"] = "softmax"
         # index of the layer (inferred by the Transformer), names the router metrics
         _layer_idx: int | None = PrivateAttr(None)
 
@@ -280,29 +281,30 @@ class MoE(BaseModule):
         # router_logits -> (total_q, num_experts)
 
         if isinstance(self.load_balancer, (AuxLossFreeLoadBalancer, QBLoadBalancer, SMEBULoadBalancer)):
+            assert self.config.scoring_func == "sigmoid"
+
+            router_logits_fp32 = router_logits.float()
+            router_scores = F.sigmoid(router_logits_fp32)
+
             # the bias only picks the experts, their weights are the router's
             with torch.no_grad():
-                # the auxiliary-loss-free and SMEBU biases are added to the router's probabilities, QB's to its logits
-                scores = router_logits.float()
                 if isinstance(self.load_balancer, (AuxLossFreeLoadBalancer, SMEBULoadBalancer)):
-                    scores = F.softmax(scores, dim=-1)
+                    _, selected_experts = self._get_topk(router_scores + self.load_balancer.expert_bias)
+                else:
+                    assert isinstance(self.load_balancer, QBLoadBalancer)
 
-                _, selected_experts = self._get_topk(scores + self.load_balancer.expert_bias)
+                    _, selected_experts = self._get_topk(router_logits_fp32 + self.load_balancer.expert_bias)
 
-            if self.config.normalized_topk:
-                router_weights = F.softmax(router_logits.gather(-1, selected_experts).float(), dim=-1)
-            else:
-                router_weights = F.softmax(router_logits.float(), dim=-1).gather(-1, selected_experts)
+            router_weights = router_scores.gather(-1, selected_experts)
+            router_weights = router_weights / router_weights.sum(dim=-1, keepdim=True)
+        else:
+            assert isinstance(self.load_balancer, SwitchLossLoadBalancer)
+            assert self.config.scoring_func == "softmax"
 
-            router_weights = router_weights.type_as(x)
-        elif self.config.normalized_topk:
             router_weights, selected_experts = self._get_topk(router_logits)
             router_weights = F.softmax(router_weights.float(), dim=-1)
-            router_weights = router_weights.type_as(x)
-        else:
-            router_weights = F.softmax(router_logits.float(), dim=-1)
-            router_weights = router_weights.type_as(x)
-            router_weights, selected_experts = self._get_topk(router_weights)
+
+        router_weights = router_weights.type_as(x)
 
         return router_logits, router_weights, selected_experts
 

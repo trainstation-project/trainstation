@@ -30,7 +30,6 @@ _SHARED_INTERMEDIATE_SIZE = 4
 
 def _moe_config(
     bias: bool = False,
-    normalized_topk: bool = True,
     shared_expert: bool = True,
     load_balancer: LoadBalancer.Config | None = None,
 ) -> dict:
@@ -64,17 +63,16 @@ def _moe_config(
         ),
         activation=GLU.Config(activation=SiLU.Config()),
         num_experts_per_tok=2,
-        normalized_topk=normalized_topk,
         load_balancer=SwitchLossLoadBalancer.Config() if load_balancer is None else load_balancer,
     )
 
 
-@pytest.mark.parametrize("bias,normalized_topk", [(False, True), (True, False)])
-def test_moe_matches_dense_computation(bias: bool, normalized_topk: bool) -> None:
+@pytest.mark.parametrize("bias", [False, True])
+def test_moe_matches_dense_computation(bias: bool) -> None:
     torch.manual_seed(0)
     reset_extra_metrics()
 
-    config = MoE.Config(**_moe_config(bias=bias, normalized_topk=normalized_topk)).with_inferred(layer_idx=3)
+    config = MoE.Config(**_moe_config(bias=bias)).with_inferred(layer_idx=3)
     moe = config()
 
     x = torch.randn(2, 5, _HIDDEN_SIZE)
@@ -89,11 +87,8 @@ def test_moe_matches_dense_computation(bias: bool, normalized_topk: bool) -> Non
 
     for t, token in enumerate(tokens):
         logits = moe.router(token)
-        if normalized_topk:
-            weights, experts = logits.topk(2)
-            weights = weights.softmax(-1)
-        else:
-            weights, experts = logits.softmax(-1).topk(2)
+        weights, experts = logits.topk(2)
+        weights = weights.softmax(-1)
 
         for weight, e in zip(weights, experts):
             h = activation(F.linear(token, up.weight[e], up.bias[e] if bias else None))
@@ -124,11 +119,11 @@ def test_moe_without_shared_expert() -> None:
     assert moe(torch.randn(2, 5, _HIDDEN_SIZE)).size() == (2, 5, _HIDDEN_SIZE)
 
 
-def _aux_loss_free_moe(normalized_topk: bool = True, load_balancer: LoadBalancer.Config | None = None) -> MoE:
+def _aux_loss_free_moe(load_balancer: LoadBalancer.Config | None = None) -> MoE:
     if load_balancer is None:
         load_balancer = AuxLossFreeLoadBalancer.Config()
 
-    config = MoE.Config(**_moe_config(normalized_topk=normalized_topk, load_balancer=load_balancer))
+    config = MoE.Config(**_moe_config(load_balancer=load_balancer))
     return config.with_inferred(layer_idx=3)()
 
 
@@ -140,14 +135,11 @@ _BIASED_LOAD_BALANCERS = pytest.mark.parametrize(
 
 
 @_BIASED_LOAD_BALANCERS
-@pytest.mark.parametrize("normalized_topk", [True, False])
-def test_aux_loss_free_moe_without_bias_matches_aux_loss_moe(
-    normalized_topk: bool, load_balancer: LoadBalancer.Config
-) -> None:
+def test_aux_loss_free_moe_without_bias_matches_aux_loss_moe(load_balancer: LoadBalancer.Config) -> None:
     torch.manual_seed(0)
-    moe = MoE.Config(**_moe_config(normalized_topk=normalized_topk)).with_inferred(layer_idx=3)()
+    moe = MoE.Config(**_moe_config()).with_inferred(layer_idx=3)()
     torch.manual_seed(0)
-    aux_loss_free_moe = _aux_loss_free_moe(normalized_topk=normalized_topk, load_balancer=load_balancer)
+    aux_loss_free_moe = _aux_loss_free_moe(load_balancer=load_balancer)
 
     # the bias starts at zero, the routing is the router's
     assert torch.equal(aux_loss_free_moe.load_balancer.expert_bias, torch.zeros(_NUM_EXPERTS))
@@ -157,12 +149,9 @@ def test_aux_loss_free_moe_without_bias_matches_aux_loss_moe(
 
 
 @_BIASED_LOAD_BALANCERS
-@pytest.mark.parametrize("normalized_topk", [True, False])
-def test_expert_bias_picks_the_experts_but_not_their_weights(
-    normalized_topk: bool, load_balancer: LoadBalancer.Config
-) -> None:
+def test_expert_bias_picks_the_experts_but_not_their_weights(load_balancer: LoadBalancer.Config) -> None:
     torch.manual_seed(0)
-    moe = _aux_loss_free_moe(normalized_topk=normalized_topk, load_balancer=load_balancer)
+    moe = _aux_loss_free_moe(load_balancer=load_balancer)
     moe.load_balancer.expert_bias.copy_(torch.tensor([0.0, 0.0, 10.0, 10.0]))
 
     x = torch.randn(10, _HIDDEN_SIZE)
@@ -172,10 +161,7 @@ def test_expert_bias_picks_the_experts_but_not_their_weights(
     assert torch.equal(experts.sort(-1).values, torch.tensor([[2, 3]]).expand(10, -1))
 
     # with the router's weights
-    if normalized_topk:
-        expected = logits.gather(-1, experts).softmax(-1)
-    else:
-        expected = logits.softmax(-1).gather(-1, experts)
+    expected = logits.gather(-1, experts).softmax(-1)
 
     assert torch.allclose(weights, expected)
 
@@ -288,11 +274,7 @@ def _forward_backward(moe: MoE, x: torch.Tensor) -> tuple[torch.Tensor, dict[str
 def test_sonicmoe_matches_the_experts_loop() -> None:
     torch.manual_seed(0)
     # SonicMoE's routing is a softmax over the top-k router logits
-    moe = (
-        MoE.Config(**_moe_config(normalized_topk=True))
-        .with_inferred(layer_idx=0)()
-        .to(device="cuda", dtype=torch.bfloat16)
-    )
+    moe = MoE.Config(**_moe_config()).with_inferred(layer_idx=0)().to(device="cuda", dtype=torch.bfloat16)
     x = torch.randn(4, 96, _HIDDEN_SIZE, device="cuda", dtype=torch.bfloat16)
 
     y, gradients = _forward_backward(moe, x)
