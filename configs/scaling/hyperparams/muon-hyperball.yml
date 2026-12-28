@@ -1,48 +1,39 @@
 - name: no_weight_decay
   module_matches:
     - class_name: LayerNorm
-      parameter_names:
+      parameter_names: &weight
         - weight
     - class_name: RMSNorm
-      parameter_names:
-        - weight
+      parameter_names: *weight
     - class_name: PNorm
-      parameter_names:
-        - weight
+      parameter_names: *weight
   patterns:
     - "*.bias"
   config:
     type: Adam
-    lr: 0.01
+    lr: &lr 0.01
     weight_decay: 0
-    betas:
+    betas: &betas
       - 0.9
       - 0.95
-    eps: 1e-10
+    eps: &eps 1e-10
 - name: normal
   module_matches:
     - class_name: Embedding
-      parameter_names:
-        - weight
+      parameter_names: *weight
     - class_name: LMHead
-      parameter_names:
-        - weight
+      parameter_names: *weight
     - class_name: LearnedPositionEmbedding
-      parameter_names:
-        - weight
+      parameter_names: *weight
     - class_name: MoE
       parameter_names:
         - router.weight
   config:
     type: Adam
-    lr: 0.01
+    lr: *lr
     weight_decay: 0.1
-    betas:
-      - 0.9
-      - 0.95
-    eps: 1e-10
-# the query, key and value projections of the attention, every head (head_dim rows, the head_dim of the attention) is
-# orthogonalized on its own
+    betas: *betas
+    eps: *eps
 - name: attention_heads
   module_matches:
     - class_name: SoftmaxAttention
@@ -50,31 +41,28 @@
         - input_projection.weight
   config:
     type: Muon
-    coefficient_type: quintic
+    coefficient_type: &coefficient_type deepseekv4
     hyperball: true
-    lr: 0.01
-    weight_decay: 0
+    lr: *lr
+    weight_decay: &muon_weight_decay 0
     split_heads: true
-# the experts of the MoEs (num_experts, out_features, in_features), every expert is orthogonalized on its own
 - name: experts
   module_matches:
     - class_name: Experts
-      parameter_names:
-        - weight
+      parameter_names: *weight
   config:
     type: Muon
-    coefficient_type: quintic
-    lr: 0.01
-    weight_decay: 0
+    coefficient_type: *coefficient_type
+    lr: *lr
+    weight_decay: *muon_weight_decay
     batched_tensors: true
     hyperball: true
-# the other matrices of the blocks (the output projection of the attention and the MLPs)
 - name: hyperball
   patterns:
     - "*"
   config:
     type: Muon
-    coefficient_type: quintic
+    coefficient_type: *coefficient_type
     hyperball: true
-    lr: 0.01
-    weight_decay: 0
+    lr: *lr
+    weight_decay: *muon_weight_decay
