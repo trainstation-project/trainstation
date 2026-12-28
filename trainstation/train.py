@@ -517,7 +517,7 @@ def main() -> None:
     optimizer_container = get_optimizer_container(args.optimizer_args, model_container)
 
     num_model_flops_per_step, num_hardware_flops_per_step, num_optimizer_flops_per_step = get_num_flops_per_step(
-        args, model.config, optimizer_container
+        args, model.config, model_container
     )
 
     lr_scheduler_container = get_scheduler_container(

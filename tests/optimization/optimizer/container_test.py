@@ -4,7 +4,14 @@ import torch
 
 from tests.optimization.optimizer_test import _Model, _optimizer_args, _Tail
 from trainstation.containers import ModelContainer
-from trainstation.optimization.optimizer import SGD, Adam, OptimizerContainer, get_optimizer_container
+from trainstation.optimization.optimizer import (
+    SGD,
+    Adam,
+    Muon,
+    OptimizerContainer,
+    get_num_optimizer_flops,
+    get_optimizer_container,
+)
 
 
 def _two_optimizers(models: list[_Model]) -> OptimizerContainer:
@@ -21,16 +28,20 @@ def _step(models: list[_Model], optimizers: OptimizerContainer, x: torch.Tensor)
     optimizers.step()
 
 
-def test_the_flops_of_the_optimizers_are_summed() -> None:
-    optimizers = _two_optimizers([_Model(), _Tail()])
+def test_the_flops_of_the_optimizers_without_building_them() -> None:
+    models = ModelContainer([_Model(), _Tail()])
 
     # the elementwise optimizers (SGD and Adam) have no FLOPs
-    assert [optimizer.get_num_flops() for optimizer in optimizers] == [0, 0]
-    assert optimizers.get_num_flops() == 0
+    assert get_num_optimizer_flops([_optimizer_args("head", ["head.*"]), _optimizer_args(type="Adam")], models) == 0
 
-    optimizers["head"].get_num_flops = lambda: 7
-    optimizers["normal"].get_num_flops = lambda: 5
-    assert optimizers.get_num_flops() == 12
+    # Muon's FLOPs of the matrices it claims (of every model), from their shapes (Muon needs DTensors to be built)
+    matrices = _optimizer_args(
+        "muon", ["block.linear.weight", "head.weight", "tail.weight"], type="Muon", coefficient_type="simple"
+    )
+    num_flops = get_num_optimizer_flops([matrices, _optimizer_args(type="Adam")], models)
+
+    assert num_flops == matrices.config.get_num_flops([torch.Size([2, 2]), torch.Size([1, 2]), torch.Size([1, 2])])
+    assert type(matrices.config) is Muon.Config and num_flops > 0
 
 
 def test_optimizers_are_keyed_by_name() -> None:

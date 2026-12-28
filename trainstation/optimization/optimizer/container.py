@@ -47,10 +47,6 @@ class OptimizerContainer(Stateful):
         for optimizer in self:
             optimizer.zero_grad(set_to_none=set_to_none)
 
-    def get_num_flops(self) -> int:
-        """FLOPs of a step of every optimizer over every rank"""
-        return sum(optimizer.get_num_flops() for optimizer in self)
-
     def reset_parameters(self) -> None:
         for optimizer in self:
             optimizer.reset_parameters()
@@ -114,20 +110,11 @@ def _claim_parameters(model: nn.Module, remaining_params: dict, optimizer_args: 
     return matched_params
 
 
-def get_optimizer_container(
+def _get_matched_parameters(
     optimizer_args_list: list[OptimizerArgs], model_container: ModelContainer
-) -> OptimizerContainer:
-    """one optimizer per OptimizerArgs, keyed by its name: the optimizers claim the trainable parameters
-    (requires_grad) of every model in list order, an optimizer trains its parameters of every model (the parameter
-    names are unique across the models), optimizers that claim no parameter are skipped
-
-    Args:
-        optimizer_args_list (list[OptimizerArgs]): the optimizers, every one with the parameters it claims and its config
-        model_container (ModelContainer): model container
-
-    Returns:
-        OptimizerContainer: the optimizers keyed by their names (in list order)
-    """
+) -> list[dict[str, nn.Parameter]]:
+    """the parameters every optimizer claims (keyed by their canonical names), the trainable parameters (requires_grad)
+    of every model are claimed in list order"""
 
     names = [optimizer_args.name for optimizer_args in optimizer_args_list]
     assert len(set(names)) == len(names), f"the names of the optimizers should be unique ({names})"
@@ -152,6 +139,46 @@ def get_optimizer_container(
                 "the following parameter(s) didn't match any optimizer (add a catch-all optimizer with "
                 f"patterns: ['*'], if this is intended): {sorted(remaining_params.keys())}"
             )
+
+    return matched_params_list
+
+
+def get_num_optimizer_flops(optimizer_args_list: list[OptimizerArgs], model_container: ModelContainer) -> int:
+    """FLOPs of a step of the optimizers over every rank from the shapes of the parameters they claim, without building
+    the optimizers (the models can be on the meta device)
+
+    Args:
+        optimizer_args_list (list[OptimizerArgs]): the optimizers, every one with the parameters it claims and its config
+        model_container (ModelContainer): model container
+
+    Returns:
+        int: FLOPs of a step of the optimizers
+    """
+
+    matched_params_list = _get_matched_parameters(optimizer_args_list, model_container)
+
+    return sum(
+        optimizer_args.config.get_num_flops([param.shape for param in matched_params.values()])
+        for optimizer_args, matched_params in zip(optimizer_args_list, matched_params_list)
+    )
+
+
+def get_optimizer_container(
+    optimizer_args_list: list[OptimizerArgs], model_container: ModelContainer
+) -> OptimizerContainer:
+    """one optimizer per OptimizerArgs, keyed by its name: the optimizers claim the trainable parameters
+    (requires_grad) of every model in list order, an optimizer trains its parameters of every model (the parameter
+    names are unique across the models), optimizers that claim no parameter are skipped
+
+    Args:
+        optimizer_args_list (list[OptimizerArgs]): the optimizers, every one with the parameters it claims and its config
+        model_container (ModelContainer): model container
+
+    Returns:
+        OptimizerContainer: the optimizers keyed by their names (in list order)
+    """
+
+    matched_params_list = _get_matched_parameters(optimizer_args_list, model_container)
 
     optimizers = {}
     for optimizer_args, matched_params in zip(optimizer_args_list, matched_params_list):

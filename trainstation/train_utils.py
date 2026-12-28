@@ -22,7 +22,7 @@ from trainstation.constants import (
 )
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics, log_rank_0
-from trainstation.optimization import OptimizerContainer
+from trainstation.optimization.optimizer import get_num_optimizer_flops
 from trainstation.parallel import ProcessGroupManager
 from trainstation.utils import get_gradient_norm
 
@@ -62,7 +62,7 @@ def clip_grad_norm_(model_container: ModelContainer, max_norm: float | None) -> 
 
 
 def get_num_flops_per_step(
-    args: TrainingArgs, model_config: BuildableArgs, optimizer_container: OptimizerContainer
+    args: TrainingArgs, model_config: BuildableArgs, model_container: ModelContainer
 ) -> tuple[int, int, int]:
     """model FLOPs (MFU) and hardware FLOPs (HFU) of a training step on the global batch: the model FLOPs count the
     backward as twice the forward, the hardware FLOPs are the computed ones, the backward's (flash attention's is
@@ -72,7 +72,8 @@ def get_num_flops_per_step(
     Args:
         args (TrainingArgs): training args
         model_config (BuildableArgs): config of the model
-        optimizer_container (OptimizerContainer): container of the optimizers of this rank's pipeline stages
+        model_container (ModelContainer): this rank's pipeline stages, the optimizers' FLOPs are counted from the
+            parameters every optimizer of `args.optimizer_args` claims
 
     Returns:
         tuple[int, int, int]: model FLOPs, hardware FLOPs (the optimizers' included) and the optimizers' FLOPs
@@ -102,7 +103,7 @@ def get_num_flops_per_step(
             num_hardware_flops += num_recomputed_flops
 
     # once a step over every rank, the optimizers of a pipeline rank only have the parameters of its stages
-    num_optimizer_flops = optimizer_container.get_num_flops()
+    num_optimizer_flops = get_num_optimizer_flops(args.optimizer_args, model_container)
     if ProcessGroupManager.get_pipeline_parallel_world_size() > 1:
         num_optimizer_flops = torch.tensor(
             num_optimizer_flops, dtype=torch.int64, device=Accelerator.get_current_device()

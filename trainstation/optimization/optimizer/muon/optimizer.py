@@ -260,6 +260,28 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         # the gradients of the optimizer are clipped by their norm before the momentum
         max_grad_norm: float | None = None
 
+        def get_ns_steps_and_coefficients(self) -> list[tuple[int, tuple[float, float, float]]]:
+            if self.ns_steps_and_coefficients is None:
+                return NS_COEFFICIENTS[self.coefficient_type]
+
+            return self.ns_steps_and_coefficients
+
+        def get_num_flops(self, shapes: list[torch.Size]) -> int:
+            steps_and_coefficients = self.get_ns_steps_and_coefficients()
+
+            num_flops = 0
+            for shape in shapes:
+                if self.batched_tensors:
+                    num_matrices, matrix_shape = shape[0], shape[1:]
+                elif self.head_dim is not None:
+                    num_matrices, matrix_shape = shape[0] // self.head_dim, (self.head_dim, shape[1])
+                else:
+                    num_matrices, matrix_shape = 1, shape
+
+                num_flops += num_matrices * _get_num_newton_schulz_flops(matrix_shape, steps_and_coefficients)
+
+            return num_flops
+
         def model_post_init(self, __context: Any) -> None:
             super().model_post_init(__context)
             assert self.weight_decay >= 0, f"invalid weight_decay ({self.weight_decay})"
@@ -283,10 +305,7 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
             ), f"invalid max_grad_norm ({self.max_grad_norm})"
 
     def __init__(self, config: Config, params: list[DTensor], param_names: list[str]) -> Muon:
-        if config.ns_steps_and_coefficients is None:
-            self._ns_steps_and_coefficients = NS_COEFFICIENTS[config.coefficient_type]
-        else:
-            self._ns_steps_and_coefficients = config.ns_steps_and_coefficients
+        self._ns_steps_and_coefficients = config.get_ns_steps_and_coefficients()
 
         compute_sharding_by_fqn, bucket_configs = _get_compute_layouts_and_buckets(
             params, param_names, head_dim=config.head_dim, batched_tensors=config.batched_tensors
@@ -321,25 +340,6 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
     def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
         """FLOPs of the orthogonalization of a matrix (balances the owner ranks)"""
         return _get_num_newton_schulz_flops(compute_layout.global_compute_shape, self._ns_steps_and_coefficients)
-
-    def get_num_flops(self) -> int:
-        """FLOPs of the Newton-Schulz iterations of a step over every rank (every matrix, head or matrix of a batch is
-        orthogonalized by a single rank), the elementwise updates aren't counted"""
-
-        head_dim = self.config.head_dim
-
-        num_flops = 0
-        for param in self.params:
-            if self.config.batched_tensors:
-                num_matrices, matrix_shape = param.size(0), param.shape[1:]
-            elif head_dim is not None:
-                num_matrices, matrix_shape = param.size(0) // head_dim, (head_dim, param.size(1))
-            else:
-                num_matrices, matrix_shape = 1, param.shape
-
-            num_flops += num_matrices * _get_num_newton_schulz_flops(matrix_shape, self._ns_steps_and_coefficients)
-
-        return num_flops
 
     def _validate_state(self, compute_layout: _ParameterComputeLayout) -> None:
         """the momentum has the layout of the parameter (like the gradient)"""
