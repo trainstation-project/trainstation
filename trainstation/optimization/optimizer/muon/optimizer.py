@@ -81,12 +81,12 @@ def _get_compute_layouts_and_buckets(
     return compute_sharding_by_fqn, bucket_configs
 
 
-def _get_lr_ratio(adjust_lr_fn: str | None, matrix_shape: torch.Size) -> float:
+def _get_lr_ratio(adjust_lr_fn: str, matrix_shape: torch.Size) -> float:
     """scale of the lr with the shape (rows, columns) of the orthogonalized matrix (a head with split heads)"""
 
     rows, columns = matrix_shape[-2:]
 
-    if adjust_lr_fn is None or adjust_lr_fn == "original":
+    if adjust_lr_fn == "original":
         return math.sqrt(max(1, rows / columns))
     elif adjust_lr_fn == "match_rms_adamw":
         return 0.2 * math.sqrt(max(rows, columns))
@@ -244,11 +244,11 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         ) = None
         # added to the norm the update is divided by before the Newton-Schulz iterations
         eps: float = 1e-7
-        # scale of the lr with the shape (rows, columns) of the matrices, None is "original"
+        # scale of the lr with the shape (rows, columns) of the matrices
         #   original: sqrt(max(1, rows / columns))
         #   match_rms_adamw: 0.2 * sqrt(max(rows, columns)), the update has the RMS of AdamW's update
         #   spectral_unclamped: sqrt(rows / columns)
-        adjust_lr_fn: Literal["original", "match_rms_adamw", "spectral_unclamped"] | None = None
+        adjust_lr_fn: Literal["original", "match_rms_adamw", "spectral_unclamped"] = "original"
         # the 2D weights are split in heads of the head_dim of the modules matched by the module_matches of the
         # optimizer (like the head_dim of the attention for its query, key and value projection),
         # get_optimizer_container sets the head_dim from them (with_head_dim)

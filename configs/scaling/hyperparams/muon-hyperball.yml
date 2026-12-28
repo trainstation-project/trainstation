@@ -44,6 +44,7 @@
     coefficient_type: &coefficient_type deepseekv4
     hyperball: true
     lr: *lr
+    adjust_lr_fn: &adjust_lr_fn match_rms_adamw
     weight_decay: &muon_weight_decay 0
     split_heads: true
 - name: experts
@@ -54,6 +55,7 @@
     type: Muon
     coefficient_type: *coefficient_type
     lr: *lr
+    adjust_lr_fn: *adjust_lr_fn
     weight_decay: *muon_weight_decay
     batched_tensors: true
     hyperball: true
@@ -65,4 +67,5 @@
     coefficient_type: *coefficient_type
     hyperball: true
     lr: *lr
+    adjust_lr_fn: *adjust_lr_fn
     weight_decay: *muon_weight_decay
