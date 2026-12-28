@@ -43,6 +43,7 @@
     type: Muon
     coefficient_type: &coefficient_type quintic
     lr: *lr
+    adjust_lr_fn: &adjust_lr_fn match_rms_adamw
     weight_decay: &muon_weight_decay 0
     split_heads: true
 - name: experts
@@ -53,6 +54,7 @@
     type: Muon
     coefficient_type: *coefficient_type
     lr: *lr
+    adjust_lr_fn: *adjust_lr_fn
     weight_decay: *muon_weight_decay
     batched_tensors: true
 - name: muon
@@ -62,4 +64,5 @@
     type: Muon
     coefficient_type: *coefficient_type
     lr: *lr
+    adjust_lr_fn: *adjust_lr_fn
     weight_decay: *muon_weight_decay
