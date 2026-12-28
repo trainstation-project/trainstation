@@ -20,6 +20,7 @@ from trainstation.modeling_utils.base import BaseModule
 from trainstation.modeling_utils.dropout import Dropout
 from trainstation.modeling_utils.init_utils import InitContext
 from trainstation.modeling_utils.linear import Linear
+from trainstation.modeling_utils.normalization.rmsnorm import RMSNorm
 from trainstation.modeling_utils.position_embedding import PositionInfo, apply_rotary_pos_emb
 
 
@@ -36,6 +37,8 @@ class SoftmaxAttention(BaseModule):
         output_projection: Linear.Config
         num_attention_heads: int
         num_key_value_heads: int
+        q_norm: bool = False
+        k_norm: bool = False
         # size of every query, key and value head
         head_dim: int
         softmax_dropout: float = 0
@@ -128,6 +131,8 @@ class SoftmaxAttention(BaseModule):
         self.num_key_value_heads = config.num_key_value_heads
         self.num_groups = self.num_heads // self.num_key_value_heads
         self.head_dim = config.head_dim
+        self.q_norm_enabled = config.q_norm
+        self.k_norm_enabled = config.k_norm
         self.attention_gate = config.attention_gate
         self.exclusive_self_attention = config.exclusive_self_attention
         self.use_rope = config.use_rope
@@ -142,6 +147,12 @@ class SoftmaxAttention(BaseModule):
 
         self.input_projection = config.input_projection()
         self.output_projection = config.output_projection()
+
+        if self.q_norm_enabled:
+            self.q_norm = RMSNorm.Config(normalized_shape=self.head_dim, eps=1e-6)()
+
+        if self.k_norm_enabled:
+            self.k_norm = RMSNorm.Config(normalized_shape=self.head_dim, eps=1e-6)()
 
         self.softmax_dropout_p = config.softmax_dropout
         self.dropout = config.dropout()
@@ -171,6 +182,12 @@ class SoftmaxAttention(BaseModule):
             q, k, v = x.split((self.num_groups * self.head_dim, self.head_dim, self.head_dim), dim=-1)
 
         q = q.reshape(B, S, -1, self.head_dim)
+
+        if self.q_norm_enabled:
+            q = self.q_norm(q)
+
+        if self.k_norm_enabled:
+            k = self.k_norm(k)
 
         if self.exclusive_self_attention:
             v_xsa = v

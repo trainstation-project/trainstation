@@ -418,6 +418,8 @@ model_args:
                 - fan_in
           num_attention_heads: 8
           num_key_value_heads: 8
+          q_norm: true
+          k_norm: true
           head_dim: 128
           attention_multiplier_method: 1 / head_dim
           exclusive_self_attention: true
