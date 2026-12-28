@@ -1,4 +1,5 @@
 import logging
+from collections import defaultdict
 
 import torch
 
@@ -137,6 +138,33 @@ def normalize_per_accelerator_per_second(value: float, step_time: float, num_acc
     return value / step_time / num_accelerators
 
 
+def move_metrics_to_cpu(metrics_trackers: list[tuple[MetricsTrackingDict, str]]) -> None:
+    """moves the tensor values of the metrics (in place) to the CPU with a single device to host copy per device (one
+    synchronization, instead of one per value when every value is read on its own), a scalar becomes a Python number
+    and the other tensors are CPU tensors
+
+    Args:
+        metrics_trackers (list[tuple[MetricsTrackingDict, str]]): list of (metrics tracker, context) pairs
+    """
+
+    entries_by_device = defaultdict(list)
+    for metrics_tracker, _ in metrics_trackers:
+        for key in list(metrics_tracker):
+            value = metrics_tracker[key]
+            if isinstance(value, torch.Tensor):
+                entries_by_device[value.device].append((metrics_tracker, key, value))
+
+    for entries in entries_by_device.values():
+        # float64 holds the values of every dtype exactly (the counts of the experts and the bf16 and fp32 metrics)
+        flat = torch.cat([value.detach().reshape(-1).double() for _, _, value in entries]).cpu()
+
+        offset = 0
+        for metrics_tracker, key, value in entries:
+            cpu_value = flat[offset : offset + value.numel()].view(value.shape).to(value.dtype)
+            metrics_tracker[key] = cpu_value.item() if value.dim() == 0 else cpu_value
+            offset += value.numel()
+
+
 def track_metrics(
     global_step: int,
     global_step_in_tokens: int,
@@ -151,6 +179,9 @@ def track_metrics(
         experiments_tracker (ExperimentsTracker): metrics tracker
         metrics_trackers (list[tuple[MetricsTrackingDict, str]]): list of (metrics tracker, context) pairs
     """
+
+    # every value is read (printed and tracked) on the CPU, after a single synchronization
+    move_metrics_to_cpu(metrics_trackers)
 
     # same colors as torchtitan
     color = get_color()
