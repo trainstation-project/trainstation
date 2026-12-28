@@ -47,6 +47,10 @@ class OptimizerContainer(Stateful):
         for optimizer in self:
             optimizer.zero_grad(set_to_none=set_to_none)
 
+    def get_num_flops(self) -> int:
+        """FLOPs of a step of every optimizer over every rank"""
+        return sum(optimizer.get_num_flops() for optimizer in self)
+
     def reset_parameters(self) -> None:
         for optimizer in self:
             optimizer.reset_parameters()

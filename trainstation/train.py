@@ -179,8 +179,9 @@ def train(
     val_dataloaders: list[MegatronDataLoader],
     test_dataloaders: list[MegatronDataLoader],
     experiments_tracker: ExperimentsTracker,
-    num_model_flops_per_step: float,
-    num_hardware_flops_per_step: float,
+    num_model_flops_per_step: int,
+    num_hardware_flops_per_step: int,
+    num_optimizer_flops_per_step: int,
     starting_iteration: int = 0,
     starting_cumulative_cost_usd: float = 0,
     tokenizer: Tokenizer | None = None,
@@ -196,8 +197,11 @@ def train(
         val_dataloaders (list[MegatronDataLoader]): validation dataloaders
         test_dataloaders (list[MegatronDataLoader]): test dataloaders
         experiments_tracker (ExperimentsTracker): metrics tracker
-        num_model_flops_per_step (float): model FLOPs of a global batch (for the model TFLOPS and MFU)
-        num_hardware_flops_per_step (float): FLOPs computed on a global batch (for the hardware TFLOPS and HFU)
+        num_model_flops_per_step (int): model FLOPs of a global batch (for the model TFLOPS and MFU)
+        num_hardware_flops_per_step (int): FLOPs computed on a global batch, the optimizers' included (for the
+            hardware TFLOPS and HFU)
+        num_optimizer_flops_per_step (int): FLOPs of the optimizers in a step (for the optimizer TFLOPS), only in the
+            hardware FLOPs
         starting_iteration (int): starting iteration
         starting_cumulative_cost_usd (float): cost of the training before the starting iteration (from the
             checkpoint)
@@ -356,12 +360,14 @@ def train(
             tokens_per_second = tokens_per_batch / step_time / num_accelerators
             model_flops_per_second = num_model_flops_per_step / step_time / num_accelerators
             hardware_flops_per_second = num_hardware_flops_per_step / step_time / num_accelerators
+            optimizer_flops_per_second = num_optimizer_flops_per_step / step_time / num_accelerators
 
             throughput_tracker = MetricsTrackingDict(
                 {
                     "tps": tokens_per_second,
                     "model_tflops": model_flops_per_second / 1e12,
                     "hardware_tflops": hardware_flops_per_second / 1e12,
+                    "optimizer_tflops": optimizer_flops_per_second / 1e12,
                     "billion_tokens_per_day": tokens_per_batch * 86400 / step_time / 1e9,
                     "step_time (sec)": step_time,
                     "data_loading (sec)": data_loading_time / steps_since_start_time,
@@ -490,10 +496,12 @@ def main() -> None:
     log_rank_0(logging.INFO, f"parameters = {num_parameters:,}")
     log_rank_0(logging.INFO, f"active parameters = {active_parameters:,}")
 
-    num_model_flops_per_step, num_hardware_flops_per_step = get_num_flops_per_step(args, model.config)
-
     model_container = wrap_model_container_for_distributed_training(args, model_container)
     optimizer_container = get_optimizer_container(args.optimizer_args, model_container)
+
+    num_model_flops_per_step, num_hardware_flops_per_step, num_optimizer_flops_per_step = get_num_flops_per_step(
+        args, model.config, optimizer_container
+    )
 
     lr_scheduler_container = get_scheduler_container(
         optimizer_container=optimizer_container,
@@ -528,6 +536,7 @@ def main() -> None:
         active_parameters=active_parameters,
         num_model_flops_per_step=num_model_flops_per_step,
         num_hardware_flops_per_step=num_hardware_flops_per_step,
+        num_optimizer_flops_per_step=num_optimizer_flops_per_step,
     )
 
     log_rank_0(logging.INFO, process_group_manager)
@@ -557,6 +566,7 @@ def main() -> None:
             experiments_tracker=experiments_tracker,
             num_model_flops_per_step=num_model_flops_per_step,
             num_hardware_flops_per_step=num_hardware_flops_per_step,
+            num_optimizer_flops_per_step=num_optimizer_flops_per_step,
             starting_iteration=starting_iteration,
             starting_cumulative_cost_usd=metadata.get("cumulative_cost_usd", 0),
             tokenizer=tokenizer,

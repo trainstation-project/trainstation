@@ -21,6 +21,18 @@ def _step(models: list[_Model], optimizers: OptimizerContainer, x: torch.Tensor)
     optimizers.step()
 
 
+def test_the_flops_of_the_optimizers_are_summed() -> None:
+    optimizers = _two_optimizers([_Model(), _Tail()])
+
+    # the elementwise optimizers (SGD and Adam) have no FLOPs
+    assert [optimizer.get_num_flops() for optimizer in optimizers] == [0, 0]
+    assert optimizers.get_num_flops() == 0
+
+    optimizers["head"].get_num_flops = lambda: 7
+    optimizers["normal"].get_num_flops = lambda: 5
+    assert optimizers.get_num_flops() == 12
+
+
 def test_optimizers_are_keyed_by_name() -> None:
     models = [_Model(), _Tail()]
     optimizers = _two_optimizers(models)
