@@ -145,6 +145,12 @@ def test_clip_grad_norm_fails_on_non_finite_gradients(bad_value: float) -> None:
             clip_grad_norm_(model_container, 1.0)
 
 
+class _Optimizers:
+    # like Muon's Newton-Schulz iterations
+    def get_num_flops(self) -> int:
+        return 12
+
+
 @pytest.mark.parametrize(
     "activation_checkpointing_method,activation_checkpointing_args,num_recomputed_blocks",
     [(None, {}, 0), ("block", {}, 3), ("block", {"num_blocks": 2}, 2), ("selective", {}, 0)],
@@ -172,7 +178,10 @@ def test_num_flops_per_step(
         )
     )
 
-    num_model_flops, num_hardware_flops = get_num_flops_per_step(args, model_config)
+    with ProcessGroupManager.set_dummy_pipeline_parallel_world_size(1):
+        num_model_flops, num_hardware_flops, num_optimizer_flops = get_num_flops_per_step(
+            args, model_config, _Optimizers()
+        )
 
     num_forward_flops = model_config.get_num_flops(8, backward=False)
     num_backward_flops = model_config.get_num_flops(8, backward=True)
@@ -180,6 +189,10 @@ def test_num_flops_per_step(
     num_recomputed_flops = num_recomputed_blocks * model_config.blocks[0].get_num_flops(8, backward=False)
 
     # the model FLOPs count the backward as twice the forward, the flash attention's backward is 5 / 2 of its forward
-    assert num_model_flops == 8 * 3 * num_forward_flops
-    assert num_hardware_flops == 8 * (num_forward_flops + num_backward_flops + num_recomputed_flops)
+    assert num_model_flops == round(8 * 3 * num_forward_flops)
+    # the optimizers' FLOPs are once a step (not per sequence), and only in the hardware FLOPs
+    assert num_hardware_flops == round(8 * (num_forward_flops + num_backward_flops + num_recomputed_flops)) + 12
+    assert num_optimizer_flops == 12
+    # FLOPs are counts
+    assert all(type(flops) is int for flops in [num_model_flops, num_hardware_flops, num_optimizer_flops])
     assert num_hardware_flops > num_model_flops

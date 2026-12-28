@@ -2,6 +2,7 @@ import logging
 
 import torch
 
+from trainstation.accelerator import Accelerator
 from trainstation.activation_checkpointing import get_num_recomputed_flops
 from trainstation.arguments import TrainingArgs
 from trainstation.config_utils import BuildableArgs
@@ -20,6 +21,7 @@ from trainstation.constants import (
 )
 from trainstation.containers import ModelContainer
 from trainstation.logging_utils import ExperimentsTracker, MetricsTrackingDict, get_color, log_metrics, log_rank_0
+from trainstation.optimization import OptimizerContainer
 from trainstation.parallel import ProcessGroupManager
 from trainstation.utils import get_gradient_norm
 
@@ -58,17 +60,21 @@ def clip_grad_norm_(model_container: ModelContainer, max_norm: float | None) -> 
     return total_norm
 
 
-def get_num_flops_per_step(args: TrainingArgs, model_config: BuildableArgs) -> tuple[float, float]:
+def get_num_flops_per_step(
+    args: TrainingArgs, model_config: BuildableArgs, optimizer_container: OptimizerContainer
+) -> tuple[int, int, int]:
     """model FLOPs (MFU) and hardware FLOPs (HFU) of a training step on the global batch: the model FLOPs count the
     backward as twice the forward, the hardware FLOPs are the computed ones, the backward's (flash attention's is
-    5 / 2 of its forward) and the forward recomputed by activation checkpointing
+    5 / 2 of its forward), the forward recomputed by activation checkpointing and the optimizers' (Muon's Newton-Schulz
+    iterations)
 
     Args:
         args (TrainingArgs): training args
         model_config (BuildableArgs): config of the model
+        optimizer_container (OptimizerContainer): container of the optimizers of this rank's pipeline stages
 
     Returns:
-        tuple[float, float]: model FLOPs and hardware FLOPs
+        tuple[int, int, int]: model FLOPs, hardware FLOPs (the optimizers' included) and the optimizers' FLOPs
     """
 
     sequence_length = args.dataset.sequence_length
@@ -94,8 +100,24 @@ def get_num_flops_per_step(args: TrainingArgs, model_config: BuildableArgs) -> t
             log_rank_0(logging.INFO, f"recomputed FLOPs per sequence = {num_recomputed_flops:,.0f}")
             num_hardware_flops += num_recomputed_flops
 
+    # once a step over every rank, the optimizers of a pipeline rank only have the parameters of its stages
+    num_optimizer_flops = optimizer_container.get_num_flops()
+    if ProcessGroupManager.get_pipeline_parallel_world_size() > 1:
+        num_optimizer_flops = torch.tensor(
+            num_optimizer_flops, dtype=torch.int64, device=Accelerator.get_current_device()
+        )
+        torch.distributed.all_reduce(num_optimizer_flops, group=ProcessGroupManager.get_pipeline_parallel_group())
+        num_optimizer_flops = num_optimizer_flops.item()
+
+    log_rank_0(logging.INFO, f"optimizer FLOPs per step = {num_optimizer_flops:,.0f}")
+
+    # FLOPs are counts, the FLOPs of the modules can be fractional (flash attention's backward is 5 / 2 of its forward)
     global_batch_size = args.training_parameters.global_batch_size
-    return 3 * num_forward_flops * global_batch_size, num_hardware_flops * global_batch_size
+    return (
+        round(3 * num_forward_flops * global_batch_size),
+        round(num_hardware_flops * global_batch_size) + num_optimizer_flops,
+        num_optimizer_flops,
+    )
 
 
 def track_metrics(

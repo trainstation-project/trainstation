@@ -416,6 +416,35 @@ def test_coefficient_type_picks_its_newton_schulz_iterations(mesh: DeviceMesh, c
     assert optimizer._ns_steps_and_coefficients == NS_COEFFICIENTS[coefficient_type]
 
 
+# a 16 x 8 matrix: every quintic iteration is 2 * (2 * 8^2 * 16 + 8^3) FLOPs, a cubic one 2 * (2 * 8^2 * 16)
+_MATRIX_FLOPS = 2 * (2 * 8**2 * 16 + 8**3)
+_CUBIC_MATRIX_FLOPS = 2 * (2 * 8**2 * 16)
+# a head of 4 x 8
+_HEAD_FLOPS = 2 * (2 * 4**2 * 8 + 4**3)
+
+
+@pytest.mark.parametrize(
+    "shapes,config,num_flops",
+    [
+        ([(16, 8)], {"coefficient_type": "simple"}, 5 * _MATRIX_FLOPS),
+        # the short and the long side, not the rows and the columns
+        ([(8, 16)], {"coefficient_type": "simple"}, 5 * _MATRIX_FLOPS),
+        ([(16, 8), (8, 16)], {"coefficient_type": "deepseekv4"}, 2 * 10 * _MATRIX_FLOPS),
+        # every head
+        ([(12, 8)], {"coefficient_type": "simple", "head_dim": 4}, 3 * 5 * _HEAD_FLOPS),
+        # every matrix of the batch
+        ([(3, 16, 8)], {"coefficient_type": "simple", "batched_tensors": True}, 3 * 5 * _MATRIX_FLOPS),
+        # c = 0 skips the A^2 matmul
+        ([(16, 8)], {"coefficient_type": "cubic5"}, 5 * _CUBIC_MATRIX_FLOPS),
+    ],
+)
+def test_the_flops_of_the_newton_schulz_iterations(
+    mesh: DeviceMesh, shapes: list[tuple[int, ...]], config: dict, num_flops: int
+) -> None:
+    optimizer = _muon(_parameters(mesh, *[torch.randn(shape) for shape in shapes]), **config)
+    assert optimizer.get_num_flops() == num_flops
+
+
 def test_ns_steps_and_coefficients_are_its_newton_schulz_iterations(mesh: DeviceMesh) -> None:
     optimizer = _muon(_parameters(mesh, torch.randn(16, 8)), ns_steps_and_coefficients=[(4, (3, -4, 2))])
     assert optimizer._ns_steps_and_coefficients == [(4, (3, -4, 2))]

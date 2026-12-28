@@ -132,6 +132,21 @@ def _orthogonalize(
     return X.transpose(-2, -1) if is_tall else X
 
 
+def _get_num_newton_schulz_flops(
+    matrix_shape: tuple[int, int], steps_and_coefficients: list[tuple[int, tuple[float, float, float]]]
+) -> int:
+    """FLOPs (2 per multiply-add) of the Newton-Schulz iterations of a matrix: every iteration has two s^2 * l matmuls
+    (A = XX^T and BX) and one s^3 matmul (A^2, skipped when c = 0), s and l are the short and the long side"""
+
+    short_side, long_side = sorted(matrix_shape)
+
+    num_flops = 0
+    for ns_steps, (_, _, c) in steps_and_coefficients:
+        num_flops += ns_steps * 2 * (2 * short_side**2 * long_side + (0 if c == 0 else short_side**3))
+
+    return num_flops
+
+
 def _are_valid_ns_steps_and_coefficients(steps_and_coefficients: Any) -> bool:
     """a non-empty list of (number of steps in [1, 100), 3 coefficients)"""
 
@@ -304,12 +319,27 @@ class Muon(DistComputeHeavyOptimizer, Buildable):
         )
 
     def _estimate_compute_cost(self, compute_layout: _ParameterComputeLayout) -> int:
-        """FLOPs of the orthogonalization of a matrix (balances the owner ranks): every Newton-Schulz iteration has two
-        s^2 * l matmuls and one s^3 matmul (s and l are the short and the long side)"""
+        """FLOPs of the orthogonalization of a matrix (balances the owner ranks)"""
+        return _get_num_newton_schulz_flops(compute_layout.global_compute_shape, self._ns_steps_and_coefficients)
 
-        short_side, long_side = sorted(compute_layout.global_compute_shape)
-        num_steps = sum(ns_steps for ns_steps, _ in self._ns_steps_and_coefficients)
-        return num_steps * short_side**2 * (2 * long_side + short_side)
+    def get_num_flops(self) -> int:
+        """FLOPs of the Newton-Schulz iterations of a step over every rank (every matrix, head or matrix of a batch is
+        orthogonalized by a single rank), the elementwise updates aren't counted"""
+
+        head_dim = self.config.head_dim
+
+        num_flops = 0
+        for param in self.params:
+            if self.config.batched_tensors:
+                num_matrices, matrix_shape = param.size(0), param.shape[1:]
+            elif head_dim is not None:
+                num_matrices, matrix_shape = param.size(0) // head_dim, (head_dim, param.size(1))
+            else:
+                num_matrices, matrix_shape = 1, param.shape
+
+            num_flops += num_matrices * _get_num_newton_schulz_flops(matrix_shape, self._ns_steps_and_coefficients)
+
+        return num_flops
 
     def _validate_state(self, compute_layout: _ParameterComputeLayout) -> None:
         """the momentum has the layout of the parameter (like the gradient)"""
