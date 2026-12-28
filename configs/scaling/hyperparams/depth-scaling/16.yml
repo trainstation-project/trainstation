@@ -520,7 +520,7 @@ logging_args:
     entity: trainstation-team
     project: scaling
     tags:
-      - token-scaling
+      - depth-scaling
 
 training_parameters:
   num_training_steps: 15000
