@@ -407,7 +407,7 @@ model_args:
               scale_by:
                 - fan_in
           output_projection:
-            # 8 query heads * 128
+            # 32 query heads * 128
             in_features: 4096
             out_features: *hidden_size
             bias: *add_bias
@@ -416,7 +416,7 @@ model_args:
               std: 1
               scale_by:
                 - fan_in
-          num_attention_heads: 8
+          num_attention_heads: 32
           num_key_value_heads: 8
           q_norm: true
           k_norm: true
