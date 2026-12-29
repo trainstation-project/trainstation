@@ -116,7 +116,7 @@ def _collect_runs(entity: str, project: str, tag: str | None) -> list[dict]:
 def _write_csv(points: list[dict], path: str) -> None:
     columns = ["run_id", "run_name", "layers", "optimizer_lr", "final_val_loss", "state", "url"]
     with open(path, "w", newline="") as csv_file:
-        writer = csv.DictWriter(csv_file, fieldnames=columns)
+        writer = csv.DictWriter(csv_file, fieldnames=columns, lineterminator="\n")
         writer.writeheader()
         writer.writerows(sorted(points, key=lambda point: (point["layers"], point["optimizer_lr"])))
 

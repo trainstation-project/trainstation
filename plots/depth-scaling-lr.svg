@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="720" viewBox="0 0 1500 720">
+<rect width="100%" height="100%" fill="white"/>
+<text x="605.0" y="28" text-anchor="middle" font-family="sans-serif" font-size="20">Finished-run validation loss vs optimizer LR</text>
+<line x1="100" y1="620.0" x2="1110" y2="620.0" stroke="#dddddd"/>
+<text x="88" y="625.0" text-anchor="end" font-family="sans-serif" font-size="13">2.6344</text>
+<line x1="100" y1="506.0" x2="1110" y2="506.0" stroke="#dddddd"/>
+<text x="88" y="511.0" text-anchor="end" font-family="sans-serif" font-size="13">2.7149</text>
+<line x1="100" y1="392.0" x2="1110" y2="392.0" stroke="#dddddd"/>
+<text x="88" y="397.0" text-anchor="end" font-family="sans-serif" font-size="13">2.7954</text>
+<line x1="100" y1="278.0" x2="1110" y2="278.0" stroke="#dddddd"/>
+<text x="88" y="283.0" text-anchor="end" font-family="sans-serif" font-size="13">2.8759</text>
+<line x1="100" y1="164.0" x2="1110" y2="164.0" stroke="#dddddd"/>
+<text x="88" y="169.0" text-anchor="end" font-family="sans-serif" font-size="13">2.9565</text>
+<line x1="100" y1="50.0" x2="1110" y2="50.0" stroke="#dddddd"/>
+<text x="88" y="55.0" text-anchor="end" font-family="sans-serif" font-size="13">3.0370</text>
+<line x1="100.0" y1="50" x2="100.0" y2="620" stroke="#eeeeee"/>
+<text x="100.0" y="644" text-anchor="middle" font-family="sans-serif" font-size="12">0.002</text>
+<line x1="269.0" y1="50" x2="269.0" y2="620" stroke="#eeeeee"/>
+<text x="269.0" y="644" text-anchor="middle" font-family="sans-serif" font-size="12">0.00294</text>
+<line x1="436.8" y1="50" x2="436.8" y2="620" stroke="#eeeeee"/>
+<text x="436.8" y="644" text-anchor="middle" font-family="sans-serif" font-size="12">0.00431</text>
+<line x1="604.7" y1="50" x2="604.7" y2="620" stroke="#eeeeee"/>
+<text x="604.7" y="644" text-anchor="middle" font-family="sans-serif" font-size="12">0.00632</text>
+<line x1="773.2" y1="50" x2="773.2" y2="620" stroke="#eeeeee"/>
+<text x="773.2" y="644" text-anchor="middle" font-family="sans-serif" font-size="12">0.00928</text>
+<line x1="940.8" y1="50" x2="940.8" y2="620" stroke="#eeeeee"/>
+<text x="940.8" y="644" text-anchor="middle" font-family="sans-serif" font-size="12">0.0136</text>
+<line x1="1110.0" y1="50" x2="1110.0" y2="620" stroke="#eeeeee"/>
+<text x="1110.0" y="644" text-anchor="middle" font-family="sans-serif" font-size="12">0.02</text>
+<line x1="100" y1="620" x2="1110" y2="620" stroke="#333333"/>
+<line x1="100" y1="50" x2="100" y2="620" stroke="#333333"/>
+<text x="605.0" y="692" text-anchor="middle" font-family="sans-serif" font-size="15">Optimizer LR (log scale)</text>
+<text x="25" y="335.0" transform="rotate(-90 25 335.0)" text-anchor="middle" font-family="sans-serif" font-size="15">Final val/loss</text>
+<text x="1145" y="65" font-family="sans-serif" font-size="16" font-weight="bold">Quadratic fits</text>
+<text x="1145" y="88" font-family="sans-serif" font-size="13">x = log10(optimizer.lr)</text>
+<path d="M100.0,90.1 L110.1,94.5 L120.2,98.9 L130.3,103.2 L140.4,107.5 L150.5,111.7 L160.6,115.9 L170.7,120.0 L180.8,124.1 L190.9,128.1 L201.0,132.1 L211.1,136.0 L221.2,139.9 L231.3,143.7 L241.4,147.4 L251.5,151.2 L261.6,154.8 L271.7,158.4 L281.8,162.0 L291.9,165.5 L302.0,168.9 L312.1,172.4 L322.2,175.7 L332.3,179.0 L342.4,182.3 L352.5,185.5 L362.6,188.6 L372.7,191.7 L382.8,194.8 L392.9,197.8 L403.0,200.7 L413.1,203.6 L423.2,206.5 L433.3,209.2 L443.4,212.0 L453.5,214.7 L463.6,217.3 L473.7,219.9 L483.8,222.5 L493.9,224.9 L504.0,227.4 L514.1,229.8 L524.2,232.1 L534.3,234.4 L544.4,236.6 L554.5,238.8 L564.6,240.9 L574.7,243.0 L584.8,245.1 L594.9,247.0 L605.0,249.0 L615.1,250.8 L625.2,252.7 L635.3,254.4 L645.4,256.2 L655.5,257.8 L665.6,259.5 L675.7,261.0 L685.8,262.6 L695.9,264.0 L706.0,265.4 L716.1,266.8 L726.2,268.1 L736.3,269.4 L746.4,270.6 L756.5,271.8 L766.6,272.9 L776.7,273.9 L786.8,275.0 L796.9,275.9 L807.0,276.8 L817.1,277.7 L827.2,278.5 L837.3,279.2 L847.4,280.0 L857.5,280.6 L867.6,281.2 L877.7,281.8 L887.8,282.3 L897.9,282.7 L908.0,283.1 L918.1,283.5 L928.2,283.8 L938.3,284.0 L948.4,284.2 L958.5,284.3 L968.6,284.4 L978.7,284.5 L988.8,284.5 L998.9,284.4 L1009.0,284.3 L1019.1,284.1 L1029.2,283.9 L1039.3,283.7 L1049.4,283.4 L1059.5,283.0 L1069.6,282.6 L1079.7,282.1 L1089.8,281.6 L1099.9,281.0 L1110.0,280.4" fill="none" stroke="#3366cc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><title>16-layer quadratic fit</title></path>
+<path d="M100.0,182.9 L110.1,187.7 L120.2,192.5 L130.3,197.2 L140.4,201.8 L150.5,206.4 L160.6,210.9 L170.7,215.4 L180.8,219.8 L190.9,224.2 L201.0,228.5 L211.1,232.7 L221.2,236.9 L231.3,241.0 L241.4,245.1 L251.5,249.1 L261.6,253.1 L271.7,257.0 L281.8,260.8 L291.9,264.6 L302.0,268.4 L312.1,272.0 L322.2,275.6 L332.3,279.2 L342.4,282.7 L352.5,286.1 L362.6,289.5 L372.7,292.9 L382.8,296.1 L392.9,299.4 L403.0,302.5 L413.1,305.6 L423.2,308.7 L433.3,311.6 L443.4,314.6 L453.5,317.4 L463.6,320.3 L473.7,323.0 L483.8,325.7 L493.9,328.4 L504.0,331.0 L514.1,333.5 L524.2,336.0 L534.3,338.4 L544.4,340.7 L554.5,343.0 L564.6,345.3 L574.7,347.5 L584.8,349.6 L594.9,351.7 L605.0,353.7 L615.1,355.6 L625.2,357.5 L635.3,359.4 L645.4,361.2 L655.5,362.9 L665.6,364.6 L675.7,366.2 L685.8,367.7 L695.9,369.2 L706.0,370.7 L716.1,372.1 L726.2,373.4 L736.3,374.7 L746.4,375.9 L756.5,377.1 L766.6,378.2 L776.7,379.2 L786.8,380.2 L796.9,381.1 L807.0,382.0 L817.1,382.8 L827.2,383.6 L837.3,384.3 L847.4,384.9 L857.5,385.5 L867.6,386.0 L877.7,386.5 L887.8,386.9 L897.9,387.3 L908.0,387.6 L918.1,387.8 L928.2,388.0 L938.3,388.1 L948.4,388.2 L958.5,388.2 L968.6,388.2 L978.7,388.1 L988.8,387.9 L998.9,387.7 L1009.0,387.4 L1019.1,387.1 L1029.2,386.7 L1039.3,386.3 L1049.4,385.8 L1059.5,385.2 L1069.6,384.6 L1079.7,384.0 L1089.8,383.2 L1099.9,382.4 L1110.0,381.6" fill="none" stroke="#dc3912" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><title>24-layer quadratic fit</title></path>
+<path d="M100.0,241.6 L110.1,246.6 L120.2,251.6 L130.3,256.4 L140.4,261.2 L150.5,266.0 L160.6,270.7 L170.7,275.3 L180.8,279.9 L190.9,284.4 L201.0,288.8 L211.1,293.2 L221.2,297.5 L231.3,301.8 L241.4,306.0 L251.5,310.1 L261.6,314.2 L271.7,318.2 L281.8,322.2 L291.9,326.1 L302.0,329.9 L312.1,333.7 L322.2,337.4 L332.3,341.1 L342.4,344.7 L352.5,348.2 L362.6,351.7 L372.7,355.1 L382.8,358.5 L392.9,361.8 L403.0,365.0 L413.1,368.2 L423.2,371.3 L433.3,374.4 L443.4,377.4 L453.5,380.3 L463.6,383.2 L473.7,386.0 L483.8,388.7 L493.9,391.4 L504.0,394.0 L514.1,396.6 L524.2,399.1 L534.3,401.6 L544.4,403.9 L554.5,406.3 L564.6,408.5 L574.7,410.7 L584.8,412.9 L594.9,415.0 L605.0,417.0 L615.1,419.0 L625.2,420.9 L635.3,422.7 L645.4,424.5 L655.5,426.2 L665.6,427.9 L675.7,429.5 L685.8,431.0 L695.9,432.5 L706.0,433.9 L716.1,435.3 L726.2,436.6 L736.3,437.8 L746.4,439.0 L756.5,440.1 L766.6,441.2 L776.7,442.2 L786.8,443.1 L796.9,444.0 L807.0,444.8 L817.1,445.5 L827.2,446.2 L837.3,446.9 L847.4,447.4 L857.5,447.9 L867.6,448.4 L877.7,448.8 L887.8,449.1 L897.9,449.4 L908.0,449.6 L918.1,449.7 L928.2,449.8 L938.3,449.9 L948.4,449.8 L958.5,449.7 L968.6,449.6 L978.7,449.4 L988.8,449.1 L998.9,448.7 L1009.0,448.3 L1019.1,447.9 L1029.2,447.4 L1039.3,446.8 L1049.4,446.2 L1059.5,445.5 L1069.6,444.7 L1079.7,443.9 L1089.8,443.0 L1099.9,442.1 L1110.0,441.1" fill="none" stroke="#109618" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><title>32-layer quadratic fit</title></path>
+<path d="M100.0,290.0 L110.1,294.9 L120.2,299.7 L130.3,304.5 L140.4,309.2 L150.5,313.8 L160.6,318.5 L170.7,323.0 L180.8,327.5 L190.9,331.9 L201.0,336.3 L211.1,340.6 L221.2,344.8 L231.3,349.0 L241.4,353.1 L251.5,357.2 L261.6,361.2 L271.7,365.2 L281.8,369.1 L291.9,372.9 L302.0,376.7 L312.1,380.4 L322.2,384.0 L332.3,387.6 L342.4,391.2 L352.5,394.6 L362.6,398.1 L372.7,401.4 L382.8,404.7 L392.9,408.0 L403.0,411.1 L413.1,414.3 L423.2,417.3 L433.3,420.3 L443.4,423.3 L453.5,426.2 L463.6,429.0 L473.7,431.8 L483.8,434.5 L493.9,437.1 L504.0,439.7 L514.1,442.2 L524.2,444.7 L534.3,447.1 L544.4,449.5 L554.5,451.8 L564.6,454.0 L574.7,456.2 L584.8,458.3 L594.9,460.3 L605.0,462.3 L615.1,464.3 L625.2,466.2 L635.3,468.0 L645.4,469.7 L655.5,471.4 L665.6,473.1 L675.7,474.7 L685.8,476.2 L695.9,477.7 L706.0,479.1 L716.1,480.4 L726.2,481.7 L736.3,482.9 L746.4,484.1 L756.5,485.2 L766.6,486.3 L776.7,487.3 L786.8,488.2 L796.9,489.1 L807.0,489.9 L817.1,490.6 L827.2,491.3 L837.3,492.0 L847.4,492.5 L857.5,493.1 L867.6,493.5 L877.7,493.9 L887.8,494.3 L897.9,494.5 L908.0,494.8 L918.1,494.9 L928.2,495.0 L938.3,495.1 L948.4,495.1 L958.5,495.0 L968.6,494.9 L978.7,494.7 L988.8,494.4 L998.9,494.1 L1009.0,493.7 L1019.1,493.3 L1029.2,492.8 L1039.3,492.3 L1049.4,491.7 L1059.5,491.0 L1069.6,490.3 L1079.7,489.5 L1089.8,488.7 L1099.9,487.8 L1110.0,486.8" fill="none" stroke="#990099" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><title>40-layer quadratic fit</title></path>
+<path d="M100.0,364.1 L110.1,369.3 L120.2,374.5 L130.3,379.6 L140.4,384.6 L150.5,389.5 L160.6,394.4 L170.7,399.3 L180.8,404.0 L190.9,408.7 L201.0,413.4 L211.1,417.9 L221.2,422.4 L231.3,426.9 L241.4,431.3 L251.5,435.6 L261.6,439.9 L271.7,444.1 L281.8,448.2 L291.9,452.2 L302.0,456.3 L312.1,460.2 L322.2,464.1 L332.3,467.9 L342.4,471.6 L352.5,475.3 L362.6,478.9 L372.7,482.5 L382.8,486.0 L392.9,489.4 L403.0,492.8 L413.1,496.1 L423.2,499.4 L433.3,502.5 L443.4,505.7 L453.5,508.7 L463.6,511.7 L473.7,514.6 L483.8,517.5 L493.9,520.3 L504.0,523.0 L514.1,525.7 L524.2,528.3 L534.3,530.8 L544.4,533.3 L554.5,535.7 L564.6,538.1 L574.7,540.4 L584.8,542.6 L594.9,544.8 L605.0,546.9 L615.1,548.9 L625.2,550.9 L635.3,552.8 L645.4,554.7 L655.5,556.4 L665.6,558.2 L675.7,559.8 L685.8,561.4 L695.9,563.0 L706.0,564.4 L716.1,565.8 L726.2,567.2 L736.3,568.4 L746.4,569.7 L756.5,570.8 L766.6,571.9 L776.7,572.9 L786.8,573.9 L796.9,574.8 L807.0,575.6 L817.1,576.4 L827.2,577.1 L837.3,577.7 L847.4,578.3 L857.5,578.8 L867.6,579.3 L877.7,579.7 L887.8,580.0 L897.9,580.3 L908.0,580.5 L918.1,580.6 L928.2,580.7 L938.3,580.7 L948.4,580.6 L958.5,580.5 L968.6,580.3 L978.7,580.1 L988.8,579.8 L998.9,579.4 L1009.0,579.0 L1019.1,578.5 L1029.2,577.9 L1039.3,577.3 L1049.4,576.6 L1059.5,575.9 L1069.6,575.0 L1079.7,574.2 L1089.8,573.2 L1099.9,572.2 L1110.0,571.2" fill="none" stroke="#ff9900" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><title>64-layer quadratic fit</title></path>
+<path d="M982.1,284.5 L956.2,388.2 L937.8,449.9 L941.0,495.1 L934.8,580.7" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="5 4"/>
+<circle cx="982.1" cy="284.5" r="7" fill="#3366cc" stroke="#222222" stroke-width="1.5"><title>16 layers fitted minimum: LR=0.0149421, loss=2.871371</title></circle>
+<circle cx="956.2" cy="388.2" r="7" fill="#dc3912" stroke="#222222" stroke-width="1.5"><title>24 layers fitted minimum: LR=0.0140844, loss=2.798114</title></circle>
+<circle cx="937.8" cy="449.9" r="7" fill="#109618" stroke="#222222" stroke-width="1.5"><title>32 layers fitted minimum: LR=0.0135057, loss=2.754595</title></circle>
+<circle cx="941.0" cy="495.1" r="7" fill="#990099" stroke="#222222" stroke-width="1.5"><title>40 layers fitted minimum: LR=0.013605, loss=2.722655</title></circle>
+<circle cx="934.8" cy="580.7" r="7" fill="#ff9900" stroke="#222222" stroke-width="1.5"><title>64 layers fitted minimum: LR=0.0134148, loss=2.662202</title></circle>
+<circle cx="1145" cy="137" r="5" fill="#3366cc"/>
+<text x="1157" y="142" font-family="sans-serif" font-size="14" font-weight="bold">16 layers</text>
+<text x="1145" y="167" font-family="sans-serif" font-size="13">L(x) = 0.1799x² +0.6570x +3.4710</text>
+<text x="1145" y="188" font-family="sans-serif" font-size="12">minimum LR ≈ <tspan font-weight="bold">0.01494</tspan>, loss ≈ 2.8714</text>
+<circle cx="1145" cy="225" r="5" fill="#dc3912"/>
+<text x="1157" y="230" font-family="sans-serif" font-size="14" font-weight="bold">24 layers</text>
+<text x="1145" y="255" font-family="sans-serif" font-size="13">L(x) = 0.2018x² +0.7470x +3.4896</text>
+<text x="1145" y="276" font-family="sans-serif" font-size="12">minimum LR ≈ <tspan font-weight="bold">0.01408</tspan>, loss ≈ 2.7981</text>
+<circle cx="1145" cy="313" r="5" fill="#109618"/>
+<text x="1157" y="318" font-family="sans-serif" font-size="14" font-weight="bold">32 layers</text>
+<text x="1145" y="343" font-family="sans-serif" font-size="13">L(x) = 0.2137x² +0.7990x +3.5014</text>
+<text x="1145" y="364" font-family="sans-serif" font-size="12">minimum LR ≈ <tspan font-weight="bold">0.01351</tspan>, loss ≈ 2.7546</text>
+<circle cx="1145" cy="401" r="5" fill="#990099"/>
+<text x="1157" y="406" font-family="sans-serif" font-size="14" font-weight="bold">40 layers</text>
+<text x="1145" y="431" font-family="sans-serif" font-size="13">L(x) = 0.2089x² +0.7798x +3.4503</text>
+<text x="1145" y="452" font-family="sans-serif" font-size="12">minimum LR ≈ <tspan font-weight="bold">0.01361</tspan>, loss ≈ 2.7227</text>
+<circle cx="1145" cy="489" r="5" fill="#ff9900"/>
+<text x="1157" y="494" font-family="sans-serif" font-size="14" font-weight="bold">64 layers</text>
+<text x="1145" y="519" font-family="sans-serif" font-size="13">L(x) = 0.2238x² +0.8383x +3.4470</text>
+<text x="1145" y="540" font-family="sans-serif" font-size="12">minimum LR ≈ <tspan font-weight="bold">0.01341</tspan>, loss ≈ 2.6622</text>
+<text x="1145" y="579" font-family="sans-serif" font-size="14" font-weight="bold">Optimal LR vs layers</text>
+<text x="1145" y="596" font-family="sans-serif" font-size="11">LR_min = 0.01341   LR_max = 0.01494</text>
+<line x1="1161" y1="692" x2="1475" y2="692" stroke="#555555"/>
+<line x1="1161" y1="604" x2="1161" y2="692" stroke="#555555"/>
+<line x1="1161" y1="673.9" x2="1475" y2="673.9" stroke="#3366cc" stroke-width="1.5" stroke-dasharray="4 3"><title>LR_min across all layer minima</title></line>
+<line x1="1161" y1="622.1" x2="1475" y2="622.1" stroke="#dc3912" stroke-width="1.5" stroke-dasharray="4 3"><title>LR_max across all layer minima</title></line>
+<circle cx="1161.0" cy="622.1" r="4" fill="#3366cc"/>
+<text x="1161.0" y="705" text-anchor="middle" font-family="sans-serif" font-size="10">16</text>
+<circle cx="1213.3" cy="651.2" r="4" fill="#dc3912"/>
+<text x="1213.3" y="705" text-anchor="middle" font-family="sans-serif" font-size="10">24</text>
+<circle cx="1265.7" cy="670.8" r="4" fill="#109618"/>
+<text x="1265.7" y="705" text-anchor="middle" font-family="sans-serif" font-size="10">32</text>
+<circle cx="1318.0" cy="667.4" r="4" fill="#990099"/>
+<text x="1318.0" y="705" text-anchor="middle" font-family="sans-serif" font-size="10">40</text>
+<circle cx="1475.0" cy="673.9" r="4" fill="#ff9900"/>
+<text x="1475.0" y="705" text-anchor="middle" font-family="sans-serif" font-size="10">64</text>
+<circle cx="100.0" cy="89.3" r="5" fill="#3366cc" fill-opacity="0.82"><title>mild-sweep-1 | 16 layers | lr=0.002 | val/loss=3.009194</title></circle>
+<circle cx="269.0" cy="158.1" r="5" fill="#3366cc" fill-opacity="0.82"><title>likely-sweep-2 | 16 layers | lr=0.00294 | val/loss=2.960640</title></circle>
+<circle cx="436.8" cy="210.1" r="5" fill="#3366cc" fill-opacity="0.82"><title>usual-sweep-3 | 16 layers | lr=0.00431 | val/loss=2.923867</title></circle>
+<circle cx="604.7" cy="252.1" r="5" fill="#3366cc" fill-opacity="0.82"><title>glad-sweep-4 | 16 layers | lr=0.00632 | val/loss=2.894272</title></circle>
+<circle cx="773.2" cy="270.6" r="5" fill="#3366cc" fill-opacity="0.82"><title>leafy-sweep-5 | 16 layers | lr=0.00928 | val/loss=2.881206</title></circle>
+<circle cx="940.8" cy="282.7" r="5" fill="#3366cc" fill-opacity="0.82"><title>jumping-sweep-6 | 16 layers | lr=0.0136 | val/loss=2.872623</title></circle>
+<circle cx="1110.0" cy="281.9" r="5" fill="#3366cc" fill-opacity="0.82"><title>logical-sweep-7 | 16 layers | lr=0.02 | val/loss=2.873211</title></circle>
+<circle cx="100.0" cy="181.9" r="5" fill="#dc3912" fill-opacity="0.82"><title>deft-sweep-1 | 24 layers | lr=0.002 | val/loss=2.943805</title></circle>
+<circle cx="269.0" cy="256.6" r="5" fill="#dc3912" fill-opacity="0.82"><title>proud-sweep-2 | 24 layers | lr=0.00294 | val/loss=2.891046</title></circle>
+<circle cx="436.8" cy="314.4" r="5" fill="#dc3912" fill-opacity="0.82"><title>treasured-sweep-3 | 24 layers | lr=0.00431 | val/loss=2.850239</title></circle>
+<circle cx="604.7" cy="353.4" r="5" fill="#dc3912" fill-opacity="0.82"><title>sandy-sweep-4 | 24 layers | lr=0.00632 | val/loss=2.822671</title></circle>
+<circle cx="773.2" cy="377.1" r="5" fill="#dc3912" fill-opacity="0.82"><title>breezy-sweep-5 | 24 layers | lr=0.00928 | val/loss=2.805976</title></circle>
+<circle cx="940.8" cy="387.8" r="5" fill="#dc3912" fill-opacity="0.82"><title>major-sweep-6 | 24 layers | lr=0.0136 | val/loss=2.798411</title></circle>
+<circle cx="1110.0" cy="382.5" r="5" fill="#dc3912" fill-opacity="0.82"><title>fast-sweep-7 | 24 layers | lr=0.02 | val/loss=2.802191</title></circle>
+<circle cx="100.0" cy="241.8" r="5" fill="#109618" fill-opacity="0.82"><title>copper-sweep-1 | 32 layers | lr=0.002 | val/loss=2.901489</title></circle>
+<circle cx="269.0" cy="316.7" r="5" fill="#109618" fill-opacity="0.82"><title>northern-sweep-2 | 32 layers | lr=0.00294 | val/loss=2.848598</title></circle>
+<circle cx="436.8" cy="374.7" r="5" fill="#109618" fill-opacity="0.82"><title>curious-sweep-3 | 32 layers | lr=0.00431 | val/loss=2.807699</title></circle>
+<circle cx="604.7" cy="419.2" r="5" fill="#109618" fill-opacity="0.82"><title>misty-sweep-4 | 32 layers | lr=0.00632 | val/loss=2.776245</title></circle>
+<circle cx="773.2" cy="441.1" r="5" fill="#109618" fill-opacity="0.82"><title>dashing-sweep-5 | 32 layers | lr=0.00928 | val/loss=2.760786</title></circle>
+<circle cx="940.8" cy="448.6" r="5" fill="#109618" fill-opacity="0.82"><title>icy-sweep-6 | 32 layers | lr=0.0136 | val/loss=2.755484</title></circle>
+<circle cx="1110.0" cy="441.8" r="5" fill="#109618" fill-opacity="0.82"><title>wild-sweep-6 | 32 layers | lr=0.02 | val/loss=2.760294</title></circle>
+<circle cx="100.0" cy="289.3" r="5" fill="#990099" fill-opacity="0.82"><title>summer-sweep-1 | 40 layers | lr=0.002 | val/loss=2.867942</title></circle>
+<circle cx="269.0" cy="364.5" r="5" fill="#990099" fill-opacity="0.82"><title>kind-sweep-2 | 40 layers | lr=0.00294 | val/loss=2.814862</title></circle>
+<circle cx="436.8" cy="421.2" r="5" fill="#990099" fill-opacity="0.82"><title>super-sweep-3 | 40 layers | lr=0.00431 | val/loss=2.774839</title></circle>
+<circle cx="604.7" cy="464.9" r="5" fill="#990099" fill-opacity="0.82"><title>solar-sweep-4 | 40 layers | lr=0.00632 | val/loss=2.743986</title></circle>
+<circle cx="773.2" cy="485.3" r="5" fill="#990099" fill-opacity="0.82"><title>frosty-sweep-5 | 40 layers | lr=0.00928 | val/loss=2.729540</title></circle>
+<circle cx="940.8" cy="492.8" r="5" fill="#990099" fill-opacity="0.82"><title>dutiful-sweep-6 | 40 layers | lr=0.0136 | val/loss=2.724256</title></circle>
+<circle cx="1110.0" cy="488.4" r="5" fill="#990099" fill-opacity="0.82"><title>hardy-sweep-7 | 40 layers | lr=0.02 | val/loss=2.727351</title></circle>
+<circle cx="100.0" cy="363.1" r="5" fill="#ff9900" fill-opacity="0.82"><title>eager-sweep-1 | 64 layers | lr=0.002 | val/loss=2.815858</title></circle>
+<circle cx="269.0" cy="444.3" r="5" fill="#ff9900" fill-opacity="0.82"><title>wandering-sweep-2 | 64 layers | lr=0.00294 | val/loss=2.758547</title></circle>
+<circle cx="436.8" cy="504.1" r="5" fill="#ff9900" fill-opacity="0.82"><title>warm-sweep-3 | 64 layers | lr=0.00431 | val/loss=2.716304</title></circle>
+<circle cx="604.7" cy="546.5" r="5" fill="#ff9900" fill-opacity="0.82"><title>splendid-sweep-4 | 64 layers | lr=0.00632 | val/loss=2.686341</title></circle>
+<circle cx="773.2" cy="573.0" r="5" fill="#ff9900" fill-opacity="0.82"><title>worldly-sweep-5 | 64 layers | lr=0.00928 | val/loss=2.667638</title></circle>
+<circle cx="940.8" cy="578.5" r="5" fill="#ff9900" fill-opacity="0.82"><title>astral-sweep-6 | 64 layers | lr=0.0136 | val/loss=2.663737</title></circle>
+<circle cx="1110.0" cy="572.5" r="5" fill="#ff9900" fill-opacity="0.82"><title>super-sweep-7 | 64 layers | lr=0.02 | val/loss=2.668015</title></circle>
+<circle cx="100" cy="666" r="5" fill="#3366cc"/>
+<text x="111" y="671" font-family="sans-serif" font-size="13">16 layers</text>
+<circle cx="195" cy="666" r="5" fill="#dc3912"/>
+<text x="206" y="671" font-family="sans-serif" font-size="13">24 layers</text>
+<circle cx="290" cy="666" r="5" fill="#109618"/>
+<text x="301" y="671" font-family="sans-serif" font-size="13">32 layers</text>
+<circle cx="385" cy="666" r="5" fill="#990099"/>
+<text x="396" y="671" font-family="sans-serif" font-size="13">40 layers</text>
+<circle cx="480" cy="666" r="5" fill="#ff9900"/>
+<text x="491" y="671" font-family="sans-serif" font-size="13">64 layers</text>
+</svg>
