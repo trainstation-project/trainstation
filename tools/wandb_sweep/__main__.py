@@ -187,6 +187,34 @@ def _get_grid_trials(parameters: dict) -> list[dict]:
     return [dict(zip(names, values)) for values in itertools.product(*choices)]
 
 
+def _wandb_safe_parameter_name(name: str) -> str:
+    """Escape characters W&B disallows in parameter names while keeping the name reversible."""
+    return name.replace("*", "_STAR_")
+
+
+def _local_parameter_name(name: str) -> str:
+    """Restore the parameter name escaped before it was sent to W&B."""
+    return name.replace("_STAR_", "*")
+
+
+def _wandb_safe_sweep_config(sweep_config: dict) -> dict:
+    """Copy a sweep config, escaping wildcard parameter names for W&B's schema."""
+    sweep_config = yaml.safe_load(yaml.safe_dump(sweep_config))
+
+    def escape_parameters(parameters: dict) -> None:
+        for name, parameter in list(parameters.items()):
+            safe_name = _wandb_safe_parameter_name(name)
+            if safe_name != name:
+                if safe_name in parameters:
+                    raise ValueError(f"sweep parameter name collision after W&B escaping: {name} -> {safe_name}")
+                parameters[safe_name] = parameters.pop(name)
+            if isinstance(parameter, dict) and "parameters" in parameter:
+                escape_parameters(parameter["parameters"])
+
+    escape_parameters(sweep_config.get("parameters", {}))
+    return sweep_config
+
+
 def _dry_run(base_config: str, sweep_config: dict, count: int | None, output_dir: str) -> None:
     """writes the config of every trial of a grid sweep to output_dir (dry-run-<i>.yml, the trials are named
     dry-run-<i> instead of their W&B run ids), without W&B"""
@@ -556,6 +584,7 @@ def main() -> None:
         with open(args.sweep) as f:
             sweep_config = yaml.safe_load(f)
 
+        sweep_config = _wandb_safe_sweep_config(sweep_config)
         sweep_id = wandb.sweep(sweep_config, project=project, entity=entity)
         num_runs = 0
 
@@ -588,6 +617,7 @@ def main() -> None:
         print(f"trial {run_id}: {params}")
         _register_run(api_key, entity, project, sweep_id, run_id)
 
+        params = {_local_parameter_name(name): value for name, value in params.items()}
         config = _get_trial_config(base_config, run_id, params)
         config_path = os.path.join(args.output_dir, f"{run_id}.yml")
         with open(config_path, "w") as f:
