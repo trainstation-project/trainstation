@@ -151,7 +151,7 @@ def _fit_quadratic(points: list[dict]) -> tuple[float, float, tuple[float, float
     return center, scale, tuple(matrix[index][3] for index in range(3))
 
 
-def _write_svg(points: list[dict], path: str) -> None:
+def _write_svg(points: list[dict], path: str, plot_optimal_lr: bool = True) -> None:
     width, height = 1500, 720
     left, right, top, bottom = 100, 390, 50, 100
     plot_width, plot_height = width - left - right, height - top - bottom
@@ -188,13 +188,6 @@ def _write_svg(points: list[dict], path: str) -> None:
             continue
         log_lr = -b / (2 * a)
         minima.append({"layers": layer, "lr": 10**log_lr, "loss": c - b**2 / (4 * a)})
-
-    layer_mean = sum(item["layers"] for item in minima) / len(minima)
-    lr_mean = sum(item["lr"] for item in minima) / len(minima)
-    slope = sum((item["layers"] - layer_mean) * (item["lr"] - lr_mean) for item in minima) / sum(
-        (item["layers"] - layer_mean) ** 2 for item in minima
-    )
-    intercept = lr_mean - slope * layer_mean
 
     plotted_losses = [point["final_val_loss"] for point in points]
     for layer, fit in fits.items():
@@ -292,51 +285,55 @@ def _write_svg(points: list[dict], path: str) -> None:
                 f'<circle cx="{text_x}" cy="{equation_y-5}" r="5" fill="{colors[layer]}"/>',
                 f'<text x="{text_x+12}" y="{equation_y}" font-family="sans-serif" font-size="14" font-weight="bold">{layer} layers</text>',
                 f'<text x="{text_x}" y="{equation_y+25}" font-family="sans-serif" font-size="13">L(x) = {a:.4f}x² {b:+.4f}x {c:+.4f}</text>',
-                f'<text x="{text_x}" y="{equation_y+46}" font-family="sans-serif" font-size="12">minimum LR ≈ {vertex_lr:.5f}, loss ≈ {vertex_loss:.4f}</text>',
+                f'<text x="{text_x}" y="{equation_y+46}" font-family="sans-serif" font-size="12">minimum LR ≈ <tspan font-weight="bold">{vertex_lr:.5f}</tspan>, loss ≈ {vertex_loss:.4f}</text>',
             ]
         )
-        equation_y += 112
+        equation_y += 88
 
-    trend_x = width - right + 35
-    trend_top = height - 116
-    trend_left = trend_x + 16
-    trend_right = width - 25
-    trend_bottom = height - 28
-    lr_min = min(item["lr"] for item in minima)
-    lr_max = max(item["lr"] for item in minima)
-    lr_pad = max((lr_max - lr_min) * 0.35, lr_max * 0.015)
-    lr_min -= lr_pad
-    lr_max += lr_pad
-    layer_min = min(item["layers"] for item in minima)
-    layer_max = max(item["layers"] for item in minima)
+    if plot_optimal_lr:
+        trend_x = width - right + 35
+        trend_top = height - 116
+        trend_left = trend_x + 16
+        trend_right = width - 25
+        trend_bottom = height - 28
+        lr_min = min(item["lr"] for item in minima)
+        lr_max = max(item["lr"] for item in minima)
+        lr_pad = max((lr_max - lr_min) * 0.35, lr_max * 0.015)
+        lr_plot_min = lr_min - lr_pad
+        lr_plot_max = lr_max + lr_pad
+        layer_min = min(item["layers"] for item in minima)
+        layer_max = max(item["layers"] for item in minima)
 
-    def trend_x_position(layer: float) -> float:
-        return trend_left + (layer - layer_min) / (layer_max - layer_min) * (trend_right - trend_left)
+        def trend_x_position(layer: float) -> float:
+            return trend_left + (layer - layer_min) / (layer_max - layer_min) * (trend_right - trend_left)
 
-    def trend_y_position(lr: float) -> float:
-        return trend_bottom - (lr - lr_min) / (lr_max - lr_min) * (trend_bottom - trend_top)
+        def trend_y_position(lr: float) -> float:
+            return trend_bottom - (lr - lr_plot_min) / (lr_plot_max - lr_plot_min) * (trend_bottom - trend_top)
 
-    svg.append(
-        f'<text x="{trend_x}" y="{trend_top-25}" font-family="sans-serif" font-size="14" font-weight="bold">Optimal LR vs layers</text>'
-    )
-    svg.append(
-        f'<text x="{trend_x}" y="{trend_top-8}" font-family="sans-serif" font-size="11">LR* = {slope:+.3g} × layers {intercept:+.5f}</text>'
-    )
-    svg.append(
-        f'<line x1="{trend_left}" y1="{trend_bottom}" x2="{trend_right}" y2="{trend_bottom}" stroke="#555555"/>'
-    )
-    svg.append(f'<line x1="{trend_left}" y1="{trend_top}" x2="{trend_left}" y2="{trend_bottom}" stroke="#555555"/>')
-    svg.append(
-        f'<line x1="{trend_x_position(layer_min):.1f}" y1="{trend_y_position(slope*layer_min + intercept):.1f}" '
-        f'x2="{trend_x_position(layer_max):.1f}" y2="{trend_y_position(slope*layer_max + intercept):.1f}" '
-        f'stroke="#222222" stroke-width="1.5"/>'
-    )
-    for item in minima:
-        x, y = trend_x_position(item["layers"]), trend_y_position(item["lr"])
-        svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{colors[item["layers"]]}"/>')
         svg.append(
-            f'<text x="{x:.1f}" y="{trend_bottom+13}" text-anchor="middle" font-family="sans-serif" font-size="10">{item["layers"]}</text>'
+            f'<text x="{trend_x}" y="{trend_top-25}" font-family="sans-serif" font-size="14" font-weight="bold">Optimal LR vs layers</text>'
         )
+        svg.append(
+            f'<text x="{trend_x}" y="{trend_top-8}" font-family="sans-serif" font-size="11">LR_min = {lr_min:.5f}   LR_max = {lr_max:.5f}</text>'
+        )
+        svg.append(
+            f'<line x1="{trend_left}" y1="{trend_bottom}" x2="{trend_right}" y2="{trend_bottom}" stroke="#555555"/>'
+        )
+        svg.append(
+            f'<line x1="{trend_left}" y1="{trend_top}" x2="{trend_left}" y2="{trend_bottom}" stroke="#555555"/>'
+        )
+        for lr, color, label in ((lr_min, "#3366cc", "LR_min"), (lr_max, "#dc3912", "LR_max")):
+            y = trend_y_position(lr)
+            svg.append(
+                f'<line x1="{trend_left}" y1="{y:.1f}" x2="{trend_right}" y2="{y:.1f}" '
+                f'stroke="{color}" stroke-width="1.5" stroke-dasharray="4 3"><title>{label} across all layer minima</title></line>'
+            )
+        for item in minima:
+            x, y = trend_x_position(item["layers"]), trend_y_position(item["lr"])
+            svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{colors[item["layers"]]}"/>')
+            svg.append(
+                f'<text x="{x:.1f}" y="{trend_bottom+13}" text-anchor="middle" font-family="sans-serif" font-size="10">{item["layers"]}</text>'
+            )
 
     for point in points:
         x, y = x_position(point["optimizer_lr"]), y_position(point["final_val_loss"])
@@ -367,6 +364,9 @@ def main() -> None:
     parser.add_argument(
         "--tag", default="depth-scaling", help="only include runs with this tag; use an empty string for all"
     )
+    parser.add_argument(
+        "--no-optimal-lr-plot", action="store_true", help="hide the right-side optimal LR vs layers plot"
+    )
     parser.add_argument("--output", default="lr-sweep.svg", help="output SVG path")
     parser.add_argument("--csv", default=None, help="CSV path; defaults to the SVG path with a .csv suffix")
     args = parser.parse_args()
@@ -378,7 +378,7 @@ def main() -> None:
     csv_path = args.csv or os.path.splitext(args.output)[0] + ".csv"
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(csv_path)), exist_ok=True)
-    _write_svg(points, args.output)
+    _write_svg(points, args.output, plot_optimal_lr=not args.no_optimal_lr_plot)
     _write_csv(points, csv_path)
     print(f"Wrote plot to {args.output}")
     print(f"Wrote run data to {csv_path}")
