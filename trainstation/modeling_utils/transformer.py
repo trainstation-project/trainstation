@@ -27,7 +27,7 @@ from trainstation.modeling_utils.position_embedding import (
     RoPE,
 )
 from trainstation.modeling_utils.residual_connection import AdditiveResidual
-from trainstation.modeling_utils.sequence_mixer_blocks import SoftmaxAttention
+from trainstation.modeling_utils.sequence_mixer_blocks import M2RNN, SoftmaxAttention
 
 
 @dataclass
@@ -44,7 +44,8 @@ class TransformerBlock(BaseModule):
         # pre-norm of the sequence mixer, the sequence mixer and the residual connection that adds its output to the
         # residual
         sequence_mixer_norm: Normalization.Config
-        sequence_mixer: SoftmaxAttention.Config
+        # a softmax attention or an M2RNN, the `type` key picks it in the data
+        sequence_mixer: SoftmaxAttention.Config | M2RNN.Config
         sequence_mixer_residual_connection: AdditiveResidual.Config = AdditiveResidual.Config()
         # pre-norm of the MLP block, the MLP block (an MLP or a MoE, the `type` key picks it in the data) and the
         # residual connection that adds its output to the residual
@@ -177,7 +178,12 @@ class Transformer(BaseModule):
                 assert self.lm_head.num_embeddings == vocab_size, "lm_head should output the vocabulary"
                 assert self.lm_head.embedding_dim == hidden_size, "lm_head should take the embedding size"
 
-            rope_head_dims = {block.sequence_mixer.head_dim for block in self.blocks if block.sequence_mixer.use_rope}
+            # only an attention rotates its queries and keys, a recurrence has no position embedding
+            rope_head_dims = {
+                block.sequence_mixer.head_dim
+                for block in self.blocks
+                if isinstance(block.sequence_mixer, SoftmaxAttention.Config) and block.sequence_mixer.use_rope
+            }
 
             if len(rope_head_dims) > 0:
                 assert isinstance(
@@ -215,8 +221,9 @@ class Transformer(BaseModule):
 
         def get_rope_dim(self) -> int | None:
             for block in self.blocks:
-                if block.sequence_mixer.use_rope:
-                    return block.sequence_mixer.head_dim
+                sequence_mixer = block.sequence_mixer
+                if isinstance(sequence_mixer, SoftmaxAttention.Config) and sequence_mixer.use_rope:
+                    return sequence_mixer.head_dim
 
             return None
 
