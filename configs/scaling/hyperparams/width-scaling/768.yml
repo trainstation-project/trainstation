@@ -497,6 +497,22 @@ model_args:
       - *moe_block
       - *moe_block
       - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
     norm: *norm
     position_embedding:
       type: RoPE
@@ -519,8 +535,8 @@ logging_args:
 training_parameters:
   num_training_steps: 15000
   eval_interval: 500
-  global_batch_size: 384
-  gradient_accumulation_steps: 1
+  global_batch_size: 512
+  gradient_accumulation_steps: 2
   eval_during_training: true
 
 optimizer_args: configs/scaling/hyperparams/muon-hyperball.yml
@@ -536,10 +552,7 @@ mixed_precision_args:
   dtype: bf16
 
 distributed_args:
-  stage: 3
-  zero_topology:
-    data_parallel_replication_world_size: 1
-    data_parallel_sharding_world_size: 8
+  stage: 0
 
 kernel_args:
   torch_compile: true

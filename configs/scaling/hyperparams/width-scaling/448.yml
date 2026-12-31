@@ -379,7 +379,7 @@ model_args:
     model_type: transformer
     embedding:
       num_embeddings: &vocab_size 162816
-      embedding_dim: &hidden_size 1024
+      embedding_dim: &hidden_size 448
       weight_initializer: &embedding_init
         type: TruncatedNormalInit
         std: 1
@@ -429,11 +429,11 @@ model_args:
           type: MLP
           up_projection:
             in_features: *hidden_size
-            out_features: 5504
+            out_features: 2408
             bias: *add_bias
             weight_initializer: *hidden_init
           down_projection:
-            in_features: 2752
+            in_features: 1204
             out_features: *hidden_size
             bias: *add_bias
             weight_initializer: *output_init
@@ -457,12 +457,12 @@ model_args:
           up_projection:
             num_experts: *num_experts
             in_features: *hidden_size
-            out_features: 768
+            out_features: 336
             bias: *add_bias
             weight_initializer: *hidden_init
           down_projection:
             num_experts: *num_experts
-            in_features: 384
+            in_features: 168
             out_features: *hidden_size
             bias: *add_bias
             weight_initializer: *output_init
@@ -474,11 +474,11 @@ model_args:
             type: MLP
             up_projection:
               in_features: *hidden_size
-              out_features: 1536
+              out_features: 672
               bias: *add_bias
               weight_initializer: *hidden_init
             down_projection:
-              in_features: 768
+              in_features: 336
               out_features: *hidden_size
               bias: *add_bias
               weight_initializer: *output_init
@@ -493,6 +493,22 @@ model_args:
             update_rate: 5e-4
             momentum: 0.5
             tanh_scale: 2
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
+      - *moe_block
       - *moe_block
       - *moe_block
       - *moe_block
@@ -519,7 +535,7 @@ logging_args:
 training_parameters:
   num_training_steps: 15000
   eval_interval: 500
-  global_batch_size: 384
+  global_batch_size: 512
   gradient_accumulation_steps: 1
   eval_during_training: true
 
@@ -536,10 +552,7 @@ mixed_precision_args:
   dtype: bf16
 
 distributed_args:
-  stage: 3
-  zero_topology:
-    data_parallel_replication_world_size: 1
-    data_parallel_sharding_world_size: 8
+  stage: 0
 
 kernel_args:
   torch_compile: true
