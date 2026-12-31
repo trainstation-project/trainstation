@@ -552,7 +552,7 @@ mixed_precision_args:
   dtype: bf16
 
 distributed_args:
-  stage: 0
+  stage: 3
 
 kernel_args:
   torch_compile: true
