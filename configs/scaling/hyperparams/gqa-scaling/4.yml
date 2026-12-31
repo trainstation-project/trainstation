@@ -536,7 +536,7 @@ training_parameters:
   num_training_steps: 15000
   eval_interval: 500
   global_batch_size: 512
-  gradient_accumulation_steps: 1
+  gradient_accumulation_steps: 2
   eval_during_training: true
 
 optimizer_args: configs/scaling/hyperparams/muon-hyperball.yml
@@ -552,7 +552,7 @@ mixed_precision_args:
   dtype: bf16
 
 distributed_args:
-  stage: 3
+  stage: 0
 
 kernel_args:
   torch_compile: true
