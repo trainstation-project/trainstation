@@ -538,6 +538,7 @@ training_parameters:
   global_batch_size: 512
   gradient_accumulation_steps: 2
   eval_during_training: true
+  gradient_clipping: null
 
 optimizer_args: configs/scaling/hyperparams/muon-hyperball.yml
 
