@@ -103,7 +103,7 @@ def _is_moe(block: dict) -> bool:
     return block["mlp_block"]["type"] == "MoE"
 
 
-@pytest.mark.parametrize("family", ["depth-scaling", "width-scaling", "sparsity-scaling"])
+@pytest.mark.parametrize("family", ["depth-scaling", "width-scaling2", "sparsity-scaling"])
 def test_scaling_families_have_several_configs(family: str) -> None:
     assert len(_get_scaling_configs(family)) > 1
 
@@ -140,7 +140,7 @@ def test_depth_scaling_only_changes_the_number_of_blocks() -> None:
 
 
 def test_width_scaling_only_scales_the_hidden_size() -> None:
-    (base_width, base), *configs = _get_scaling_configs("width-scaling")
+    (base_width, base), *configs = _get_scaling_configs("width-scaling2")
     assert base["model_args"]["pretrained_config"]["embedding"]["embedding_dim"] == base_width
 
     for width, config in configs:
