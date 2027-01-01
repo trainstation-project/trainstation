@@ -1,0 +1,118 @@
+{
+    "no_weight_decay": {
+        "config": {
+            "type": "Adam",
+            "lr": 0.01,
+            "betas": [
+                0.9,
+                0.95
+            ],
+            "eps": 1e-10,
+            "weight_decay": 0.0,
+            "hyperball": false,
+            "maximize": false
+        },
+        "params": [
+            "blocks.0.mlp_block.down_projection.bias",
+            "blocks.0.mlp_block.up_projection.bias",
+            "blocks.0.mlp_block_norm.bias",
+            "blocks.0.mlp_block_norm.weight",
+            "blocks.0.sequence_mixer.input_projection.bias",
+            "blocks.0.sequence_mixer.output_projection.bias",
+            "blocks.0.sequence_mixer_norm.bias",
+            "blocks.0.sequence_mixer_norm.weight",
+            "blocks.1.mlp_block.down_projection.bias",
+            "blocks.1.mlp_block.up_projection.bias",
+            "blocks.1.mlp_block_norm.weight",
+            "blocks.1.sequence_mixer_norm.weight",
+            "norm.weight"
+        ]
+    },
+    "normal": {
+        "config": {
+            "type": "Adam",
+            "lr": 0.01,
+            "betas": [
+                0.9,
+                0.95
+            ],
+            "eps": 1e-10,
+            "weight_decay": 0.1,
+            "hyperball": false,
+            "maximize": false
+        },
+        "params": [
+            "blocks.1.mlp_block.router.weight",
+            "embedding.weight",
+            "lm_head.weight",
+            "position_embedding.weight"
+        ]
+    },
+    "attention_heads": {
+        "config": {
+            "type": "Muon",
+            "lr": 0.01,
+            "weight_decay": 0.0,
+            "momentum": 0.95,
+            "nesterov": true,
+            "ns_steps_and_coefficients": null,
+            "coefficient_type": "quintic",
+            "eps": 1e-07,
+            "adjust_lr_fn": "match_rms_adamw",
+            "split_heads": true,
+            "batched_tensors": false,
+            "hyperball": false,
+            "max_grad_norm": null
+        },
+        "params": [
+            "blocks.0.sequence_mixer.input_projection.weight",
+            "blocks.1.sequence_mixer.input_projection.weight"
+        ]
+    },
+    "experts": {
+        "config": {
+            "type": "Muon",
+            "lr": 0.01,
+            "weight_decay": 0.0,
+            "momentum": 0.95,
+            "nesterov": true,
+            "ns_steps_and_coefficients": null,
+            "coefficient_type": "quintic",
+            "eps": 1e-07,
+            "adjust_lr_fn": "match_rms_adamw",
+            "split_heads": false,
+            "batched_tensors": true,
+            "hyperball": false,
+            "max_grad_norm": null
+        },
+        "params": [
+            "blocks.1.mlp_block.down_projection.weight",
+            "blocks.1.mlp_block.up_projection.weight"
+        ]
+    },
+    "muon": {
+        "config": {
+            "type": "Muon",
+            "lr": 0.01,
+            "weight_decay": 0.0,
+            "momentum": 0.95,
+            "nesterov": true,
+            "ns_steps_and_coefficients": null,
+            "coefficient_type": "quintic",
+            "eps": 1e-07,
+            "adjust_lr_fn": "match_rms_adamw",
+            "split_heads": false,
+            "batched_tensors": false,
+            "hyperball": false,
+            "max_grad_norm": null
+        },
+        "params": [
+            "blocks.0.mlp_block.down_projection.weight",
+            "blocks.0.mlp_block.up_projection.weight",
+            "blocks.0.sequence_mixer.output_projection.weight",
+            "blocks.1.mlp_block.shared_expert.down_projection.weight",
+            "blocks.1.mlp_block.shared_expert.up_projection.weight",
+            "blocks.1.sequence_mixer.output_projection.weight"
+        ]
+    }
+}
