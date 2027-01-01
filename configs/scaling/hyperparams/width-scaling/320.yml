@@ -540,7 +540,7 @@ training_parameters:
   eval_during_training: true
   gradient_clipping: null
 
-optimizer_args: configs/scaling/hyperparams/muon-hyperball.yml
+optimizer_args: configs/optimizers/muon-hyperball.yml
 
 lr_scheduler_args:
   type: LinearScheduler
