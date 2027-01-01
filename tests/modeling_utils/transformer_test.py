@@ -9,9 +9,11 @@ from trainstation.generation_cache import GenerationCache
 from trainstation.modeling_utils import (
     GELU,
     GLU,
+    M2RNN,
     MLP,
     AdditiveResidual,
     AttentionMaskInfo,
+    DepthwiseCausalConvolution,
     Dropout,
     Embedding,
     Experts,
@@ -25,6 +27,7 @@ from trainstation.modeling_utils import (
     RoPE,
     SiLU,
     SoftmaxAttention,
+    SoftplusDecayGate,
     SwitchLossLoadBalancer,
     Transformer,
     TransformerBlock,
@@ -58,6 +61,34 @@ def _attention_config(use_rope: bool = True, **kwargs) -> SoftmaxAttention.Confi
         head_dim=_HEAD_DIM,
         use_rope=use_rope,
         **kwargs,
+    )
+
+
+def _m2rnn_config() -> M2RNN.Config:
+    """an M2RNN of 4 heads of every kind, so it mixes the sequence like the attention does"""
+
+    convolution_size = 3 * _NUM_HEADS * _HEAD_DIM
+
+    return M2RNN.Config(
+        input_projection=Linear.Config(
+            in_features=_HIDDEN_SIZE,
+            out_features=convolution_size + _NUM_HEADS + _NUM_HEADS * _HEAD_DIM,
+            weight_initializer=_NORMAL,
+        ),
+        output_projection=Linear.Config(
+            in_features=_NUM_HEADS * _HEAD_DIM, out_features=_HIDDEN_SIZE, weight_initializer=_NORMAL
+        ),
+        decay_gate=SoftplusDecayGate.Config(output_size=_NUM_HEADS),
+        convolution=DepthwiseCausalConvolution.Config(hidden_size=convolution_size, kernel_size=4),
+        norm=RMSNorm.Config(normalized_shape=_NUM_HEADS * _HEAD_DIM),
+        k_head_dim=_HEAD_DIM,
+        v_head_dim=_HEAD_DIM,
+        num_q_heads=_NUM_HEADS,
+        num_k_heads=_NUM_HEADS,
+        num_v_heads=_NUM_HEADS,
+        num_f_heads=_NUM_HEADS,
+        num_g_heads=_NUM_HEADS,
+        num_weight_heads=_NUM_HEADS,
     )
 
 
@@ -488,3 +519,57 @@ def test_transformer_loss_without_logits_matches_the_loss_of_the_logits(kwargs: 
 
     for (name, parameter), reference_parameter in zip(transformer.named_parameters(), reference.parameters()):
         assert torch.allclose(parameter.grad, reference_parameter.grad), name
+
+
+def _hybrid_transformer_config() -> Transformer.Config:
+    """the first block mixes the sequence with an M2RNN, the second with a softmax attention"""
+
+    m2rnn_block = _block_config().model_copy(update={"sequence_mixer": _m2rnn_config()})
+
+    return _transformer_config().model_copy(update={"blocks": [m2rnn_block, _block_config()]})
+
+
+def test_hybrid_transformer_forward_backward() -> None:
+    torch.manual_seed(0)
+    transformer = _hybrid_transformer_config()().double()
+    input_ids = torch.randint(0, _VOCAB_SIZE, (2, 8))
+
+    assert [type(block.sequence_mixer).__name__ for block in transformer.blocks] == ["M2RNN", "SoftmaxAttention"]
+    # the M2RNN has no position embedding, the attention still uses RoPE
+    assert transformer.config.get_rope_dim() == _HEAD_DIM
+
+    output = transformer(input_ids)
+    output.logits.sum().backward()
+
+    assert output.logits.size() == (2, 8, _VOCAB_SIZE)
+    assert all(torch.isfinite(parameter.grad).all() for parameter in transformer.parameters())
+
+
+def test_hybrid_transformer_generation_matches_full_sequence() -> None:
+    torch.manual_seed(0)
+    transformer = _hybrid_transformer_config()().double()
+    input_ids = torch.randint(0, _VOCAB_SIZE, (2, 6))
+
+    full = transformer(input_ids).logits
+
+    cache_params = GenerationCache()
+    outputs = [transformer(input_ids[:, s : s + 1], cache_params=cache_params).logits for s in range(6)]
+
+    assert torch.allclose(torch.cat(outputs, dim=1), full)
+
+
+def test_transformer_without_an_attention_has_no_rope() -> None:
+    m2rnn_block = _block_config().model_copy(update={"sequence_mixer": _m2rnn_config()})
+    config = _transformer_config().model_copy(update={"blocks": [m2rnn_block] * _NUM_LAYERS})
+
+    with pytest.raises(ValidationError, match="no attention uses RoPE"):
+        Transformer.Config(**config.model_dump())
+
+    config = Transformer.Config(**{**config.model_dump(), "position_embedding": None})
+
+    assert config.get_rope_dim() is None
+
+    torch.manual_seed(0)
+    transformer = config().double()
+
+    assert torch.isfinite(transformer(torch.randint(0, _VOCAB_SIZE, (2, 5))).logits).all()

@@ -84,8 +84,10 @@ from trainstation.modeling_utils.position_embedding import (
 )
 from trainstation.modeling_utils.residual_connection import AdditiveResidual
 from trainstation.modeling_utils.sequence_mixer_blocks import (
+    M2RNN,
     SoftmaxAttention,
     interleave_query_key_value_tensor_for_attention,
+    m2rnn,
     split_query_key_value_tensor_for_attention,
 )
 from trainstation.modeling_utils.softplus_decay_gate import SoftplusDecayGate
