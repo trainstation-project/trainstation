@@ -52,8 +52,6 @@ class ModelArgs(BaseArgs):
 
 
 class TrainingParameters(BaseArgs):
-    # whether to use sequential sampler for validation
-    ignore_sampling_proportion_for_validation: bool = False
     # number of training steps
     num_training_steps: int | None = None
     # batch size per accelerator for ZeRO-DP
@@ -69,7 +67,7 @@ class TrainingParameters(BaseArgs):
     # whether to also validate before the first training step (with eval_during_training)
     eval_at_start: bool = False
     # gradient clip value
-    gradient_clipping: float | None = 1
+    gradient_clipping: float | None
 
     def model_post_init(self, __context: Any) -> None:
         _check_not_None([(self.num_training_steps, "num_training_steps")])
