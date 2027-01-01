@@ -41,7 +41,7 @@
         - input_projection.weight
   config:
     type: Muon
-    coefficient_type: &coefficient_type quintic
+    coefficient_type: &coefficient_type deepseekv4
     hyperball: true
     lr: *lr
     adjust_lr_fn: &adjust_lr_fn match_rms_adamw
@@ -59,8 +59,7 @@
     weight_decay: *muon_weight_decay
     batched_tensors: true
     hyperball: true
-# the other matrices of the blocks (the output projection of the attention and the MLPs)
-- name: hyperball
+- name: muon
   patterns:
     - "*"
   config:

@@ -1,4 +1,5 @@
 import copy
+import glob
 import json
 import os
 
@@ -400,9 +401,12 @@ _MODEL_CONFIG = {
 }
 
 
-def _get_transformer(wrapper: str) -> nn.Module:
+def _get_transformer(wrapper: str, mesh: DeviceMesh | None = None) -> nn.Module:
     torch.manual_seed(0)
     model = Transformer.Config(**_MODEL_CONFIG)()
+
+    if mesh is not None:
+        model = _distribute_parameters(model, mesh)
 
     # torch compile and activation checkpointing add segments to the parameter names, the optimizers are the same
     if wrapper in ["activation_checkpointing", "activation_checkpointing_and_torch_compile"]:
@@ -420,7 +424,9 @@ def _get_optimizers_of_the_config(name: str, wrapper: str) -> dict[str, dict]:
     configs/optimizers/<name>.yml"""
 
     optimizer_args_list = [OptimizerArgs(**args) for args in load_yaml(os.path.join(_CONFIGS_DIR, f"{name}.yml"))]
-    optimizers = get_optimizer_container(optimizer_args_list, ModelContainer([_get_transformer(wrapper)]))
+    with single_rank_data_parallel_mesh() as mesh:
+        model = _get_transformer(wrapper, mesh)
+        optimizers = get_optimizer_container(optimizer_args_list, ModelContainer([model]))
 
     # like the JSON snapshot
     return {
@@ -429,10 +435,15 @@ def _get_optimizers_of_the_config(name: str, wrapper: str) -> dict[str, dict]:
     }
 
 
+_OPTIMIZER_CONFIG_NAMES = [
+    os.path.basename(path).removesuffix(".yml") for path in sorted(glob.glob(os.path.join(_CONFIGS_DIR, "*.yml")))
+]
+
+
 @pytest.mark.parametrize(
     "wrapper", ["none", "torch_compile", "activation_checkpointing", "activation_checkpointing_and_torch_compile"]
 )
-@pytest.mark.parametrize("name", ["adam", "adam-hyperball"])
+@pytest.mark.parametrize("name", _OPTIMIZER_CONFIG_NAMES)
 def test_optimizers_of_the_configs(name: str, wrapper: str) -> None:
     # a change of a config or of the matching has to update the snapshot
     with open(os.path.join(_SNAPSHOTS_DIR, f"{name}.json")) as f:
